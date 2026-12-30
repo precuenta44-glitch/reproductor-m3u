@@ -65,7 +65,17 @@ siendo manual en la sección 6.
    sin texto, sin rehacer todo ni pisar correcciones manuales (portada,
    fondo, logo o tráiler puestos a mano, y fondos externos que no son de
    TMDb, se respetan); lo que TMDb no tiene queda marcado para no repetir
-   el pedido (la casilla de reintentar fuerza). Todo por cola con
+   el pedido (la casilla de reintentar fuerza). Al terminar esa búsqueda
+   (y también con el botón «Actualizar destacadas con lo más visto en
+   TMDb») el panel consulta `trending/movie/week` y `trending/tv/week`
+   (3 páginas por tipo), cruza por `tmdb_id` y tipo con el catálogo, a
+   las que están en tendencia les completa fondo sin nombre y logo si
+   les falta, y solo esas quedan **destacadas automáticas** con
+   `tendencia` = puesto en su tipo. Las que salieron de tendencia
+   pierden la marca automática; la destacada manual
+   (`_destacadaManual`, publicada como `destacadaManual`) no se toca.
+   Si ninguna del catálogo está en tendencias, avisa en simple y no
+   marca ninguna al azar. Todo por cola con
    progreso visible, pausa/reanudar, 3 fichas a la vez, caché en
    localStorage por tipo+título+año (cachés viejas sin logo/tráiler o sin
    la marca de fondo sin texto se completan con el detalle) y espera de
@@ -139,7 +149,10 @@ Node (`module.exports`) para probarla.
       "generos": ["Ciencia ficción", "Aventura"],
       "categoria": "Ciencia ficcion",
       "tmdb_id": 438631,
-      "destacada": false,
+      "destacada": true,
+      "destacadaManual": false,
+      "tendencia": 3,
+      "fondoSinTexto": true,
       "versiones": [
         { "etiqueta": "1080p · Latino", "link": "https://…", "calidad": "1080p", "idioma": "Latino" }
       ],
@@ -150,7 +163,10 @@ Node (`module.exports`) para probarla.
 ```
 
 `logo` y `trailer` pueden venir `""` si TMDb no tiene (la app muestra el
-título en texto y sin botón de tráiler). Las series llevan `versiones: []` y las temporadas con episodios, cada
+título en texto y sin botón de tráiler). `tendencia` es el puesto en lo más
+visto de TMDb de la semana (null si no está; la app ordena las
+destacadas por ese número) y solo viene con `destacada: true` si la
+ficha tiene logo y fondo sin nombre, salvo destacada manual. Las series llevan `versiones: []` y las temporadas con episodios, cada
 episodio con sus `versiones`. Las marcas internas del panel (de qué lista
 vino cada versión, «sin coincidencia») **no** salen en el catálogo publicado.
 

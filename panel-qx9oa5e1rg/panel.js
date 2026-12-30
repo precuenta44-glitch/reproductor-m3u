@@ -188,7 +188,8 @@
       [r.agrupadas, 'Repetidas agrupadas'],
       [r.sinPortada, 'Sin portada'],
       [r.sinCoincidencia, 'Sin coincidencia'],
-      [r.destacadas, 'Destacadas']
+      [r.destacadas, 'Destacadas'],
+      [r.destacadasTendencia, 'En tendencia TMDb']
     ];
     $('resumen-fichas').innerHTML = tarjetas.map(function (t) {
       return '<div class="tarjeta-resumen"><span class="cifra">' + t[0] +
@@ -248,7 +249,8 @@
         '<span class="insignia">' + icono(f.tipo === 'serie' ? 'tv' : 'pelicula') +
           (f.tipo === 'serie' ? 'Serie' : 'Película') + '</span>' +
         '<span class="insignia">' + icono('capas') + detalleFicha(f) + '</span>' +
-        (f.destacada ? '<span class="insignia destacada">' + icono('estrella') + 'Destacada</span>' : '') +
+        (f.tendencia != null ? '<span class="insignia destacada">' + icono('estrella') + 'Tendencia #' + f.tendencia + '</span>' : '') +
+        (f._destacadaManual ? '<span class="insignia destacada">' + icono('estrella') + 'Destacada manual</span>' : '') +
         (f._sinCoincidencia ? '<span class="insignia alerta">Sin coincidencia</span>' : '') +
         (!f.portada ? '<span class="insignia alerta">Sin portada</span>' : '') +
         (f.logo ? '<span class="insignia ok">' + icono('etiqueta') + 'Logo sí</span>'
@@ -262,7 +264,7 @@
           '<div class="acciones">' +
             '<button type="button" class="boton chico" data-accion="corregir" data-id="' + esc(f.id) + '">' + icono('editar') + 'Corregir</button>' +
             '<button type="button" class="boton chico" data-accion="destacar" data-id="' + esc(f.id) + '">' + icono('estrella') +
-              (f.destacada ? 'Quitar' : 'Destacar') + '</button>' +
+              (f._destacadaManual ? 'Quitar' : 'Destacar') + '</button>' +
             '<button type="button" class="boton chico peligro" data-accion="eliminar" data-id="' + esc(f.id) + '">' + icono('basura') + 'Eliminar</button>' +
           '</div>' +
         '</div></article>';
@@ -554,7 +556,8 @@
     $('editor-logo').value = ficha.logo || '';
     $('editor-trailer').value = ficha.trailer || '';
     $('editor-sinopsis').value = ficha.sinopsis || '';
-    $('editor-destacada').checked = !!ficha.destacada;
+    $('editor-destacada').checked = !!ficha._destacadaManual ||
+      (!!ficha.destacada && ficha.tendencia == null);
     $('resultados-tmdb').innerHTML = '';
     aviso('aviso-editor', '');
     pintarPortadaEditor(ficha.portada);
@@ -760,7 +763,8 @@
     }
     $('editor-trailer').value = ficha.trailer || '';
     ficha.sinopsis = $('editor-sinopsis').value.trim();
-    ficha.destacada = $('editor-destacada').checked;
+    ficha._destacadaManual = $('editor-destacada').checked;
+    A.recalcularDestacada(ficha);
 
     guardarEstado();
     renderTodo();
@@ -1073,6 +1077,7 @@
   function botonesTmdbTrabajando(modo) {
     $('btn-tmdb-buscar').disabled = true;
     $('btn-tmdb-logo-trailer').disabled = true;
+    $('btn-tmdb-tendencias').disabled = true;
     $('btn-tmdb-buscar').textContent = modo === 'portadas'
       ? 'Buscando portadas, fondos, logos y tráilers…' : 'Buscar portadas';
     $('btn-tmdb-logo-trailer').textContent = modo === 'logo-trailer'
@@ -1084,8 +1089,10 @@
   function botonesTmdbLibres() {
     $('btn-tmdb-buscar').disabled = false;
     $('btn-tmdb-logo-trailer').disabled = false;
+    $('btn-tmdb-tendencias').disabled = false;
     $('btn-tmdb-buscar').textContent = 'Buscar portadas';
     $('btn-tmdb-logo-trailer').textContent = 'Buscar fondo, logo y tráiler que faltan';
+    $('btn-tmdb-tendencias').textContent = 'Actualizar destacadas con lo más visto en TMDb';
     $('btn-tmdb-pausa').hidden = true;
     ocultarProgresoMiniTmdb();
   }
@@ -1098,6 +1105,7 @@
     if (trabajoTmdb.pausado) {
       $('btn-tmdb-buscar').disabled = false;
       $('btn-tmdb-logo-trailer').disabled = false;
+      $('btn-tmdb-tendencias').disabled = false;
       $('btn-tmdb-buscar').textContent = trabajoTmdb.modo === 'portadas'
         ? 'Buscar portadas (reanudar)' : 'Buscar portadas';
       $('btn-tmdb-logo-trailer').textContent = trabajoTmdb.modo === 'logo-trailer'
@@ -1153,7 +1161,8 @@
     if (colaPendienteTmdb('logo-trailer', false).length) {
       return iniciarTrabajoTmdb('logo-trailer', true);
     }
-    return false;
+    actualizarDestacadasTendencia({ automatico: true });
+    return true;
   }
 
   function iniciarTrabajoTmdb(modo, automatico) {
@@ -1349,7 +1358,7 @@
       if (trabajo.detenido || trabajo.terminado) return;
       var total = A.resumen(estado.fichas);
       pintarProgresoTmdb('terminado');
-      terminar(
+      var mensajeFinal =
         (trabajo.modo === 'logo-trailer'
           ? 'Fondo, logo y tráiler revisados en ' + trabajo.encontradas + ' fichas' +
             (trabajo.fondosRefrescados
@@ -1359,10 +1368,158 @@
         'En esta tanda: ' + trabajo.conFondoSinTexto + ' con fondo sin nombre · ' +
         'Catálogo: ' + total.conLogo + ' con logo · ' + total.conTrailer + ' con tráiler.' +
         (trabajo.errores ? '\n' + trabajo.errores + ' con error: puedes reintentar.' : '') +
-        '\nAhora publica en la sección 6.',
-        'ok');
+        '\nAhora publica en la sección 6.';
+      terminar(mensajeFinal, 'ok');
+      // Con fondo/logo ya completos, las destacadas se actualizan
+      // solas con lo más visto en TMDb.
+      actualizarDestacadasTendencia({ automatico: true, mensajePrevio: mensajeFinal });
     });
     return true;
+  }
+
+  /* -------- Destacadas: lo más visto ahora en TMDb -------- */
+
+  var trabajoTendencias = false;
+
+  // trending de la semana, 3 páginas por tipo (60 películas y 60
+  // series): más chance de que algo de su catálogo esté adentro.
+  // El puesto es el lugar en su tipo; la app ordena por ese número.
+  function pedirTendenciasTmdb() {
+    function pagina(ruta, numero) {
+      return pedirTmdb(ruta, new URLSearchParams({
+        language: 'es-ES', page: String(numero)
+      })).then(function (datos) { return datos.results || []; })
+        .catch(function (error) {
+          if (error.codigo === 'limite') {
+            return dormir(5000).then(function () { return pagina(ruta, numero); });
+          }
+          throw error;
+        });
+    }
+    function tipo(ruta) {
+      return Promise.all([1, 2, 3].map(function (n) { return pagina(ruta, n); }))
+        .then(function (paginas) {
+          var salida = [];
+          paginas.forEach(function (resultados, i) {
+            resultados.forEach(function (r, j) {
+              if (r && r.id != null) {
+                salida.push({ id: r.id, puesto: i * 20 + j + 1 });
+              }
+            });
+          });
+          return salida;
+        });
+    }
+    return Promise.all([tipo('trending/movie/week'), tipo('trending/tv/week')])
+      .then(function (ambas) {
+        return { pelicula: ambas[0], serie: ambas[1] };
+      });
+  }
+
+  /*
+   * Cruza lo más visto en TMDb con su catálogo por tmdb_id.
+   * A las que están en tendencia les completa fondo sin nombre y
+   * logo si les falta; solo esas quedan destacadas automáticas.
+   * Las que salieron de tendencia pierden la marca; la manual no
+   * se toca. Corre solo tras buscar fondo/logo y con su botón.
+   */
+  function actualizarDestacadasTendencia(opciones) {
+    opciones = opciones || {};
+    if (trabajoTendencias || trabajoTmdb) return Promise.resolve(false);
+    if (!claveTmdb()) {
+      if (!opciones.automatico) {
+        aviso('aviso-tmdb', 'Pega tu clave TMDb y toca «Guardar clave».', 'error');
+        mostrarSeccion('tmdb');
+        $('clave-tmdb').focus();
+      }
+      return Promise.resolve(false);
+    }
+    if (!estado.fichas.length) {
+      if (!opciones.automatico) {
+        aviso('aviso-tmdb', 'Todavía no hay fichas. Importa tu lista en la sección 1.', 'info');
+      }
+      return Promise.resolve(false);
+    }
+    trabajoTendencias = true;
+    var boton = $('btn-tmdb-tendencias');
+    boton.disabled = true;
+    boton.textContent = 'Buscando lo más visto en TMDb…';
+    if (!opciones.automatico) {
+      aviso('aviso-tmdb', 'Buscando lo más visto en TMDb y cruzándolo con tu catálogo…', 'info');
+    }
+    var errores = 0;
+    return pedirTendenciasTmdb().then(function (tendencias) {
+      var ids = { pelicula: new Set(), serie: new Set() };
+      ['pelicula', 'serie'].forEach(function (tipo) {
+        tendencias[tipo].forEach(function (t) { ids[tipo].add(Number(t.id)); });
+      });
+      var porCompletar = estado.fichas.filter(function (f) {
+        var tipo = f.tipo === 'serie' ? 'serie' : 'pelicula';
+        return f.tmdb_id != null && ids[tipo].has(Number(f.tmdb_id)) &&
+          !A.elegibleDestacadaTendencia(f);
+      });
+      var indice = 0;
+      function trabajador() {
+        if (indice >= porCompletar.length) return Promise.resolve();
+        var ficha = porCompletar[indice++];
+        return pedirDetalleTmdb(ficha.tipo, ficha.tmdb_id)
+          .then(function (datos) { aplicarCompletarTmdb(ficha, datos); })
+          .catch(function (error) {
+            if (error.codigo === 'clave-mala') throw error;
+            if (error.codigo === 'limite') {
+              return dormir(5000).then(function () {
+                indice--; return trabajador();
+              });
+            }
+            errores++;
+          })
+          .then(trabajador);
+      }
+      var hilos = [];
+      for (var i = 0; i < Math.min(CONCURRENCIA_TMDB, porCompletar.length); i++) {
+        hilos.push(trabajador());
+      }
+      return Promise.all(hilos).then(function () { return tendencias; });
+    }).then(function (tendencias) {
+      var r = A.aplicarTendenciasTMDb(estado.fichas, tendencias);
+      guardarEstado();
+      renderTodo();
+      var previo = opciones.mensajePrevio ? opciones.mensajePrevio + '\n' : '';
+      var mensaje;
+      if (!r.coincidencias) {
+        mensaje = previo + 'Ninguna película ni serie de tu catálogo está entre ' +
+          'lo más visto en TMDb esta semana. No marqué ninguna destacada al azar' +
+          (r.quitadas ? ' y quité ' + r.quitadas + ' marcas de tendencia anteriores' : '') +
+          '. Tus destacadas manuales quedan igual.';
+      } else if (!r.destacadas) {
+        mensaje = previo + r.coincidencias + ' de tu catálogo están en tendencia, ' +
+          'pero ninguna tiene todavía logo y fondo sin nombre, así que ninguna ' +
+          'quedó destacada. Toca «Buscar fondo, logo y tráiler que faltan» y vuelve a intentar.';
+      } else {
+        mensaje = previo + 'Destacadas con lo más visto en TMDb: ' + r.destacadas +
+          ' (' + r.peliculas + ' películas · ' + r.series + ' series), ' +
+          'todas con logo y fondo sin nombre.' +
+          (r.sinLogoOFondo
+            ? ' ' + r.sinLogoOFondo + ' en tendencia quedaron fuera por no tener logo o fondo sin nombre.'
+            : '') +
+          '\nAhora publica en la sección 6.';
+      }
+      if (errores) mensaje += '\n' + errores + ' con error al completar: puedes reintentar.';
+      aviso('aviso-tmdb', mensaje, r.destacadas ? 'ok' : 'info');
+      return true;
+    }).catch(function (error) {
+      aviso('aviso-tmdb',
+        error.codigo === 'clave-mala'
+          ? 'TMDb rechazó la clave. Revisa que la pegaste completa, sin espacios, y vuelve a guardarla.'
+          : 'No pude consultar lo más visto en TMDb (revisa tu internet). Tus destacadas quedaron como estaban.',
+        'error');
+      return false;
+    }).then(function (ok) {
+      trabajoTendencias = false;
+      boton.disabled = false;
+      boton.textContent = 'Actualizar destacadas con lo más visto en TMDb';
+      return ok;
+    });
   }
 
   function buscarTmdbManual() {
@@ -1560,6 +1717,11 @@
       categoria: f.categoria || '',
       tmdb_id: f.tmdb_id || null,
       destacada: !!f.destacada,
+      _destacadaManual: !!(f._destacadaManual || f.destacadaManual) ||
+        (!!f.destacada && f.tendencia == null),
+      tendencia: (typeof f.tendencia === 'number' && f.tendencia > 0)
+        ? f.tendencia : null,
+      _fondoSinTextoTmdb: !!(f._fondoSinTextoTmdb || f.fondoSinTexto),
       versiones: versiones(f.versiones),
       temporadas: (f.temporadas || []).map(function (t) {
         return {
@@ -1570,7 +1732,7 @@
         };
       })
     };
-    return ficha;
+    return A.recalcularDestacada(ficha);
   }
 
   function importarCatalogo() {
@@ -1757,7 +1919,8 @@
       if (accion === 'destacar') {
         var ficha = buscarFicha(id);
         if (ficha) {
-          ficha.destacada = !ficha.destacada;
+          ficha._destacadaManual = !ficha._destacadaManual;
+          A.recalcularDestacada(ficha);
           guardarEstado();
           renderTodo();
         }
@@ -1815,6 +1978,13 @@
     });
     $('btn-tmdb-buscar').addEventListener('click', buscarPortadas);
     $('btn-tmdb-logo-trailer').addEventListener('click', buscarLogoTrailer);
+    $('btn-tmdb-tendencias').addEventListener('click', function () {
+      if (trabajoTmdb) {
+        aviso('aviso-tmdb', 'Espera a que termine la búsqueda en curso y luego actualiza las destacadas.', 'info');
+        return;
+      }
+      actualizarDestacadasTendencia({});
+    });
     $('btn-tmdb-pausa').addEventListener('click', alternarPausaTmdb);
     $('btn-tmdb-pausa-mini').addEventListener('click', alternarPausaTmdb);
 

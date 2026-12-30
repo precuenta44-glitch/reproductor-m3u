@@ -6,7 +6,7 @@
 <title>Razer Max — Panel de mi catálogo</title>
 <meta name="description" content="Panel privado de Razer Max para importar, ordenar y publicar el catálogo.">
 <meta name="theme-color" content="#000000">
-<link rel="stylesheet" href="styles.css?v=9">
+<link rel="stylesheet" href="styles.css?v=10">
 </head>
 <body>
 
@@ -41,7 +41,7 @@
 <header class="cabecera">
   <div class="contenedor">
     <div class="marca">
-      <img class="logo-r" src="logo.png?v=9" alt="" aria-hidden="true">
+      <img class="logo-r" src="logo.png?v=10" alt="" aria-hidden="true">
       <div class="marca-texto">
         <h1>RAZER MAX</h1>
         <p class="marca-sub">Panel de mi catálogo</p>
@@ -309,7 +309,7 @@
 
     <div class="bloque bloque-accion">
       <h3>Completar el catálogo</h3>
-      <p class="ayuda">Portada de TMDb, fondo sin nombre con el logo encima, y tráiler. Por tandas, sin pisar lo manual.</p>
+      <p class="ayuda">Portada de TMDb, fondo sin nombre con el logo encima, y tráiler. Las destacadas salen de lo más visto en TMDb esta semana, solo si tienen logo y fondo sin nombre. Por tandas, sin pisar lo manual.</p>
       <label class="campo-check">
         <input type="checkbox" id="tmdb-reintentar">
         <span>Reintentar lo que TMDb no tenía</span>
@@ -317,6 +317,7 @@
       <div class="fila-botones">
         <button type="button" class="boton principal" id="btn-tmdb-buscar">Buscar portadas</button>
         <button type="button" class="boton" id="btn-tmdb-logo-trailer">Buscar fondo, logo y tráiler que faltan</button>
+        <button type="button" class="boton" id="btn-tmdb-tendencias">Actualizar destacadas con lo más visto en TMDb</button>
         <button type="button" class="boton" id="btn-tmdb-pausa" hidden>Pausar</button>
       </div>
       <div class="progreso" id="tmdb-progreso-caja" hidden>
@@ -433,8 +434,8 @@
   </footer>
 </main>
 
-<script src="agrupador.js?v=9"></script>
-<script src="config.js?v=9"></script>
-<script src="panel.js?v=9"></script>
+<script src="agrupador.js?v=10"></script>
+<script src="config.js?v=10"></script>
+<script src="panel.js?v=10"></script>
 </body>
 </html>

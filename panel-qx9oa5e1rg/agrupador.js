@@ -547,6 +547,8 @@
       categoria: categoria,
       tmdb_id: null,
       destacada: false,
+      _destacadaManual: false,
+      tendencia: null,
       versiones: [],
       temporadas: []
     };
@@ -1051,7 +1053,17 @@
       }
       if (!destino.tmdb_id && nueva.tmdb_id &&
           destino.tipo === nueva.tipo) destino.tmdb_id = nueva.tmdb_id;
-      if (nueva.destacada) destino.destacada = true;
+      if (nueva._destacadaManual || (nueva.destacada && !nueva.tendencia)) {
+        destino._destacadaManual = true;
+      }
+      if (destino.tendencia == null && nueva.tendencia != null) {
+        destino.tendencia = nueva.tendencia;
+      }
+      // Marca vieja sin puesto de tendencia: era destacada manual.
+      if (destino.destacada && destino.tendencia == null) {
+        destino._destacadaManual = true;
+      }
+      recalcularDestacada(destino);
       var categoriaDestino = claveTitulo(destino.categoria);
       if (nueva.categoria &&
           (!destino.categoria || categoriaDestino === 'series' ||
@@ -1183,7 +1195,10 @@
       conTrailer: 0,
       sinTrailer: 0,
       sinCoincidencia: 0,
-      destacadas: 0
+      destacadas: 0,
+      destacadasTendencia: 0,
+      destacadasTendenciaPeliculas: 0,
+      destacadasTendenciaSeries: 0
     };
     fichas.forEach(function (f) {
       if (f.tipo === 'serie') r.series++; else r.peliculas++;
@@ -1194,6 +1209,11 @@
       if (f.trailer) r.conTrailer++; else r.sinTrailer++;
       if (f._sinCoincidencia) r.sinCoincidencia++;
       if (f.destacada) r.destacadas++;
+      if (f.tendencia != null) {
+        r.destacadasTendencia++;
+        if (f.tipo === 'serie') r.destacadasTendenciaSeries++;
+        else r.destacadasTendenciaPeliculas++;
+      }
     });
     // Versiones "repetidas" que quedaron agrupadas dentro de una ficha/episodio.
     r.agrupadas = r.versiones - r.peliculas - r.episodios;
@@ -1227,6 +1247,10 @@
       categoria: f.categoria || '',
       tmdb_id: f.tmdb_id || null,
       destacada: !!f.destacada,
+      destacadaManual: !!f._destacadaManual,
+      tendencia: (typeof f.tendencia === 'number' && f.tendencia > 0)
+        ? f.tendencia : null,
+      fondoSinTexto: !!f._fondoSinTextoTmdb,
       versiones: (f.versiones || []).map(versionPublicable),
       temporadas: (f.temporadas || []).map(function (t) {
         return {
@@ -1249,6 +1273,76 @@
       actualizado: new Date().toISOString(),
       fichas: (fichas || []).map(fichaPublicable)
     };
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Destacadas por tendencia TMDb                                       */
+  /* ------------------------------------------------------------------ */
+
+  // Una destacada automática solo entra si se verá como Netflix:
+  // logo del título + fondo confirmado sin nombre.
+  function elegibleDestacadaTendencia(ficha) {
+    return !!(ficha && ficha.logo && ficha.fondo &&
+      (ficha._fondoSinTextoTmdb || ficha.fondoSinTexto));
+  }
+
+  function recalcularDestacada(ficha) {
+    if (!ficha) return ficha;
+    if (ficha._destacadaManual === undefined) {
+      // Catálogos anteriores: la marca vieja era manual, salvo que
+      // ya trajera puesto de tendencia.
+      ficha._destacadaManual = !!ficha.destacada && ficha.tendencia == null;
+    }
+    if (!elegibleDestacadaTendencia(ficha)) ficha.tendencia = null;
+    ficha.destacada = !!ficha._destacadaManual || ficha.tendencia != null;
+    return ficha;
+  }
+
+  /*
+   * aplicarTendenciasTMDb(fichas, tendencias)
+   * tendencias: { pelicula: [{id, puesto}|id, ...], serie: [...] }
+   * Cruza por tmdb_id y tipo. Marca tendencia=puesto solo si la
+   * ficha tiene logo y fondo sin nombre; las que salieron de
+   * tendencia pierden la marca automática. La manual no se toca.
+   */
+  function aplicarTendenciasTMDb(fichas, tendencias) {
+    var puestos = { pelicula: new Map(), serie: new Map() };
+    ['pelicula', 'serie'].forEach(function (tipo) {
+      ((tendencias && tendencias[tipo]) || []).forEach(function (item, i) {
+        var id = (item && typeof item === 'object') ? item.id : item;
+        var puesto = (item && typeof item === 'object' && item.puesto)
+          ? item.puesto : i + 1;
+        if (id != null && !puestos[tipo].has(Number(id))) {
+          puestos[tipo].set(Number(id), puesto);
+        }
+      });
+    });
+    var r = {
+      coincidencias: 0, destacadas: 0, peliculas: 0, series: 0,
+      sinLogoOFondo: 0, quitadas: 0
+    };
+    (fichas || []).forEach(function (ficha) {
+      var tipo = ficha.tipo === 'serie' ? 'serie' : 'pelicula';
+      var puesto = ficha.tmdb_id != null
+        ? puestos[tipo].get(Number(ficha.tmdb_id)) : undefined;
+      var antes = ficha.tendencia != null;
+      if (puesto !== undefined) {
+        r.coincidencias++;
+        if (elegibleDestacadaTendencia(ficha)) {
+          ficha.tendencia = puesto;
+          r.destacadas++;
+          if (tipo === 'serie') r.series++; else r.peliculas++;
+        } else {
+          ficha.tendencia = null;
+          r.sinLogoOFondo++;
+        }
+      } else {
+        ficha.tendencia = null;
+      }
+      if (antes && ficha.tendencia == null) r.quitadas++;
+      recalcularDestacada(ficha);
+    });
+    return r;
   }
 
   /* ------------------------------------------------------------------ */
@@ -1518,7 +1612,10 @@
     elegirLogoTMDb: elegirLogoTMDb,
     elegirTrailerTMDb: elegirTrailerTMDb,
     normalizarTrailerYoutube: normalizarTrailerYoutube,
-    datosDesdeTMDb: datosDesdeTMDb
+    datosDesdeTMDb: datosDesdeTMDb,
+    elegibleDestacadaTendencia: elegibleDestacadaTendencia,
+    recalcularDestacada: recalcularDestacada,
+    aplicarTendenciasTMDb: aplicarTendenciasTMDb
   };
 
   if (typeof module !== 'undefined' && module.exports) {

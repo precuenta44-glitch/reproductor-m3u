@@ -50,8 +50,15 @@ CÓMO SE USA, PASO A PASO
    Si tu catálogo ya tenía portadas de antes, toca "Buscar
    fondo, logo y tráiler que faltan": completa eso y refresca
    los fondos que traían el nombre escrito, sin rehacer todo
-   ni pisar lo que pusiste a mano. Después publica en el
-   paso 6.
+   ni pisar lo que pusiste a mano.
+   Las DESTACADAS de la app salen de lo más visto en TMDb
+   esta semana: al terminar la búsqueda se actualizan solas,
+   y también puedes tocar "Actualizar destacadas con lo más
+   visto en TMDb". Solo entran las que tengan logo del nombre
+   y fondo sin nombre. Si ninguna de tu catálogo está en
+   tendencia, te avisa y no marca ninguna al azar. Tus
+   destacadas manuales (botón Destacar) no se tocan.
+   Después publica en el paso 6.
    Ojo: TMDb no tiene logo ni tráiler de todas. En esas, la
    app muestra el nombre en texto y puedes pegar los links
    a mano en el paso 3. El resumen te dice cuántas van con
