@@ -305,6 +305,7 @@
       [r.sinPortada, 'Sin portada'],
       [r.sinCoincidencia, 'Sin coincidencia'],
       [r.destacadas, 'Destacadas'],
+      [r.destacadasManuales, 'Destacadas a mano'],
       [r.destacadasTendencia, 'En tendencia TMDb']
     ];
     $('resumen-fichas').innerHTML = tarjetas.map(function (t) {
@@ -366,7 +367,7 @@
           (f.tipo === 'serie' ? 'Serie' : 'Película') + '</span>' +
         '<span class="insignia">' + icono('capas') + detalleFicha(f) + '</span>' +
         (f.tendencia != null ? '<span class="insignia destacada">' + icono('estrella') + 'Tendencia #' + f.tendencia + '</span>' : '') +
-        (f._destacadaManual ? '<span class="insignia destacada">' + icono('estrella') + 'Destacada manual</span>' : '') +
+        (f._destacadaManual ? '<span class="insignia destacada">' + icono('estrella') + 'Destacada a mano #' + (A.ordenDestacadaManualDe(f) || '') + '</span>' : '') +
         (f._sinCoincidencia ? '<span class="insignia alerta">Sin coincidencia</span>' : '') +
         (!f.portada ? '<span class="insignia alerta">Sin portada</span>' : '') +
         (f.logo ? '<span class="insignia ok">' + icono('etiqueta') + 'Logo sí</span>'
@@ -413,10 +414,152 @@
     }).join('');
   }
 
+  /* -------- Destacadas a mano (sección 4) -------- */
+
+  function anioManual() { return new Date().getFullYear(); }
+
+  function textoTipoManual(f) {
+    return f.tipo === 'serie' ? 'Serie' : 'Película';
+  }
+
+  function filaManualElegida(f, indice, total) {
+    var sinImagen = !f.logo || !f.fondo
+      ? '<small class="manual-sin-imagen">Sin logo o fondo todavía: ' +
+        'TMDb lo completa solo y al publicar se ve bien.</small>'
+      : '<small>Lista para verse en la app.</small>';
+    return '<div class="manual-fila">' +
+      '<span class="manual-puesto">' + (indice + 1) + '</span>' +
+      '<div class="manual-datos"><strong>' + esc(f.titulo) +
+        ' (' + f.anio + ')</strong>' + sinImagen + '</div>' +
+      '<div class="manual-acciones">' +
+        '<button type="button" class="boton chico" data-manual-accion="subir" data-id="' +
+          esc(f.id) + '"' + (indice === 0 ? ' disabled' : '') + '>Subir</button>' +
+        '<button type="button" class="boton chico" data-manual-accion="bajar" data-id="' +
+          esc(f.id) + '"' + (indice === total - 1 ? ' disabled' : '') + '>Bajar</button>' +
+        '<button type="button" class="boton chico peligro" data-manual-accion="quitar" data-id="' +
+          esc(f.id) + '">Quitar</button>' +
+      '</div></div>';
+  }
+
+  function renderManuales() {
+    var anio = anioManual();
+    document.querySelectorAll('.anio-manual').forEach(function (el) {
+      el.textContent = String(anio);
+    });
+    // Regla de Erick también al pintar: viejas fuera, 3 + 3.
+    A.normalizarDestacadasManuales(estado.fichas, anio);
+    var elegidas = A.destacadasManuales(estado.fichas, anio);
+    $('manual-conteo-peliculas').textContent =
+      elegidas.pelicula.length + ' de 3';
+    $('manual-conteo-series').textContent =
+      elegidas.serie.length + ' de 3';
+    $('manual-elegidas-peliculas').innerHTML = elegidas.pelicula.length
+      ? elegidas.pelicula.map(function (f, i) {
+          return filaManualElegida(f, i, elegidas.pelicula.length);
+        }).join('')
+      : '<p class="manual-vacio">Ninguna todavía. Busca abajo y toca Elegir.</p>';
+    $('manual-elegidas-series').innerHTML = elegidas.serie.length
+      ? elegidas.serie.map(function (f, i) {
+          return filaManualElegida(f, i, elegidas.serie.length);
+        }).join('')
+      : '<p class="manual-vacio">Ninguna todavía. Busca abajo y toca Elegir.</p>';
+
+    var texto = $('manual-buscar').value || '';
+    var resultados = A.buscarParaDestacadaManual(
+      estado.fichas, texto, anio, 30);
+    $('manual-ayuda-resultados').textContent = !estado.fichas.length
+      ? 'Todavía no hay fichas. Importa tu lista en la sección 1.'
+      : texto.trim()
+        ? (resultados.length
+          ? 'Toca Elegir en la que quieras. Solo se pueden elegir de ' + anio + '.'
+          : 'Nada con ese nombre en tu catálogo.')
+        : 'De ' + anio + ' en tu catálogo. Escribe un nombre para buscar otra.';
+    $('manual-resultados').innerHTML = resultados.map(function (f) {
+      var ya = !!f._destacadaManual;
+      var puede = A.puedeSerDestacadaManual(f, anio);
+      var tipo = f.tipo === 'serie' ? 'serie' : 'pelicula';
+      var lleno = elegidas[tipo].length >= 3;
+      var boton;
+      if (ya) {
+        boton = '<button type="button" class="boton chico manual-no" disabled>' +
+          icono('check') + 'Ya elegida</button>';
+      } else if (!puede) {
+        boton = '<button type="button" class="boton chico manual-no" disabled>' +
+          'No se puede</button>';
+      } else if (lleno) {
+        boton = '<button type="button" class="boton chico manual-no" disabled>' +
+          'Ya tienes 3</button>';
+      } else {
+        boton = '<button type="button" class="boton chico principal" ' +
+          'data-manual-accion="elegir" data-id="' + esc(f.id) + '">' +
+          icono('estrella') + 'Elegir</button>';
+      }
+      var nota = ya
+        ? 'Destacada a mano #' + (A.ordenDestacadaManualDe(f) || '')
+        : !puede
+          ? (f.anio
+            ? 'No se puede: no es de ' + anio + '.'
+            : 'No se puede: no tiene año. Ponle el año en Corregir.')
+          : lleno
+            ? 'Ya tienes 3 ' + (tipo === 'serie' ? 'series' : 'películas') +
+              '. Quita una para cambiarla.'
+            : 'Se puede elegir.';
+      return '<div class="manual-resultado' + (puede ? '' : ' vieja') + '">' +
+        '<div class="manual-datos"><strong>' + esc(f.titulo) +
+          (f.anio ? ' (' + f.anio + ')' : '') + '</strong>' +
+          '<small>' + textoTipoManual(f) + ' · ' + esc(nota) + '</small></div>' +
+        boton + '</div>';
+    }).join('');
+  }
+
+  function avisoManualResultado(r, ficha) {
+    var anio = anioManual();
+    if (r.ok && r.motivo === 'ok') {
+      aviso('aviso-manual', 'Listo: «' + ficha.titulo +
+        '» quedó destacada a mano. Publica para verla en la app.', 'ok');
+    } else if (r.motivo === 'otro-anio') {
+      aviso('aviso-manual', ficha && ficha.anio
+        ? 'No se puede: «' + ficha.titulo + '» no es de ' + anio +
+          '. Solo destacadas de este año.'
+        : 'No se puede: «' + (ficha ? ficha.titulo : '') +
+          '» no tiene año. Ponle el año en Corregir.', 'error');
+    } else if (r.motivo === 'lleno') {
+      aviso('aviso-manual', 'Ya tienes 3 ' +
+        (ficha && ficha.tipo === 'serie' ? 'series' : 'películas') +
+        ' elegidas. Quita una para cambiarla.', 'error');
+    }
+  }
+
+  function accionManual(accion, id) {
+    var anio = anioManual();
+    var r;
+    if (accion === 'elegir') r = A.elegirDestacadaManual(estado.fichas, id, anio);
+    else if (accion === 'quitar') r = A.quitarDestacadaManual(estado.fichas, id, anio);
+    else if (accion === 'subir') r = A.moverDestacadaManual(estado.fichas, id, -1, anio);
+    else if (accion === 'bajar') r = A.moverDestacadaManual(estado.fichas, id, 1, anio);
+    else return;
+    if (r.ok) {
+      marcarCambioCatalogo();
+      guardarEstado();
+      if (accion === 'quitar') {
+        aviso('aviso-manual', 'Quitada de destacadas a mano. ' +
+          'Publica para que se vea el cambio en la app.', 'ok');
+      } else if (accion === 'subir' || accion === 'bajar') {
+        aviso('aviso-manual', 'Orden cambiado. Publica para verlo en la app.', 'ok');
+      } else {
+        avisoManualResultado(r, r.ficha);
+      }
+    } else {
+      avisoManualResultado(r, r.ficha);
+    }
+    renderTodo();
+  }
+
   function renderTodo() {
     renderResumen();
     renderFichas();
     renderListas();
+    renderManuales();
   }
 
   function buscarFicha(id) {
@@ -894,6 +1037,29 @@
         'Ese link de tráiler no se reconoce como YouTube. Pega un link tipo https://www.youtube.com/watch?v=… o déjalo vacío.', 'error');
       return;
     }
+    // Destacada a mano: solo de este año y máximo 3 por tipo,
+    // contando el año/tipo que Erick está guardando ahora.
+    if ($('editor-destacada').checked) {
+      if (anioNuevo !== anioManual()) {
+        aviso('aviso-editor', anioNuevo
+          ? 'No se puede destacar a mano: no es de ' + anioManual() +
+            '. Solo destacadas de este año.'
+          : 'No se puede destacar a mano sin año. Pon el año de este año.',
+          'error');
+        return;
+      }
+      var yaManualMismoTipo = !!ficha._destacadaManual &&
+        ficha.tipo === tipoNuevo;
+      var manualesTipo = A.destacadasManuales(estado.fichas, anioManual())
+        [tipoNuevo === 'serie' ? 'serie' : 'pelicula']
+        .filter(function (f) { return f.id !== ficha.id; }).length;
+      if (!yaManualMismoTipo && manualesTipo >= 3) {
+        aviso('aviso-editor', 'Ya tienes 3 ' +
+          (tipoNuevo === 'serie' ? 'series' : 'películas') +
+          ' destacadas a mano. Quita una en la sección 4.', 'error');
+        return;
+      }
+    }
     if (tipoNuevo !== ficha.tipo) {
       var mensaje = tipoNuevo === 'serie'
         ? 'Vas a pasar esta película a serie: sus versiones quedan como Temporada 1, Episodio 1. ¿Seguir?'
@@ -964,8 +1130,21 @@
       ficha.sinopsis = sinopsisNueva;
       ficha._sinopsisManual = true;
     }
-    ficha._destacadaManual = $('editor-destacada').checked;
+    if ($('editor-destacada').checked) {
+      if (!ficha._destacadaManual) {
+        var cuantas = A.destacadasManuales(estado.fichas, anioManual())
+          [ficha.tipo === 'serie' ? 'serie' : 'pelicula']
+          .filter(function (f) { return f.id !== ficha.id; }).length;
+        ficha._destacadaManual = true;
+        ficha._ordenDestacadaManual = cuantas + 1;
+      }
+      ficha.tendencia = null;
+    } else {
+      ficha._destacadaManual = false;
+      ficha._ordenDestacadaManual = null;
+    }
     A.recalcularDestacada(ficha);
+    A.normalizarDestacadasManuales(estado.fichas, anioManual());
     marcarCambioCatalogo();
 
     var boton = $('btn-guardar-ficha');
@@ -2045,7 +2224,7 @@
       var r = A.aplicarTendenciasTMDb(
         estado.fichas, resultado.tendencias, { semana: semanaActual() });
       var primera = r.titulos.filter(function (t) {
-        return !t.respaldo && t.puesto === 1;
+        return !t.respaldo && !t.manual && t.puesto === 1;
       })[0];
       var mensaje;
       if (!r.coincidencias) {
@@ -2062,6 +2241,10 @@
       } else {
         mensaje = 'Las de tendencia aún no tienen logo o fondo sin nombre. ' +
           'Quedaron ' + r.destacadas + ' de respaldo.';
+      }
+      if (r.manuales) {
+        mensaje += ' Tus ' + r.manuales +
+          ' destacada(s) a mano van primero.';
       }
       if (r.destacadas < 6) {
         mensaje += ' Solo ' + r.destacadas +
@@ -2721,10 +2904,27 @@
       if (accion === 'destacar') {
         var ficha = buscarFicha(id);
         if (ficha) {
-          ficha._destacadaManual = !ficha._destacadaManual;
-          A.recalcularDestacada(ficha);
-          marcarCambioCatalogo();
-          guardarEstado();
+          var r = ficha._destacadaManual
+            ? A.quitarDestacadaManual(estado.fichas, id, anioManual())
+            : A.elegirDestacadaManual(estado.fichas, id, anioManual());
+          if (r.ok) {
+            marcarCambioCatalogo();
+            guardarEstado();
+            avisoAutomatico(ficha._destacadaManual
+              ? '«' + ficha.titulo + '» quedó destacada a mano. ' +
+                'Ordénala en la sección 4 y publica.'
+              : '«' + ficha.titulo + '» salió de destacadas a mano.', 'ok');
+          } else if (r.motivo === 'otro-anio') {
+            avisoAutomatico(ficha.anio
+              ? 'No se puede: «' + ficha.titulo + '» no es de ' +
+                anioManual() + '. Solo destacadas de este año.'
+              : 'No se puede: «' + ficha.titulo +
+                '» no tiene año. Ponle el año en Corregir.', 'error');
+          } else if (r.motivo === 'lleno') {
+            avisoAutomatico('Ya tienes 3 ' +
+              (ficha.tipo === 'serie' ? 'series' : 'películas') +
+              ' elegidas. Quita una en la sección 4.', 'error');
+          }
           renderTodo();
         }
       }
@@ -2807,6 +3007,28 @@
     });
     $('btn-tmdb-pausa').addEventListener('click', alternarPausaTmdb);
     $('btn-tmdb-pausa-mini').addEventListener('click', alternarPausaTmdb);
+
+    var temporizadorManual = null;
+    $('manual-buscar').addEventListener('input', function () {
+      clearTimeout(temporizadorManual);
+      temporizadorManual = setTimeout(renderManuales, 160);
+    });
+    $('destacadas-manuales').addEventListener('click', function (evento) {
+      var boton = evento.target.closest('button[data-manual-accion]');
+      if (boton && !boton.disabled) {
+        accionManual(boton.getAttribute('data-manual-accion'),
+          boton.getAttribute('data-id'));
+      }
+    });
+    $('btn-publicar-manuales').addEventListener('click', function () {
+      aviso('aviso-manual', 'Publicando tu catálogo con tus destacadas…', 'info');
+      publicarSupabase({}).then(function (ok) {
+        aviso('aviso-manual', ok
+          ? 'Listo: publicado. Tus destacadas a mano salen primero en la app.'
+          : 'No se publicó. Revisa el aviso de la sección 6 e inténtalo otra vez.',
+          ok ? 'ok' : 'error');
+      });
+    });
 
     $('lista-origenes').addEventListener('click', function (evento) {
       var boton = evento.target.closest('button[data-eliminar-lista]');

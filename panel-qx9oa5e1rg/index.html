@@ -6,7 +6,7 @@
 <title>Razer Max — Panel de mi catálogo</title>
 <meta name="description" content="Panel privado de Razer Max para importar, ordenar y publicar el catálogo.">
 <meta name="theme-color" content="#000000">
-<link rel="stylesheet" href="styles.css?v=18">
+<link rel="stylesheet" href="styles.css?v=19">
 </head>
 <body>
 
@@ -41,7 +41,7 @@
 <header class="cabecera">
   <div class="contenedor">
     <div class="marca">
-      <img class="logo-r" src="logo.png?v=18" alt="" aria-hidden="true">
+      <img class="logo-r" src="logo.png?v=19" alt="" aria-hidden="true">
       <div class="marca-texto">
         <h1>RAZER MAX</h1>
         <p class="marca-sub">Panel de mi catálogo</p>
@@ -252,7 +252,7 @@
           <label class="campo-check">
             <input type="checkbox" id="editor-destacada">
             <svg class="icono" aria-hidden="true"><use href="#i-estrella"/></svg>
-            <span>Destacada en la app</span>
+            <span>Destacada a mano en la app (solo de este año, máximo 3 por tipo)</span>
           </label>
           <div class="fila-botones">
             <button type="button" class="boton principal" id="btn-guardar-ficha">Guardar cambios</button>
@@ -294,6 +294,45 @@
         <p class="ayuda">Guarda tu clave una vez. Al abrir el panel: destacadas de la semana primero, publicación completa en minutos y el resto en segundo plano.</p>
       </div>
       <svg class="icono-seccion" aria-hidden="true"><use href="#i-brillo"/></svg>
+    </div>
+
+    <div class="bloque bloque-manuales" id="destacadas-manuales">
+      <div class="bloque-cabecera">
+        <div>
+          <h3>Destacadas a mano</h3>
+          <p class="ayuda">Escoge tú las destacadas de la app: hasta <strong>3 películas + 3 series</strong>, solo de <strong class="anio-manual">este año</strong>. Las tuyas van primero; la tendencia completa lo que falte.</p>
+        </div>
+        <svg class="icono icono-manuales" aria-hidden="true"><use href="#i-estrella"/></svg>
+      </div>
+
+      <div class="manuales-elegidas">
+        <div class="manuales-columna">
+          <h4>Películas <span id="manual-conteo-peliculas" class="manual-conteo">0 de 3</span></h4>
+          <div id="manual-elegidas-peliculas"></div>
+        </div>
+        <div class="manuales-columna">
+          <h4>Series <span id="manual-conteo-series" class="manual-conteo">0 de 3</span></h4>
+          <div id="manual-elegidas-series"></div>
+        </div>
+      </div>
+
+      <label class="campo campo-buscar-manual">
+        <span>Buscar para elegir</span>
+        <span class="buscar-caja">
+          <svg class="icono" aria-hidden="true"><use href="#i-buscar"/></svg>
+          <input type="search" id="manual-buscar" placeholder="Buscar por título" autocomplete="off">
+        </span>
+      </label>
+      <p id="manual-ayuda-resultados" class="conteo"></p>
+      <div id="manual-resultados" class="manual-resultados"></div>
+
+      <div class="fila-botones">
+        <button type="button" class="boton principal" id="btn-publicar-manuales">
+          <svg class="icono" aria-hidden="true"><use href="#i-publicar"/></svg>Publicar y verlas en la app
+        </button>
+      </div>
+      <p class="ayuda">Al publicar, tus elegidas salen primero en la app, en el orden que pongas con Subir y Bajar.</p>
+      <div id="aviso-manual" class="aviso" role="status" aria-live="polite"></div>
     </div>
 
     <div class="clave-caja">
@@ -464,8 +503,8 @@
   </footer>
 </main>
 
-<script src="agrupador.js?v=18"></script>
-<script src="config.js?v=18"></script>
-<script src="panel.js?v=18"></script>
+<script src="agrupador.js?v=19"></script>
+<script src="config.js?v=19"></script>
+<script src="panel.js?v=19"></script>
 </body>
 </html>

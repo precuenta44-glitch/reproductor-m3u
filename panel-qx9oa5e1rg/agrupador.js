@@ -595,6 +595,7 @@
       tmdb_id: null,
       destacada: false,
       _destacadaManual: false,
+      _ordenDestacadaManual: null,
       tendencia: null,
       versiones: [],
       temporadas: []
@@ -1219,8 +1220,15 @@
       }
       if (!destino.tmdb_id && nueva.tmdb_id &&
           destino.tipo === nueva.tipo) destino.tmdb_id = nueva.tmdb_id;
-      if (nueva._destacadaManual || (nueva.destacada && !nueva.tendencia)) {
-        destino._destacadaManual = true;
+      if (nueva._destacadaManual || nueva.destacadaManual ||
+          (nueva.destacada && !nueva.tendencia)) {
+        if (!destino._destacadaManual) {
+          destino._destacadaManual = true;
+          var ordenNueva = ordenDestacadaManualDe(nueva);
+          if (ordenNueva != null) {
+            destino._ordenDestacadaManual = ordenNueva;
+          }
+        }
       }
       if (destino.tendencia == null && nueva.tendencia != null) {
         destino.tendencia = nueva.tendencia;
@@ -1363,6 +1371,7 @@
       sinTrailer: 0,
       sinCoincidencia: 0,
       destacadas: 0,
+      destacadasManuales: 0,
       destacadasTendencia: 0,
       destacadasTendenciaPeliculas: 0,
       destacadasTendenciaSeries: 0
@@ -1376,6 +1385,7 @@
       if (f.trailer) r.conTrailer++; else r.sinTrailer++;
       if (f._sinCoincidencia) r.sinCoincidencia++;
       if (f.destacada) r.destacadas++;
+      if (f._destacadaManual || f.destacadaManual) r.destacadasManuales++;
       if (f.tendencia != null) {
         r.destacadasTendencia++;
         if (f.tipo === 'serie') r.destacadasTendenciaSeries++;
@@ -1413,8 +1423,17 @@
       generos: Array.isArray(f.generos) ? f.generos.slice() : [],
       categoria: f.categoria || '',
       tmdb_id: f.tmdb_id || null,
-      destacada: !!f.destacada,
-      destacadaManual: !!f._destacadaManual,
+      destacada: !!f.destacada || !!f._destacadaManual ||
+        !!f.destacadaManual,
+      destacadaManual: !!f._destacadaManual || !!f.destacadaManual,
+      // Orden elegido por Erick dentro de su tipo (1 a 3). La app
+      // pone las manuales primero, en este orden, sobre tendencia.
+      // Se publica con los dos nombres: ordenDestacadaManual y
+      // ordenDestacada (el que lee la app v5.9).
+      ordenDestacadaManual: (f._destacadaManual || f.destacadaManual)
+        ? ordenDestacadaManualDe(f) : null,
+      ordenDestacada: (f._destacadaManual || f.destacadaManual)
+        ? ordenDestacadaManualDe(f) : null,
       tendencia: (typeof f.tendencia === 'number' && f.tendencia > 0)
         ? f.tendencia : null,
       fondoSinTexto: !!f._fondoSinTextoTmdb,
@@ -1437,7 +1456,11 @@
   // Solo fichas reproducibles (link http/https): una ficha sin
   // link no se publica como si se pudiera ver. Las versiones sin
   // link válido y los episodios que queden vacíos tampoco salen.
-  function crearCatalogo(fichas) {
+  function crearCatalogo(fichas, opciones) {
+    // Al publicar manda la regla de Erick: manuales solo del año
+    // en curso, máximo 3 películas + 3 series, con su orden.
+    normalizarDestacadasManuales(fichas || [],
+      opciones && opciones.anioActual);
     var publicables = (fichas || []).filter(esReproducible)
       .map(function (f) {
         var copia = fichaPublicable(f);
@@ -1478,6 +1501,191 @@
       (ficha._fondoSinTextoTmdb || ficha.fondoSinTexto));
   }
 
+  /* Destacadas a mano (Erick elige en el panel): máximo 3
+   * películas + 3 series, SOLO del año en curso (las viejas no
+   * se pueden elegir), con orden 1 a 3 dentro de cada tipo.
+   * Mandan sobre la tendencia: la tendencia completa los
+   * puestos que falten. Se publican como destacadaManual +
+   * ordenDestacadaManual y la app las muestra primero. */
+  var MAX_MANUALES_POR_TIPO = 3;
+
+  function anioEnCurso(anio) {
+    var n = parseInt(anio, 10);
+    return n > 0 ? n : new Date().getFullYear();
+  }
+
+  function tipoFicha(ficha) {
+    return ficha && ficha.tipo === 'serie' ? 'serie' : 'pelicula';
+  }
+
+  // Orden guardado de una manual (acepta los nombres publicados
+  // e importados); null si no trae orden válido de 1 a 3.
+  function ordenDestacadaManualDe(ficha) {
+    if (!ficha) return null;
+    var n = parseInt(
+      ficha._ordenDestacadaManual != null
+        ? ficha._ordenDestacadaManual
+        : (ficha.ordenDestacadaManual != null
+          ? ficha.ordenDestacadaManual
+          : (ficha.ordenDestacada != null
+            ? ficha.ordenDestacada
+            : ficha.destacadaManualOrden)), 10);
+    return (n >= 1 && n <= MAX_MANUALES_POR_TIPO) ? n : null;
+  }
+
+  function esManual(ficha) {
+    return !!(ficha && (ficha._destacadaManual || ficha.destacadaManual));
+  }
+
+  // Solo año en curso, película o serie. Sin año no se puede
+  // saber si es nueva: tampoco entra (sin películas viejas).
+  function puedeSerDestacadaManual(ficha, anioActual) {
+    return !!(ficha && Number(ficha.anio) === anioEnCurso(anioActual));
+  }
+
+  // Manuales vigentes por tipo, en el orden de Erick.
+  function destacadasManuales(fichas, anioActual) {
+    var salida = { pelicula: [], serie: [] };
+    (fichas || []).forEach(function (f, indice) {
+      if (!esManual(f) || !puedeSerDestacadaManual(f, anioActual)) return;
+      salida[tipoFicha(f)].push({ ficha: f, indice: indice });
+    });
+    ['pelicula', 'serie'].forEach(function (tipo) {
+      salida[tipo] = salida[tipo].sort(function (a, b) {
+        var oa = ordenDestacadaManualDe(a.ficha);
+        var ob = ordenDestacadaManualDe(b.ficha);
+        return ((oa == null ? 99 : oa) - (ob == null ? 99 : ob)) ||
+          (a.indice - b.indice);
+      }).slice(0, MAX_MANUALES_POR_TIPO)
+        .map(function (x) { return x.ficha; });
+    });
+    return salida;
+  }
+
+  // Deja las manuales según la regla: fuera las de otro año o
+  // sin año, máximo 3 por tipo y orden 1..n sin huecos. Las
+  // marcas manuales viejas (de antes de esta sección) que no
+  // cumplan se quitan solas. Devuelve cuántas quedaron.
+  function normalizarDestacadasManuales(fichas, anioActual) {
+    var vigentes = destacadasManuales(fichas, anioActual);
+    var quedan = new Set();
+    ['pelicula', 'serie'].forEach(function (tipo) {
+      vigentes[tipo].forEach(function (f, i) {
+        quedan.add(f);
+        f._destacadaManual = true;
+        f._ordenDestacadaManual = i + 1;
+        // Manual manda: no lleva puesto de tendencia encima.
+        f.tendencia = null;
+      });
+    });
+    (fichas || []).forEach(function (f) {
+      if (esManual(f) && !quedan.has(f)) {
+        f._destacadaManual = false;
+        f.destacadaManual = false;
+        f._ordenDestacadaManual = null;
+      }
+      recalcularDestacada(f);
+    });
+    return vigentes.pelicula.length + vigentes.serie.length;
+  }
+
+  function buscarPorId(fichas, id) {
+    var lista = fichas || [];
+    for (var i = 0; i < lista.length; i++) {
+      if (lista[i] && lista[i].id === id) return lista[i];
+    }
+    return null;
+  }
+
+  // Elegir una a mano. Motivos: ok, ya-estaba, no-existe,
+  // otro-anio (vieja o sin año) y lleno (ya hay 3 de su tipo).
+  function elegirDestacadaManual(fichas, id, anioActual) {
+    var anio = anioEnCurso(anioActual);
+    normalizarDestacadasManuales(fichas, anio);
+    var ficha = buscarPorId(fichas, id);
+    if (!ficha) return { ok: false, motivo: 'no-existe', anio: anio };
+    if (esManual(ficha)) {
+      return { ok: true, motivo: 'ya-estaba', ficha: ficha, anio: anio };
+    }
+    if (!puedeSerDestacadaManual(ficha, anio)) {
+      return { ok: false, motivo: 'otro-anio', ficha: ficha, anio: anio };
+    }
+    var tipo = tipoFicha(ficha);
+    var actuales = destacadasManuales(fichas, anio)[tipo];
+    if (actuales.length >= MAX_MANUALES_POR_TIPO) {
+      return { ok: false, motivo: 'lleno', ficha: ficha, anio: anio };
+    }
+    ficha._destacadaManual = true;
+    ficha._ordenDestacadaManual = actuales.length + 1;
+    ficha.tendencia = null;
+    recalcularDestacada(ficha);
+    return { ok: true, motivo: 'ok', ficha: ficha, anio: anio };
+  }
+
+  function quitarDestacadaManual(fichas, id, anioActual) {
+    var ficha = buscarPorId(fichas, id);
+    if (!ficha || !esManual(ficha)) {
+      return { ok: false, motivo: 'no-estaba', ficha: ficha || null };
+    }
+    ficha._destacadaManual = false;
+    ficha.destacadaManual = false;
+    ficha._ordenDestacadaManual = null;
+    recalcularDestacada(ficha);
+    normalizarDestacadasManuales(fichas, anioActual);
+    return { ok: true, motivo: 'ok', ficha: ficha };
+  }
+
+  // Subir (-1) o bajar (+1) dentro de su tipo.
+  function moverDestacadaManual(fichas, id, direccion, anioActual) {
+    normalizarDestacadasManuales(fichas, anioActual);
+    var ficha = buscarPorId(fichas, id);
+    if (!ficha || !esManual(ficha)) {
+      return { ok: false, motivo: 'no-estaba', ficha: ficha || null };
+    }
+    var lista = destacadasManuales(fichas, anioActual)[tipoFicha(ficha)];
+    var i = lista.indexOf(ficha);
+    var j = i + (direccion < 0 ? -1 : 1);
+    if (i === -1 || j < 0 || j >= lista.length) {
+      return { ok: false, motivo: 'borde', ficha: ficha };
+    }
+    var otra = lista[j];
+    var orden = ficha._ordenDestacadaManual;
+    ficha._ordenDestacadaManual = otra._ordenDestacadaManual;
+    otra._ordenDestacadaManual = orden;
+    normalizarDestacadasManuales(fichas, anioActual);
+    return { ok: true, motivo: 'ok', ficha: ficha };
+  }
+
+  // Buscar para elegir: con texto salen también las viejas (el
+  // panel las muestra sin poder elegirlas, con aviso simple);
+  // sin texto salen las del año en curso para escoger directo.
+  function buscarParaDestacadaManual(fichas, texto, anioActual, limite) {
+    var anio = anioEnCurso(anioActual);
+    var clave = claveTitulo(texto || '');
+    var tope = limite > 0 ? limite : 30;
+    var salida = [];
+    var lista = fichas || [];
+    for (var i = 0; i < lista.length && salida.length < tope; i++) {
+      var f = lista[i];
+      if (!f) continue;
+      if (clave) {
+        if (claveTitulo(f.titulo).indexOf(clave) === -1) continue;
+      } else if (!puedeSerDestacadaManual(f, anio)) {
+        continue;
+      }
+      salida.push(f);
+    }
+    // Sin texto: películas y series del año, por título.
+    if (!clave) {
+      salida.sort(function (a, b) {
+        return (tipoFicha(a) === tipoFicha(b)
+          ? String(a.titulo).localeCompare(String(b.titulo))
+          : (tipoFicha(a) === 'pelicula' ? -1 : 1));
+      });
+    }
+    return salida;
+  }
+
   function recalcularDestacada(ficha) {
     if (!ficha) return ficha;
     if (ficha._destacadaManual === undefined) {
@@ -1485,6 +1693,10 @@
       // ya trajera puesto de tendencia.
       ficha._destacadaManual = !!ficha.destacada && ficha.tendencia == null;
     }
+    if (ficha.destacadaManual && !ficha._destacadaManual) {
+      ficha._destacadaManual = true;
+    }
+    if (!ficha._destacadaManual) ficha._ordenDestacadaManual = null;
     if (!elegibleDestacadaTendencia(ficha)) ficha.tendencia = null;
     ficha.destacada = !!ficha._destacadaManual || ficha.tendencia != null;
     return ficha;
@@ -1512,6 +1724,7 @@
   function bolsaRespaldo(fichas, tipo, semana, excluir) {
     var bolsa = (fichas || []).filter(function (f) {
       return (f.tipo === 'serie' ? 'serie' : 'pelicula') === tipo &&
+        !esManual(f) &&
         elegibleDestacada(f) && !(excluir && excluir.has(f));
     }).sort(function (a, b) {
       return ((b.anio || 0) - (a.anio || 0)) ||
@@ -1600,13 +1813,30 @@
   function seleccionarCandidatasTendencia(fichas, tendencias, opciones) {
     opciones = opciones || {};
     var limite = opciones.limitePorTipo || 3;
+    normalizarDestacadasManuales(fichas || [], opciones.anioActual);
+    var manuales = destacadasManuales(fichas || [], opciones.anioActual);
     var cruce = cruzarTendencias(fichas, tendencias);
     var elegidas = { pelicula: [], serie: [] };
     var fichasUsadas = new Set();
     var idsUsados = { pelicula: new Set(), serie: new Set() };
     ['pelicula', 'serie'].forEach(function (tipo) {
+      // Primero las de Erick (a completar logo/fondo si les
+      // falta); la tendencia solo llena los puestos libres.
+      manuales[tipo].forEach(function (ficha) {
+        if (elegidas[tipo].length >= limite) return;
+        if (!esReproducible(ficha)) return;
+        fichasUsadas.add(ficha);
+        if (ficha.tmdb_id != null) idsUsados[tipo].add(Number(ficha.tmdb_id));
+        elegidas[tipo].push({
+          ficha: ficha,
+          puesto: ordenDestacadaManualDe(ficha) || elegidas[tipo].length + 1,
+          idTendencia: ficha.tmdb_id != null ? Number(ficha.tmdb_id) : null,
+          manual: true, respaldo: false
+        });
+      });
       cruce.candidatos[tipo].forEach(function (c) {
         if (elegidas[tipo].length >= limite) return;
+        if (esManual(c.ficha)) return;
         if (fichasUsadas.has(c.ficha)) return;
         if (c.idTendencia != null && idsUsados[tipo].has(c.idTendencia)) return;
         fichasUsadas.add(c.ficha);
@@ -1646,11 +1876,14 @@
    */
   function aplicarTendenciasTMDb(fichas, tendencias, opciones) {
     opciones = opciones || {};
+    normalizarDestacadasManuales(fichas || [], opciones.anioActual);
+    var manuales = destacadasManuales(fichas || [], opciones.anioActual);
     var cruce = cruzarTendencias(fichas, tendencias);
     var r = {
       coincidencias: cruce.coincidencias, destacadas: 0,
       peliculas: 0, series: 0, sinLogoOFondo: 0, quitadas: 0,
-      fueraDeTop: 0, respaldo: 0, tendenciaReal: 0, titulos: []
+      fueraDeTop: 0, respaldo: 0, tendenciaReal: 0, manuales: 0,
+      titulos: []
     };
     var antes = new Map();
     (fichas || []).forEach(function (f) {
@@ -1660,8 +1893,22 @@
     var fichasUsadas = new Set();
     var idsUsados = { pelicula: new Set(), serie: new Set() };
     ['pelicula', 'serie'].forEach(function (tipo) {
+      // Las manuales ocupan sus puestos primero; tendencia
+      // completa solo hasta 3 por tipo.
       var puestas = 0;
+      manuales[tipo].forEach(function (ficha) {
+        if (!esReproducible(ficha)) return;
+        fichasUsadas.add(ficha);
+        if (ficha.tmdb_id != null) idsUsados[tipo].add(Number(ficha.tmdb_id));
+        puestas++;
+        r.destacadas++; r.manuales++;
+        if (tipo === 'serie') r.series++; else r.peliculas++;
+        r.titulos.push({ titulo: ficha.titulo, tipo: tipo,
+          puesto: ordenDestacadaManualDe(ficha) || puestas,
+          manual: true, respaldo: false });
+      });
       cruce.candidatos[tipo].forEach(function (c) {
+        if (esManual(c.ficha)) return;
         if (fichasUsadas.has(c.ficha)) return;
         if (c.idTendencia != null && idsUsados[tipo].has(c.idTendencia)) {
           r.fueraDeTop++;
@@ -1694,11 +1941,15 @@
       }
     });
     r.titulos.sort(function (a, b) {
-      return (a.tipo === b.tipo ? a.puesto - b.puesto
-        : (a.tipo === 'pelicula' ? -1 : 1));
+      if (a.tipo !== b.tipo) return a.tipo === 'pelicula' ? -1 : 1;
+      return ((b.manual ? 1 : 0) - (a.manual ? 1 : 0)) ||
+        (a.puesto - b.puesto);
     });
     (fichas || []).forEach(function (ficha) {
-      if (antes.get(ficha) && ficha.tendencia == null) r.quitadas++;
+      // La manual sigue destacada aunque pierda el puesto de
+      // tendencia: no cuenta como quitada.
+      if (antes.get(ficha) && ficha.tendencia == null &&
+          !esManual(ficha)) r.quitadas++;
       recalcularDestacada(ficha);
     });
     return r;
@@ -1714,19 +1965,27 @@
     var anioUso = fechaUso.getFullYear();
     var mesUso = anioUso + '-' +
       String(fechaUso.getMonth() + 1).padStart(2, '0');
+    normalizarDestacadasManuales(fichas || [], anioUso);
     function lista(tipo) {
       var vistas = new Set();
       return (fichas || [])
         .filter(function (f) {
-          // v5.7: películas solo de este año; series populares
-          // de este mes (el mes va en el archivo y en cada serie).
-          if (tipo === 'pelicula' && f.anio && Number(f.anio) !== anioUso) {
-            return false;
-          }
+          // Solo este año (películas y series); las manuales de
+          // Erick van primero y la tendencia completa hasta 3.
+          if (f.anio && Number(f.anio) !== anioUso) return false;
+          if (esManual(f) && Number(f.anio) !== anioUso) return false;
           return (f.tipo === 'serie' ? 'serie' : 'pelicula') === tipo &&
-            f.tendencia != null && esReproducible(f);
+            (esManual(f) || f.tendencia != null) && esReproducible(f);
         })
-        .sort(function (a, b) { return a.tendencia - b.tendencia; })
+        .sort(function (a, b) {
+          return ((esManual(b) ? 1 : 0) - (esManual(a) ? 1 : 0)) ||
+            ((esManual(a)
+              ? (ordenDestacadaManualDe(a) || 99)
+              : a.tendencia) -
+             (esManual(b)
+              ? (ordenDestacadaManualDe(b) || 99)
+              : b.tendencia));
+        })
         .filter(function (f) {
           var clave = f.tmdb_id != null ? 'id|' + f.tmdb_id
             : 't|' + claveComparacion(f.titulo) + '|' + (f.anio || '');
@@ -1735,9 +1994,15 @@
           return true;
         })
         .slice(0, 3)
-        .map(function (f) {
+        .map(function (f, i) {
           return {
-            puesto: f.tendencia,
+            puesto: esManual(f)
+              ? (ordenDestacadaManualDe(f) || i + 1) : f.tendencia,
+            destacadaManual: esManual(f),
+            ordenDestacadaManual: esManual(f)
+              ? ordenDestacadaManualDe(f) : null,
+            ordenDestacada: esManual(f)
+              ? ordenDestacadaManualDe(f) : null,
             titulo: f.titulo || '',
             anio: f.anio || null,
             tmdb_id: f.tmdb_id != null ? Number(f.tmdb_id) : null,
@@ -2230,6 +2495,7 @@
       destacada: !!f.destacada,
       _destacadaManual: !!(f._destacadaManual || f.destacadaManual) ||
         (!!f.destacada && f.tendencia == null),
+      _ordenDestacadaManual: ordenDestacadaManualDe(f),
       tendencia: tendencia > 0 && tendencia <= 999 ? tendencia : null,
       _tipoManual: !!f._tipoManual,
       _tipoExplicito: !!f._tipoExplicito,
@@ -2341,6 +2607,15 @@
     datosDesdeTMDb: datosDesdeTMDb,
     elegibleDestacadaTendencia: elegibleDestacadaTendencia,
     recalcularDestacada: recalcularDestacada,
+    MAX_MANUALES_POR_TIPO: MAX_MANUALES_POR_TIPO,
+    puedeSerDestacadaManual: puedeSerDestacadaManual,
+    destacadasManuales: destacadasManuales,
+    normalizarDestacadasManuales: normalizarDestacadasManuales,
+    elegirDestacadaManual: elegirDestacadaManual,
+    quitarDestacadaManual: quitarDestacadaManual,
+    moverDestacadaManual: moverDestacadaManual,
+    buscarParaDestacadaManual: buscarParaDestacadaManual,
+    ordenDestacadaManualDe: ordenDestacadaManualDe,
     aplicarTendenciasTMDb: aplicarTendenciasTMDb,
     cruzarTendencias: cruzarTendencias,
     seleccionarCandidatasTendencia: seleccionarCandidatasTendencia,
