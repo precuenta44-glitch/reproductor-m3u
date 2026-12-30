@@ -6,7 +6,7 @@
 <title>Razer Max — Panel de mi catálogo</title>
 <meta name="description" content="Panel privado de Razer Max para importar, ordenar y publicar el catálogo.">
 <meta name="theme-color" content="#000000">
-<link rel="stylesheet" href="styles.css?v=32">
+<link rel="stylesheet" href="styles.css?v=33">
 </head>
 <body>
 
@@ -41,7 +41,7 @@
 <header class="cabecera">
   <div class="contenedor">
     <div class="marca">
-      <img class="logo-r" src="logo.png?v=32" alt="" aria-hidden="true">
+      <img class="logo-r" src="logo.png?v=33" alt="" aria-hidden="true">
       <div class="marca-texto">
         <h1>RAZER MAX</h1>
         <p class="marca-sub">Mi panel · simple y en orden</p>
@@ -445,6 +445,11 @@
         <h3>Sin dejar el panel abierto</h3>
         <p class="ayuda">Supabase completa solo las portadas, fondos sin nombre, logos y tráilers que faltan, y los publica en tu app por tandas. Puedes cerrar el panel y usar otras aplicaciones.</p>
         <p id="estado-automatico-servidor" class="conteo" aria-live="polite">Revisando el automático…</p>
+        <div class="progreso" id="automatico-progreso-caja" hidden>
+          <div class="progreso-barra" role="progressbar" aria-label="Avance del automático" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="automatico-progreso-barra"><div class="progreso-relleno" id="automatico-progreso-relleno"></div></div>
+          <p id="automatico-progreso-texto" class="conteo" aria-live="polite"></p>
+          <p id="automatico-progreso-tiempo" class="conteo" aria-live="off"></p>
+        </div>
         <details class="opcional">
           <summary>Activarlo una sola vez</summary>
           <p class="ayuda">1. En Supabase, Edge Functions, crea «completar-catalogo» con el archivo del código fuente. 2. En Secrets pon tu clave TMDb y una clave inventada. 3. Corre supabase-automatico.sql en el SQL Editor. Después ya no haces nada: trabaja solo cada 15 minutos y cuida tus 5 GB gratis.</p>
@@ -535,12 +540,12 @@
   </section>
 
   <footer class="pie">
-    <p>Razer Max · Panel privado de Erick · v32</p>
+    <p>Razer Max · Panel privado de Erick · v33</p>
   </footer>
 </main>
 
-<script src="agrupador.js?v=32"></script>
-<script src="config.js?v=32"></script>
-<script src="panel.js?v=32"></script>
+<script src="agrupador.js?v=33"></script>
+<script src="config.js?v=33"></script>
+<script src="panel.js?v=33"></script>
 </body>
 </html>

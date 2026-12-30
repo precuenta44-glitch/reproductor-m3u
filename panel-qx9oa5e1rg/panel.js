@@ -3615,6 +3615,55 @@
         : '') +
       '. No publico encima para no chocar: puedes cerrar el panel.';
   }
+  // v33: barra en tiempo real: % hecho, cuánto falta para la
+  // próxima publicación en la app y para terminar todo, con
+  // cuenta regresiva de la siguiente tanda (cada 15 min).
+  function pintarProgresoAutomaticoServidor() {
+    var cajaBarra = $('automatico-progreso-caja');
+    if (!cajaBarra) return;
+    var p = A.progresoAutomaticoServidor(
+      estadoAutomaticoServidor, Date.now());
+    if (!p || (!p.total && !p.terminado)) {
+      cajaBarra.hidden = true;
+      return;
+    }
+    cajaBarra.hidden = false;
+    var relleno = $('automatico-progreso-relleno');
+    if (relleno) relleno.style.width = p.porcentaje + '%';
+    var barra = $('automatico-progreso-barra');
+    if (barra) barra.setAttribute('aria-valuenow',
+      String(Math.round(p.porcentaje)));
+    var texto = $('automatico-progreso-texto');
+    if (texto) {
+      texto.textContent = p.terminado
+        ? '100% · Todo completado y publicado en tu app.'
+        : p.porcentaje.toLocaleString('es-PE') + '% · ' +
+          p.hechas.toLocaleString('es-PE') + ' de ' +
+          p.total.toLocaleString('es-PE') + ' fichas · faltan ' +
+          p.faltan.toLocaleString('es-PE') + '.';
+    }
+    var tiempo = $('automatico-progreso-tiempo');
+    if (tiempo) {
+      if (p.terminado) {
+        tiempo.textContent = '';
+      } else {
+        var siguiente = p.tandaEnCurso
+          ? 'Tanda en curso ahora.'
+          : (p.segundosSiguienteTanda > 0
+              ? 'Siguiente tanda en ' +
+                Math.floor(p.segundosSiguienteTanda / 60) + ':' +
+                ('0' + (p.segundosSiguienteTanda % 60)).slice(-2) + '.'
+              : 'Siguiente tanda en cualquier momento.');
+        tiempo.textContent =
+          'Próxima publicación en tu app: en aprox. ' +
+          A.formatoDuracionAprox(p.minutosParaPublicar) +
+          (p.publicaAlTerminar ? ' (al terminar)' : '') +
+          ' · Todo listo en aprox. ' +
+          A.formatoDuracionAprox(p.minutosRestantes) +
+          '. ' + siguiente;
+      }
+    }
+  }
   function registrarEstadoAutomaticoServidor(e) {
     var estaba = servidorCompletandoSolo();
     estadoAutomaticoServidor = e || null;
@@ -3628,6 +3677,7 @@
             : 'Listo: todo completado y publicado solo, sin el panel.'))
         : 'Todavía no activado: sigue «Activarlo una sola vez».';
     }
+    pintarProgresoAutomaticoServidor();
     if (servidorCompletandoSolo()) {
       // Fuera reintentos y error viejo (el 500): no hay nada que
       // reintentar desde el panel mientras el servidor trabaja.
@@ -3654,7 +3704,7 @@
     promesaEstadoAutomaticoServidor = fetchConTimeout(valida.url +
       '/rest/v1/completado_estado?id=eq.1&select=' +
       encodeURIComponent(
-        'pendiente,faltan,hechas,mensaje,actualizado,en_curso'),
+        'pendiente,faltan,hechas,hechas_promovidas,mensaje,actualizado,en_curso'),
       { headers: cabecerasSupabase(datos) }, 15000, 'Supabase'
     ).then(function (r) {
       if (!r.ok) throw new Error('sin-estado');
@@ -4018,10 +4068,19 @@
           });
         }
       });
-    }, 60000);
+    }, 15000);
     if (vigilanciaServidor && vigilanciaServidor.unref) {
       vigilanciaServidor.unref();
     }
+    // v33: cuenta regresiva en vivo, sin gastar red: solo
+    // repinta la barra con la hora actual cada segundo.
+    var relojProgreso = setInterval(function () {
+      if (estadoAutomaticoServidor &&
+          estadoAutomaticoServidor.pendiente) {
+        pintarProgresoAutomaticoServidor();
+      }
+    }, 1000);
+    if (relojProgreso && relojProgreso.unref) relojProgreso.unref();
     pintarEstadoSesion();
     mostrarDatosApp();
 

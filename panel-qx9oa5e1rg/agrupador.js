@@ -1552,6 +1552,74 @@
     return ahora - actualizado < 45 * 60 * 1000;
   }
 
+  // v33: barra de progreso en tiempo real del automático.
+  // El servidor hace tandas de 500 fichas cada 15 minutos y
+  // publica en la app cada 2.000 fichas completadas (o al
+  // terminar). Con hechas/faltan se estima cuánto falta para
+  // la próxima publicación y para terminar todo. Es aproximado:
+  // depende de que el cron corra a su hora.
+  function formatoDuracionAprox(minutos) {
+    var m = Math.max(0, Math.round(Number(minutos) || 0));
+    if (m < 1) return 'menos de 1 min';
+    if (m < 60) return m + ' min';
+    var h = Math.floor(m / 60);
+    var resto = m % 60;
+    return h + ' h' + (resto ? ' ' + resto + ' min' : '');
+  }
+  function progresoAutomaticoServidor(estadoServidor, ahoraMs) {
+    if (!estadoServidor) return null;
+    var ahora = Number(ahoraMs) || Date.now();
+    var hechas = Math.max(0, Number(estadoServidor.hechas) || 0);
+    var faltan = Math.max(0, Number(estadoServidor.faltan) || 0);
+    var total = hechas + faltan;
+    var terminado = !estadoServidor.pendiente && faltan === 0;
+    var porcentaje = total
+      ? Math.min(100, Math.round((hechas / total) * 1000) / 10)
+      : (terminado ? 100 : 0);
+    if (terminado) porcentaje = 100;
+    var actualizado = estadoServidor.actualizado
+      ? new Date(estadoServidor.actualizado).getTime() : NaN;
+    var base = isFinite(actualizado) ? actualizado : ahora;
+    var enCurso = estadoServidor.en_curso
+      ? new Date(estadoServidor.en_curso).getTime() : NaN;
+    var tandaEnCurso = isFinite(enCurso) &&
+      ahora - enCurso < 15 * 60 * 1000;
+    var tandasRestantes = Math.ceil(faltan / 500);
+    var finEstimado = base + tandasRestantes * 15 * 60 * 1000;
+    var minutosRestantes = faltan
+      ? Math.max(0, Math.ceil((finEstimado - ahora) / 60000)) : 0;
+    // Próxima publicación: cada 2.000 hechas desde la última
+    // promoción; si faltan menos que eso, publica al terminar.
+    var promovidas = Number(estadoServidor.hechas_promovidas);
+    if (!isFinite(promovidas) || promovidas < 0 || promovidas > hechas) {
+      promovidas = hechas - (hechas % 2000);
+    }
+    var fichasParaPublicar = faltan
+      ? Math.max(0, 2000 - (hechas - promovidas)) : 0;
+    var tandasParaPublicar = Math.ceil(
+      Math.min(fichasParaPublicar, faltan) / 500);
+    var publicacionEstimada = base +
+      tandasParaPublicar * 15 * 60 * 1000;
+    var minutosParaPublicar = faltan
+      ? Math.max(0, Math.ceil((publicacionEstimada - ahora) / 60000))
+      : 0;
+    var segundosSiguienteTanda = (faltan && !tandaEnCurso)
+      ? Math.max(0, Math.ceil((base + 15 * 60 * 1000 - ahora) / 1000))
+      : 0;
+    return {
+      hechas: hechas, faltan: faltan, total: total,
+      porcentaje: porcentaje, terminado: terminado,
+      tandaEnCurso: tandaEnCurso,
+      tandasRestantes: tandasRestantes,
+      minutosRestantes: minutosRestantes,
+      fichasParaPublicar: Math.min(fichasParaPublicar, faltan),
+      minutosParaPublicar: minutosParaPublicar,
+      publicaAlTerminar: faltan > 0 &&
+        fichasParaPublicar >= faltan,
+      segundosSiguienteTanda: segundosSiguienteTanda
+    };
+  }
+
   // v31: trae al panel lo que completó Supabase solo, sin pisar
   // nada local: solo rellena lo que falta o cambia la imagen de
   // la lista m3u por la de TMDb (la m3u queda de respaldo).
@@ -3787,6 +3855,8 @@
     pendienteTMDb: pendienteTMDb,
     pendienteCompletarServidor: pendienteCompletarServidor,
     automaticoServidorTrabajando: automaticoServidorTrabajando,
+    progresoAutomaticoServidor: progresoAutomaticoServidor,
+    formatoDuracionAprox: formatoDuracionAprox,
     fusionarCompletadoServidor: fusionarCompletadoServidor,
     similitudTitulos: similitudTitulos
   };
