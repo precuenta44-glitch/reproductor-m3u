@@ -879,7 +879,7 @@
     }).then(function () {
       importando = false;
       bloquearImportar(false);
-      boton.textContent = 'Importar link';
+      boton.textContent = 'Poner desde link';
     });
   }
 
@@ -920,7 +920,7 @@
     }).then(function () {
       importando = false;
       bloquearImportar(false);
-      boton.textContent = 'Importar archivo';
+      boton.textContent = 'Poner mi archivo';
     });
   }
 
@@ -1595,9 +1595,9 @@
     $('btn-tmdb-buscar').disabled = false;
     $('btn-tmdb-logo-trailer').disabled = false;
     $('btn-tmdb-tendencias').disabled = false;
-    $('btn-tmdb-buscar').textContent = 'Buscar portadas';
-    $('btn-tmdb-logo-trailer').textContent = 'Buscar fondo, logo y tráiler que faltan';
-    $('btn-tmdb-tendencias').textContent = 'Actualizar destacadas con lo más visto en TMDb';
+    $('btn-tmdb-buscar').textContent = 'Completar portadas que faltan';
+    $('btn-tmdb-logo-trailer').textContent = 'Completar fondo, logo y tráiler';
+    $('btn-tmdb-tendencias').textContent = 'Actualizar destacadas de la semana';
     $('btn-tmdb-pausa').hidden = true;
     ocultarProgresoMiniTmdb();
   }
@@ -2337,7 +2337,7 @@
       trabajoTendencias = false;
       soltarBloqueo();
       boton.disabled = false;
-      boton.textContent = 'Actualizar destacadas con lo más visto en TMDb';
+      boton.textContent = 'Actualizar destacadas de la semana';
       return ok;
     });
   }
@@ -3076,7 +3076,7 @@
       publicando = false;
       soltarBloqueo();
       boton.disabled = false;
-      boton.innerHTML = icono('publicar') + 'Publicar catálogo ahora';
+      boton.innerHTML = icono('publicar') + 'Publicar en mi app';
       return ok;
     });
   }

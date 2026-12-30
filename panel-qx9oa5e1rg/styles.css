@@ -576,3 +576,52 @@ h4.temporada{margin:20px 0 10px;color:var(--verde-2);font-size:1rem}
   .seccion,.seccion.activa,.dato,.ficha{animation:none!important}
   .boton-publicar{animation:none!important}
 }
+
+/* ===== v23: panel simple, bonito y ordenado =====
+   Una guía de 3 pasos siempre visible, lo avanzado escondido
+   en "Opcional / Avanzado: no tocar", botones grandes y
+   navegación completa sin deslizar de lado. */
+.guia{margin-top:20px;padding:20px 22px;border:1px solid var(--borde-verde);
+  border-radius:24px;background:linear-gradient(150deg,rgba(0,200,83,.16),rgba(0,0,0,.35) 60%)}
+.guia-titulo{margin:0 0 14px;font-size:1.18rem;font-weight:900;letter-spacing:-.01em}
+.guia-pasos{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.guia-pasos li{padding:14px 16px;border:1px solid var(--borde);border-radius:18px;background:rgba(0,0,0,.38)}
+.guia-pasos strong{display:block;color:var(--lima);font-size:1.05rem;margin-bottom:3px}
+.guia-pasos span{color:var(--suave);font-size:.97rem}
+.guia-nota{margin:14px 0 0;color:#dcffe8;font-weight:700}
+details.opcional{margin:16px 0;border:1px dashed rgba(255,255,255,.22);border-radius:18px;background:rgba(0,0,0,.22)}
+details.opcional>summary{cursor:pointer;list-style:none;padding:16px 18px;min-height:54px;
+  display:flex;align-items:center;gap:10px;color:var(--suave);font-weight:800;font-size:1rem}
+details.opcional>summary::-webkit-details-marker{display:none}
+details.opcional>summary::after{content:"+";margin-left:auto;width:30px;height:30px;flex:0 0 30px;
+  display:grid;place-items:center;border-radius:50%;background:rgba(255,255,255,.09);color:#fff;font-size:1.2rem}
+details.opcional[open]>summary::after{content:"–"}
+details.opcional>summary:hover,details.opcional>summary:focus-visible{color:#fff;outline:none}
+details.opcional>summary:focus-visible{box-shadow:0 0 0 3px rgba(0,224,101,.5);border-radius:18px}
+details.opcional>*:not(summary){margin:0 16px 16px}
+details.opcional-grande{border-style:solid}
+details.opcional-peligro>summary{color:#ff9a9a}
+.editor-campos details.opcional{margin:0 0 16px}
+.editor-campos details.opcional .grilla-campos{margin-top:2px}
+.bloque-publicar details.opcional{margin-bottom:4px}
+/* Mi lista: primero el archivo, que es lo que Erick usa */
+.opciones-importar .opcion:nth-child(2){order:-1;border-color:var(--borde-verde)}
+/* Navegación: los 6 pasos siempre a la vista, sin deslizar */
+.pasos{display:grid;grid-template-columns:repeat(6,1fr);overflow:visible}
+.pasos button{min-height:52px;padding:8px 6px;font-size:.98rem;white-space:nowrap}
+.seccion{margin-top:18px}
+.seccion .ayuda{font-size:1.02rem;max-width:62ch}
+.boton{min-height:56px;font-size:1.02rem}
+.boton-publicar{min-height:70px;font-size:1.22rem}
+.campo-check{min-height:56px;font-size:1.02rem}
+.clave-caja{border-color:rgba(0,224,101,.3)}
+@media (max-width:680px){
+  .guia{padding:17px 15px}
+  .guia-pasos{grid-template-columns:1fr;gap:9px}
+  .guia-pasos li{padding:12px 14px}
+  .pasos{grid-template-columns:repeat(3,1fr);gap:6px}
+  .pasos button{min-height:50px;font-size:.94rem;gap:6px}
+  .pasos button span{width:23px;height:23px}
+  details.opcional>*:not(summary){margin:0 10px 12px}
+  details.opcional>summary{padding:14px}
+}

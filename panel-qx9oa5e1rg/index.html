@@ -6,7 +6,7 @@
 <title>Razer Max — Panel de mi catálogo</title>
 <meta name="description" content="Panel privado de Razer Max para importar, ordenar y publicar el catálogo.">
 <meta name="theme-color" content="#000000">
-<link rel="stylesheet" href="styles.css?v=22">
+<link rel="stylesheet" href="styles.css?v=23">
 </head>
 <body>
 
@@ -41,10 +41,10 @@
 <header class="cabecera">
   <div class="contenedor">
     <div class="marca">
-      <img class="logo-r" src="logo.png?v=22" alt="" aria-hidden="true">
+      <img class="logo-r" src="logo.png?v=23" alt="" aria-hidden="true">
       <div class="marca-texto">
         <h1>RAZER MAX</h1>
-        <p class="marca-sub">Panel de mi catálogo</p>
+        <p class="marca-sub">Mi panel · simple y en orden</p>
       </div>
       <span class="avatar-e" aria-hidden="true">E</span>
     </div>
@@ -52,11 +52,11 @@
     <div class="barra-fija">
       <div id="resumen-general" class="resumen-general" aria-live="polite"></div>
       <nav class="pasos" aria-label="Secciones del panel">
-        <button type="button" data-seccion="importar"><span>1</span>Importar</button>
-        <button type="button" data-seccion="fichas"><span>2</span>Revisar</button>
+        <button type="button" data-seccion="importar"><span>1</span>Mi lista</button>
+        <button type="button" data-seccion="fichas"><span>2</span>Películas</button>
         <button type="button" data-seccion="corregir"><span>3</span>Corregir</button>
-        <button type="button" data-seccion="tmdb"><span>4</span>TMDb</button>
-        <button type="button" data-seccion="listas"><span>5</span>Listas</button>
+        <button type="button" data-seccion="tmdb"><span>4</span>Portadas</button>
+        <button type="button" data-seccion="listas"><span>5</span>Guardado</button>
         <button type="button" data-seccion="publicar"><span>6</span>Publicar</button>
       </nav>
       <div class="tmdb-mini" id="tmdb-mini" hidden>
@@ -72,19 +72,29 @@
 
 <main class="contenedor">
 
+  <div class="guia" aria-label="Qué hacer, en orden">
+    <p class="guia-titulo">¿Qué hago? Solo esto, en orden:</p>
+    <ol class="guia-pasos">
+      <li><strong>1 · Mi lista</strong><span>Pon tu archivo o tu link.</span></li>
+      <li><strong>2 · Espera</strong><span>Las portadas se completan solas.</span></li>
+      <li><strong>3 · Publicar</strong><span>Toca el botón verde y listo.</span></li>
+    </ol>
+    <p class="guia-nota">Lo demás es opcional. Si no entiendes algo, no lo toques: no hace falta.</p>
+  </div>
+
   <!-- 1. IMPORTAR -->
   <section class="seccion activa" id="seccion-importar" data-panel="importar">
     <div class="seccion-cabecera">
       <span class="numero">1</span>
       <div>
-        <h2>Importar tu lista</h2>
-        <p class="ayuda">Tu lista .m3u8 y el JSON de tus series entran aquí igual: por link, archivo o pegando el texto. Se suma sin duplicar y se publica en tu app.</p>
+        <h2>Pon tu lista</h2>
+        <p class="ayuda">Elige <strong>una sola</strong> forma: tu archivo, un link o el texto pegado. Se suma sin duplicar.</p>
       </div>
       <svg class="icono-seccion" aria-hidden="true"><use href="#i-subir"/></svg>
     </div>
 
     <label class="campo campo-nombre">
-      <span>Nombre de la lista <small>(opcional)</small></span>
+      <span>Nombre <small>(opcional, puedes dejarlo vacío)</small></span>
       <input type="text" id="nombre-lista" placeholder="Ejemplo: Lista de enero" autocomplete="off">
     </label>
 
@@ -92,25 +102,25 @@
       <div class="bloque opcion">
         <div class="opcion-titulo">
           <svg class="icono" aria-hidden="true"><use href="#i-link"/></svg>
-          <h3>Desde un link</h3>
+          <h3>Con un link</h3>
         </div>
         <label class="campo">
           <span>Link http o https</span>
           <input type="url" id="link-lista" placeholder="https://ejemplo.com/mi-lista.m3u o series.json" autocomplete="off">
         </label>
-        <button type="button" class="boton principal" id="btn-importar-link">Importar link</button>
+        <button type="button" class="boton principal" id="btn-importar-link">Poner desde link</button>
       </div>
 
       <div class="bloque opcion">
         <div class="opcion-titulo">
           <svg class="icono" aria-hidden="true"><use href="#i-archivo"/></svg>
-          <h3>Desde un archivo</h3>
+          <h3>Con mi archivo</h3>
         </div>
         <label class="campo">
-          <span>Archivo .m3u, .m3u8 o JSON de series</span>
+          <span>Tu archivo .m3u8, .m3u8.cac o el JSON de series</span>
           <input type="file" id="archivo-lista" accept=".m3u,.m3u8,.cac,.txt,.json,application/json">
         </label>
-        <button type="button" class="boton principal" id="btn-importar-archivo">Importar archivo</button>
+        <button type="button" class="boton principal" id="btn-importar-archivo">Poner mi archivo</button>
       </div>
 
       <div class="bloque opcion">
@@ -122,7 +132,7 @@
           <span>Contenido de la lista o del JSON</span>
           <textarea id="texto-lista" rows="4" placeholder="#EXTM3U&#10;#EXTINF:-1,Mi película (2024)&#10;https://ejemplo.com/pelicula.mp4"></textarea>
         </label>
-        <button type="button" class="boton principal" id="btn-importar-texto">Importar texto</button>
+        <button type="button" class="boton principal" id="btn-importar-texto">Poner texto pegado</button>
       </div>
     </div>
 
@@ -139,7 +149,7 @@
       <span class="numero">2</span>
       <div>
         <h2>Películas y series</h2>
-        <p class="ayuda">Lista compacta, sin paredes de portadas. Toca Corregir para ver una ficha.</p>
+        <p class="ayuda">Aquí ves todo lo que tienes. Solo entra si quieres corregir algo.</p>
       </div>
       <svg class="icono-seccion" aria-hidden="true"><use href="#i-grilla"/></svg>
     </div>
@@ -163,7 +173,7 @@
         </select>
       </label>
       <label class="campo">
-        <span>Mostrar</span>
+        <span>Ver solo</span>
         <select id="filtro-estado">
           <option value="">Todas</option>
           <option value="sin-portada">Sin portada</option>
@@ -185,15 +195,15 @@
     <div class="seccion-cabecera">
       <span class="numero">3</span>
       <div>
-        <h2>Corregir ficha</h2>
-        <p class="ayuda">Ajusta solo lo que haga falta.</p>
+        <h2>Corregir una película o serie</h2>
+        <p class="ayuda">Cambia solo lo que esté mal y toca <strong>Guardar cambios</strong>.</p>
       </div>
       <svg class="icono-seccion" aria-hidden="true"><use href="#i-editar"/></svg>
     </div>
 
     <div id="editor-vacio" class="vacio">
       <svg class="icono-grande" aria-hidden="true"><use href="#i-editar"/></svg>
-      <p>Elige <strong>Corregir</strong> en una fila de la sección 2.</p>
+      <p>Primero elige una en <strong>2 · Películas</strong> y toca <strong>Corregir</strong>.</p>
     </div>
 
     <div id="editor-contenido" hidden>
@@ -227,6 +237,8 @@
               <input type="text" id="editor-categoria" autocomplete="off">
             </label>
           </div>
+          <details class="opcional">
+            <summary>Opcional: cambiar imágenes a mano</summary>
           <div class="grilla-campos">
             <label class="campo">
               <span>Portada</span>
@@ -245,6 +257,7 @@
               <input type="url" id="editor-trailer" placeholder="https://www.youtube.com/watch?v=…" autocomplete="off">
             </label>
           </div>
+          </details>
           <label class="campo">
             <span>Sinopsis</span>
             <textarea id="editor-sinopsis" rows="3"></textarea>
@@ -252,7 +265,7 @@
           <label class="campo-check">
             <input type="checkbox" id="editor-destacada">
             <svg class="icono" aria-hidden="true"><use href="#i-estrella"/></svg>
-            <span>Destacada a mano en la app (solo de este año, máximo 3 por tipo)</span>
+            <span>Quiero esta en destacadas (solo de este año)</span>
           </label>
           <div class="fila-botones">
             <button type="button" class="boton principal" id="btn-guardar-ficha">Guardar cambios</button>
@@ -265,8 +278,8 @@
       <div class="bloque">
         <div class="bloque-cabecera">
           <div>
-            <h3>Buscar en TMDb</h3>
-            <p class="ayuda">Elige el resultado correcto para esta ficha.</p>
+            <h3>Buscar la correcta en TMDb</h3>
+            <p class="ayuda">Toca Buscar y elige la que sea igual a esta.</p>
           </div>
           <button type="button" class="boton" id="btn-buscar-tmdb-ficha">
             <svg class="icono" aria-hidden="true"><use href="#i-buscar"/></svg>Buscar
@@ -290,12 +303,13 @@
     <div class="seccion-cabecera">
       <span class="numero">4</span>
       <div>
-        <h2>Portadas, fondos, logos y tráilers</h2>
-        <p class="ayuda">Guarda tu clave una vez. Al abrir el panel: destacadas de la semana primero, publicación completa en minutos y el resto en segundo plano.</p>
+        <h2>Portadas automáticas</h2>
+        <p class="ayuda">Esto se hace <strong>solo</strong>. Tu clave se guarda una sola vez y no se toca más.</p>
       </div>
       <svg class="icono-seccion" aria-hidden="true"><use href="#i-brillo"/></svg>
     </div>
 
+    <details class="opcional opcional-grande"><summary>Opcional: elegir yo las destacadas</summary>
     <div class="bloque bloque-manuales" id="destacadas-manuales">
       <div class="bloque-cabecera">
         <div>
@@ -334,6 +348,7 @@
       <p class="ayuda">Al publicar, tus elegidas salen primero en la app, en el orden que pongas con Subir y Bajar.</p>
       <div id="aviso-manual" class="aviso" role="status" aria-live="polite"></div>
     </div>
+    </details>
 
     <div class="clave-caja">
       <label class="campo">
@@ -347,22 +362,22 @@
       <p id="estado-clave" class="conteo"></p>
       <label class="campo-check">
         <input type="checkbox" id="auto-tendencia" checked>
-        <span>Automático al abrir: destacadas primero, cada semana</span>
+        <span><strong>Automático</strong> (déjalo prendido): se completa solo</span>
       </label>
-      <p class="ayuda">Primero se cruzan las tendencias con tu catálogo, se completan solo las 3 películas y 3 series destacadas y se publica todo. Después se completa el resto solo. Si una película nueva llega al puesto 1, la próxima semana queda primera. Apágalo y se detiene.</p>
+      <p class="ayuda">Al abrir el panel busca las destacadas de la semana, completa lo que falte y publica solo. Tú no haces nada.</p>
     </div>
 
     <div class="bloque bloque-accion">
-      <h3>Completar el catálogo</h3>
-      <p class="ayuda">Portada, fondo sin nombre, logo y tráiler, sin pisar lo manual. Las destacadas son 3 películas y 3 series en tendencia, en orden de puesto.</p>
+      <h3>Si quieres hacerlo ahora</h3>
+      <p class="ayuda">Normalmente no hace falta tocar estos botones. Solo completan lo que falte, sin repetir lo ya hecho.</p>
       <label class="campo-check">
         <input type="checkbox" id="tmdb-reintentar">
-        <span>Reintentar lo que TMDb no tenía</span>
+        <span>Volver a intentar lo que TMDb no tenía</span>
       </label>
       <div class="fila-botones">
-        <button type="button" class="boton principal" id="btn-tmdb-buscar">Buscar portadas</button>
-        <button type="button" class="boton" id="btn-tmdb-logo-trailer">Buscar fondo, logo y tráiler que faltan</button>
-        <button type="button" class="boton" id="btn-tmdb-tendencias">Actualizar destacadas con lo más visto en TMDb</button>
+        <button type="button" class="boton principal" id="btn-tmdb-buscar">Completar portadas que faltan</button>
+        <button type="button" class="boton" id="btn-tmdb-logo-trailer">Completar fondo, logo y tráiler</button>
+        <button type="button" class="boton" id="btn-tmdb-tendencias">Actualizar destacadas de la semana</button>
         <button type="button" class="boton" id="btn-tmdb-pausa" hidden>Pausar</button>
       </div>
       <div class="progreso" id="tmdb-progreso-caja" hidden>
@@ -378,14 +393,15 @@
     <div class="seccion-cabecera">
       <span class="numero">5</span>
       <div>
-        <h2>Listas guardadas</h2>
-        <p class="ayuda">Tu trabajo se guarda solo en este navegador.</p>
+        <h2>Lo guardado</h2>
+        <p class="ayuda">Se guarda solo. Aquí no tienes que hacer nada.</p>
       </div>
       <svg class="icono-seccion" aria-hidden="true"><use href="#i-lista"/></svg>
     </div>
 
     <div id="lista-origenes"></div>
 
+    <details class="opcional opcional-peligro"><summary>Opcional: borrar todo</summary>
     <div class="bloque bloque-peligro">
       <div>
         <h3>Borrar todo</h3>
@@ -395,6 +411,7 @@
         <svg class="icono" aria-hidden="true"><use href="#i-basura"/></svg>Borrar catálogo
       </button>
     </div>
+    </details>
     <div id="aviso-listas" class="aviso" role="status" aria-live="polite"></div>
   </section>
 
@@ -404,7 +421,7 @@
       <span class="numero">6</span>
       <div>
         <h2>Publicar</h2>
-        <p class="ayuda">Tu app descarga el catálogo sola al abrir.</p>
+        <p class="ayuda">Un solo botón verde. Tu app lo baja sola al abrir.</p>
       </div>
       <svg class="icono-seccion" aria-hidden="true"><use href="#i-publicar"/></svg>
     </div>
@@ -412,8 +429,8 @@
     <div class="bloque bloque-publicar">
       <div class="publicar-cabecera">
         <div>
-          <h3>Publicar en la app</h3>
-          <p class="ayuda">Supabase ya está conectado. No pegues ningún dato.</p>
+          <h3>Listo para publicar</h3>
+          <p class="ayuda">Ya está conectado. No pegues ningún dato.</p>
         </div>
         <span class="conectado">
           <svg class="icono" aria-hidden="true"><use href="#i-check"/></svg>Ya conectado
@@ -421,9 +438,11 @@
       </div>
 
       <button type="button" class="boton principal boton-publicar" id="btn-publicar">
-        <svg class="icono" aria-hidden="true"><use href="#i-publicar"/></svg>Publicar catálogo ahora
+        <svg class="icono" aria-hidden="true"><use href="#i-publicar"/></svg>Publicar en mi app
       </button>
 
+      <details class="opcional">
+        <summary>Avanzado: no tocar</summary>
       <div class="grilla-campos conexion-campos">
         <label class="campo">
           <span>URL de Supabase</span>
@@ -475,8 +494,10 @@
         </label>
         <button type="button" class="boton" id="btn-copiar-datos">Copiar datos</button>
       </div>
+      </details>
     </div>
 
+    <details class="opcional opcional-grande"><summary>Opcional: respaldo</summary>
     <div class="bloque bloque-respaldo">
       <div class="bloque-cabecera">
         <div>
@@ -498,17 +519,18 @@
         <button type="button" class="boton" id="btn-importar-catalogo">Importar respaldo</button>
       </div>
     </div>
+    </details>
 
     <div id="aviso-publicar" class="aviso" role="status" aria-live="polite"></div>
   </section>
 
   <footer class="pie">
-    <p>Razer Max · Panel privado de Erick</p>
+    <p>Razer Max · Panel privado de Erick · v23</p>
   </footer>
 </main>
 
-<script src="agrupador.js?v=22"></script>
-<script src="config.js?v=22"></script>
-<script src="panel.js?v=22"></script>
+<script src="agrupador.js?v=23"></script>
+<script src="config.js?v=23"></script>
+<script src="panel.js?v=23"></script>
 </body>
 </html>
