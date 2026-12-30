@@ -1,0 +1,52 @@
+PANEL DE MI CATÁLOGO — Reproductor M3U
+=====================================
+
+Este panel arma el catálogo de tu app: una sola portada por película,
+con las versiones (calidad e idioma) guardadas adentro.
+
+CÓMO SE USA, PASO A PASO
+------------------------
+
+1. IMPORTAR TU LISTA
+   Elige una forma: pegar el link, subir el archivo (.m3u, .m3u8 o
+   .m3u8.cac tal cual sale, sin renombrar) o pegar el texto.
+   Si el link no deja descargar, no pasa nada: sube el archivo.
+   El panel agrupa solo las versiones repetidas.
+
+2. REVISAR PELÍCULAS Y SERIES
+   Cada tarjeta es una portada. Busca, filtra y toca "Corregir"
+   en la que quieras arreglar. Con la estrella ★ destacas las
+   que salen primero en la app.
+
+3. CORREGIR UNA FICHA
+   Cambias título, año, categoría, portada por link, y puedes
+   eliminar versiones que ya no sirvan. También puedes buscar
+   en TMDb y elegir el resultado correcto de la lista.
+
+4. PORTADAS CON TMDb
+   Pega tu clave API de TMDb UNA vez y toca "Guardar clave".
+   La clave se guarda SOLO en este navegador: no va a la app,
+   no se publica, nadie más la ve.
+   Después toca "Buscar portadas": va de a poco, puedes pausar
+   y seguir después. Las que no se encuentren quedan marcadas
+   "sin coincidencia" para corregirlas a mano en el paso 3.
+
+5. LISTAS GUARDADAS
+   Tu trabajo se guarda solo en este navegador. Puedes cerrar
+   el panel y al volver sigue todo. Aquí también puedes
+   eliminar una lista completa o borrar todo.
+
+6. PUBLICAR EL CATÁLOGO
+   Tu proyecto Supabase YA está creado y conectado: no tienes
+   que pegar ningún dato. La sección 6 ya sale con los datos
+   puestos y tu app ya viene conectada al mismo proyecto.
+   Solo toca "Publicar catálogo ahora" y tu app lo descarga
+   sola al abrir. (También puedes descargar catalogo.json
+   como archivo de respaldo.)
+
+OJO, IMPORTANTE
+---------------
+- La clave "anon" de Supabase es pública: va dentro de la app.
+- Tu clave de TMDb NUNCA va en la app: se queda en tu navegador.
+- Guarda el LINK DE ESTE PANEL EN PRIVADO, no lo compartas:
+  quien tenga el link y la clave anon podría cambiar tu catálogo.

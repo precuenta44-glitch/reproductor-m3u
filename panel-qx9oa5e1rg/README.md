@@ -1,0 +1,182 @@
+# Panel Reproductor M3U — catálogo de películas y series
+
+Panel web estático (HTML/CSS/JS vanilla, sin frameworks ni CDN) para que Erick
+arme el catálogo de su app: importa su lista grande, el panel agrupa las
+versiones repetidas en **una sola portada por película**, busca portadas en
+TMDb y publica el catálogo para que la app Android lo descargue sola.
+
+Funciona abriendo `index.html` en el navegador y también en GitHub Pages
+(solo hay que subir la carpeta tal cual).
+
+## REGLA PERMANENTE de Erick (código fuente)
+
+> **Cada entrega va con su ZIP de código fuente versionado en la carpeta
+> `files` de la meta** (meta de alojamiento de películas propias para su app).
+> **Los ZIP de fuente nunca incluyen secretos**: nada de keystore, claves API,
+> tokens, `node_modules`, carpetas `build`/`dist` ni APKs compilados.
+> Esto aplica a toda entrega: APK, PC, panel y lo que siga.
+
+## Cómo se usa (secciones numeradas del panel)
+
+1. **Importar tu lista** — tres formas: pegar el link http/https, subir el
+   archivo (`.m3u`, `.m3u8` o `.m3u8.cac` tal cual, sin renombrar) o pegar el
+   texto. Si el link falla por CORS o por ser http, el panel avisa en simple
+   que subas el archivo o pegues el texto. Al importar muestra el resumen:
+   entradas, películas únicas, series, versiones agrupadas y sin portada.
+   Importar otra lista **suma** sin borrar correcciones anteriores.
+2. **Revisar películas y series** — una tarjeta por ficha, por tandas de 50
+   con «Ver más» (no se pintan miles de golpe), buscador y filtros
+   (tipo, sin portada, sin coincidencia, destacadas).
+3. **Corregir esta ficha** — renombrar, año, tipo (película ↔ serie),
+   categoría, portada manual por link, sinopsis, destacar, eliminar ficha,
+   eliminar versiones (o versiones de episodio) y buscar en TMDb eligiendo
+   el resultado correcto de una lista.
+4. **Portadas con TMDb** — la clave API de Erick se pega una vez y se guarda
+   **solo en localStorage de ese navegador**. Busca solo fichas sin datos de
+   TMDb, por cola con progreso visible, pausa/reanudar, caché en localStorage
+   por tipo+título+año (no repite pedidos) y ~260 ms entre pedidos para
+   respetar el límite. Guarda portada `w500`, fondo `w780`, sinopsis en
+   español, año, géneros y `tmdb_id`. Sin coincidencia = queda marcada.
+5. **Listas guardadas y borrado** — el trabajo se guarda en **IndexedDB**
+   (el catálogo puede ser grande); al cerrar y volver sigue todo. Cada lista
+   importada queda registrada (nombre, fecha, entradas) y se puede eliminar:
+   se quitan las versiones que solo venían de esa lista. También «Borrar todo».
+6. **Publicar el catálogo** — descargar/importar `catalogo.json`, o publicar
+   en Supabase con un toque (upsert REST a la tabla `catalogo`, fila `id=1`).
+   **El proyecto Supabase ya está creado y conectado por defecto**
+   (`config.js`): la sección 6 ya sale con los datos puestos y la app
+   Android ya viene conectada al mismo proyecto. Erick solo importa su
+   lista, pega su clave TMDb (sección 4), busca portadas y toca
+   «Publicar catálogo ahora».
+
+## Agrupación (agrupador.js)
+
+Lógica pura, sin DOM: funciona en el navegador (`window.Agrupador`) y en
+Node (`module.exports`) para probarla.
+
+- Normaliza títulos quitando calidad (`CAM`, `TS`, `HD`, `720p`, `1080p`,
+  `2160p`, `4K`, `WEB-DL`, `BluRay`, etc.), idioma (`Latino`, `Castellano`,
+  `Español`, `Subtitulado`, `Sub`, `Dual`, `VOSE`), año entre paréntesis o
+  suelto al final del título limpio, corchetes/etiquetas, puntos y guiones
+  bajos.
+- Misma película + año = **1 ficha con N versiones**, cada una con etiqueta
+  de calidad/idioma detectada (si no se detecta nada, el servidor del link o
+  «Versión N»). Un duplicado sin año se une a la ficha con año solo si el
+  título normalizado coincide con **una sola** ficha; si hay dos años
+  distintos con el mismo título, el sin-año queda como ficha aparte.
+- Series por `S01E02`, `1x02`, `T1 E2` o `Temporada 1 Episodio 2`:
+  serie → temporada → episodio, con versiones por episodio.
+- Categoría desde `group-title` limpiando prefijos (`Peliculas | Accion` →
+  `Accion`). Portada inicial desde `tvg-logo`. IDs estables por hash de
+  tipo+título+año. Links repetidos exactos no duplican versión.
+
+## Formato del catálogo publicado (exacto, lo consume la app Android)
+
+```json
+{
+  "version": 1,
+  "actualizado": "2026-12-29T23:35:57.000Z",
+  "fichas": [
+    {
+      "id": "p-1a2b3c4d",
+      "tipo": "pelicula",
+      "titulo": "Duna",
+      "anio": 2021,
+      "portada": "https://image.tmdb.org/t/p/w500/…",
+      "fondo": "https://image.tmdb.org/t/p/w780/…",
+      "sinopsis": "…",
+      "generos": ["Ciencia ficción", "Aventura"],
+      "categoria": "Ciencia ficcion",
+      "tmdb_id": 438631,
+      "destacada": false,
+      "versiones": [
+        { "etiqueta": "1080p · Latino", "link": "https://…", "calidad": "1080p", "idioma": "Latino" }
+      ],
+      "temporadas": []
+    }
+  ]
+}
+```
+
+Las series llevan `versiones: []` y las temporadas con episodios, cada
+episodio con sus `versiones`. Las marcas internas del panel (de qué lista
+vino cada versión, «sin coincidencia») **no** salen en el catálogo publicado.
+
+## Supabase (publicar para que la app lea sola) — YA CREADO
+
+El proyecto Supabase de Erick **ya está creado**, con la tabla
+`public.catalogo` (RLS activo, políticas anon de lectura/inserción/
+actualización, sin DELETE) y la fila `id=1` esperando el primer catálogo.
+La URL del proyecto y la clave anon pública van en `config.js`, así que
+el panel sale conectado sin pegar datos a mano, y la app Android v2.0.1
+trae el mismo proyecto como catálogo por defecto: al abrir descarga sola
+`GET /rest/v1/catalogo?id=eq.1&select=*` con la clave anon.
+
+Erick solo tiene que: importar su lista (sección 1), pegar su clave TMDb
+y buscar portadas (sección 4) y tocar «Publicar catálogo ahora»
+(sección 6). Falta solo publicar este panel en GitHub Pages con un link
+privado (subir esta carpeta tal cual, incluido `config.js`).
+
+`supabase.sql` queda como respaldo por si algún día hay que recrear la
+tabla en otro proyecto; en ese caso se cambian los datos en `config.js`
+(panel) y en la app (⚙ Ajustes o una nueva versión).
+
+### Seguridad, honesto
+
+- La clave **anon es pública por diseño**: va dentro de la app para que pueda
+  leer el catálogo. Eso está bien.
+- Pero quien tenga el **link del panel + la clave anon** podría publicar
+  cambios (el panel no tiene contraseña, igual que el panel de Anita).
+  **El link del panel se guarda en privado, no se comparte.**
+- La clave de **TMDb nunca va a la app, ni a Supabase, ni a ningún archivo**:
+  vive solo en localStorage del navegador donde Erick usa el panel.
+- `config.js` real trae la URL y la clave anon pública del proyecto ya
+  creado; en GitHub Pages queda visible para quien tenga el link del
+  panel, por eso ese link es privado. `config.ejemplo.js` sigue siendo
+  solo un ejemplo sin claves.
+
+## Archivos
+
+| Archivo | Qué es |
+|---|---|
+| `index.html` | La página del panel (secciones numeradas 1–6). |
+| `styles.css` | Estilos: controles grandes, tema cine oscuro. |
+| `agrupador.js` | Lógica pura: parsear M3U + agrupar + ayudas TMDb. |
+| `panel.js` | La interfaz: importar, fichas, editor, TMDb, IndexedDB, publicar. |
+| `supabase.sql` | SQL para crear la tabla del catálogo (con pasos en español). |
+| `config.js` | Conexión por defecto al proyecto Supabase ya creado (URL + clave anon pública). |
+| `config.ejemplo.js` | Ejemplo de configuración, **sin claves**. |
+| `pruebas/agrupador.test.js` | Pruebas del agrupador con lista sucia sintética. |
+| `LEEME.txt` | Guía corta en simple para Erick. |
+
+## Pruebas
+
+```bash
+node --check agrupador.js
+node --check panel.js
+node pruebas/agrupador.test.js
+```
+
+El harness usa una lista sucia sintética (duplicados por calidad/idioma/año,
+serie `S01E01`/`S01E02` con versiones, `1x02`, `Temporada 1 Episodio 3`,
+categorías con prefijo) y verifica 1 ficha por película, versiones,
+episodios, fusión de una segunda lista, el formato exacto del catálogo y la
+selección/caché TMDb con respuestas falsas (sin red).
+
+## Publicar el panel en GitHub Pages (pendiente, paso exacto)
+
+Todavía **no está publicado en internet**. Cuando Erick dé el visto bueno:
+
+1. Subir esta carpeta a un repo de GitHub (por ejemplo `reproductor-m3u-panel`)
+   con `index.html`, `styles.css`, `agrupador.js` y `panel.js` en la raíz
+   (o en una subcarpeta, ajustando la ruta).
+2. En el repo: Settings → Pages → publicar desde la rama principal.
+3. Verificar en vivo que el link abre, importa una lista de prueba y guarda
+   al recargar (IndexedDB) **antes** de decir que está listo.
+4. Guardar ese link **en privado** (ver Seguridad) y pasárselo solo a Erick.
+5. Entregar además el ZIP de código fuente versionado en la carpeta `files`
+   de la meta, sin secretos (regla permanente de arriba).
+
+Nota: en GitHub Pages (https) importar listas por link `http://` puede ser
+bloqueado por el navegador; en ese caso el panel avisa y sirve subir el
+archivo o pegar el texto, que siempre funciona.
