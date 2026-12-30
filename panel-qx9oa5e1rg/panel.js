@@ -611,7 +611,7 @@
       img.removeAttribute('src');
       img.hidden = true;
       $('editor-sin-logo').hidden = false;
-      $('editor-sin-logo').textContent = 'Sin logo: saldrá el nombre en texto.';
+      $('editor-sin-logo').textContent = 'Sin logo: no saldrá en destacadas.';
     }
   }
 
