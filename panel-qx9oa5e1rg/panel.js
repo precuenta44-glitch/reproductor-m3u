@@ -218,27 +218,30 @@
     return promesaDB;
   }
 
-  function idbLeer() {
+  function idbLeerClave(clave) {
     return abrirDB().then(function (db) {
       return new Promise(function (resolve, reject) {
         var tx = db.transaction('estado', 'readonly');
-        var pedido = tx.objectStore('estado').get('principal');
+        var pedido = tx.objectStore('estado').get(clave);
         pedido.onsuccess = function () { resolve(pedido.result || null); };
         pedido.onerror = function () { reject(pedido.error); };
       });
     });
   }
 
-  function idbGuardar(datos) {
+  function idbGuardarClave(clave, datos) {
     return abrirDB().then(function (db) {
       return new Promise(function (resolve, reject) {
         var tx = db.transaction('estado', 'readwrite');
-        tx.objectStore('estado').put(datos, 'principal');
+        tx.objectStore('estado').put(datos, clave);
         tx.oncomplete = function () { resolve(); };
         tx.onerror = function () { reject(tx.error); };
       });
     });
   }
+
+  function idbLeer() { return idbLeerClave('principal'); }
+  function idbGuardar(datos) { return idbGuardarClave('principal', datos); }
 
   var guardando = null;
   var guardadoPendiente = false;
@@ -3297,6 +3300,49 @@
   // Supabase en vivo. Si está completando solo, no se publica
   // encima (ni a mano ni por tandas): se avisa simple, sin
   // error 500 y sin reintentos que choquen otra vez.
+  // v34 cuota (100/1000/1M amigos): tras publicar el completo,
+  // se guarda también solo el cambio (delta fila id=4) para que
+  // las apps que ya tienen el catálogo no lo bajen entero de
+  // Supabase. Mejor esfuerzo: si la seguridad no deja escribir
+  // id=4, la publicación principal ya quedó y no se rompe nada.
+  function publicarDeltaCatalogo(datos, token, catalogo, hashVivo) {
+    return idbLeerClave('publicado').catch(function () { return null; })
+      .then(function (snap) {
+        var guardarSnap = function () {
+          return idbGuardarClave('publicado', {
+            hash: catalogo.hash, fichas: catalogo.fichas
+          }).catch(function () { /* sin foto: próximo delta no sale */ });
+        };
+        var delta = null;
+        if (snap && snap.hash === hashVivo &&
+            Array.isArray(snap.fichas)) {
+          delta = A.crearDeltaCatalogo(snap.fichas, catalogo);
+        }
+        if (!delta || delta.baseHash !== hashVivo) {
+          return guardarSnap().then(function () { return false; });
+        }
+        return fetchConTimeout(
+          datos.url + '/rest/v1/catalogo?on_conflict=id', {
+            method: 'POST',
+            headers: {
+              'apikey': datos.anon,
+              'Authorization': 'Bearer ' + token,
+              'Content-Type': 'application/json',
+              'Prefer': 'resolution=merge-duplicates,return=minimal'
+            },
+            body: JSON.stringify({
+              id: 4, datos: delta, actualizado: catalogo.actualizado
+            })
+          }, 60000, 'Supabase').then(function (respuesta) {
+            return guardarSnap().then(function () {
+              return respuesta.ok;
+            });
+          }).catch(function () {
+            return guardarSnap().then(function () { return false; });
+          });
+      });
+  }
+
   function publicarSupabase(opciones) {
     opciones = (opciones && typeof opciones === 'object' && !opciones.type)
       ? opciones : {};
@@ -3496,10 +3542,14 @@
       });
     }
 
+    var hashVivo = '';
+    var tokenPublicado = '';
     return tokenPublicacion(datos).then(function (token) {
+      tokenPublicado = token;
       // Antes de subir: lo publicado en vivo manda. Si este
       // catálogo es mucho más chico, no se pisa el grande.
       return leerPublicadoLigero().then(function (fila) {
+        hashVivo = (fila && fila.hash) || '';
         if (fila && fila.cantidad == null) {
           // Catálogo viejo sin cantidad arriba: una sola lectura
           // completa para no pisar el grande con uno chico. La
@@ -3533,6 +3583,9 @@
       });
     }).then(verificar).then(function () {
       if (cambioMientrasPublica()) throw errorCambio();
+      return publicarDeltaCatalogo(
+        datos, tokenPublicado, catalogo, hashVivo);
+    }).then(function (deltaOk) {
       try {
         localStorage.setItem(CLAVES.ultimoPublicado, JSON.stringify({
           cantidad: catalogo.fichas.length,
@@ -3549,6 +3602,10 @@
         : 'Listo: todo guardado en tu app (' +
           catalogo.fichas.length.toLocaleString('es-PE') +
           ' fichas). Tu app lo baja sola.';
+      if (deltaOk) {
+        mensaje += ' Tus amigos bajan solo los cambios, ' +
+          'sin gastar tu Supabase gratis.';
+      }
       aviso('aviso-publicar', mensaje, 'ok');
       if (opciones.automatico && !opciones.incremental) {
         avisoAutomatico(mensaje, 'ok');

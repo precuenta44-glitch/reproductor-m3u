@@ -1851,6 +1851,93 @@
   }
 
   /*
+   * v34 cuota con 100 amigos: cambios pequeños (delta) + CDN gratis.
+   * El catálogo completo pesa ~8 MB; si 100 apps lo bajan de
+   * Supabase en cada publicación son ~800 MB contra los 5 GB
+   * gratis. Por eso:
+   *  - delta (fila id=4): solo las fichas que cambiaron desde el
+   *    hash que la app ya tiene; la app lo aplica y verifica el
+   *    hash nuevo, y si no calza baja el completo (respaldo);
+   *  - copia CDN (GitHub Pages, gratis): catalogo.json.gz +
+   *    catalogo-meta.json que publica el automático de Supabase;
+   *    la app la baja de ahí y Supabase no gasta nada.
+   * Si el delta sería casi todo el catálogo, no vale: se devuelve
+   * null y la app usa CDN o el completo de Supabase.
+   */
+  var MAX_FICHAS_DELTA = 4000;
+  function crearDeltaCatalogo(fichasAntes, catalogoNuevo) {
+    if (!Array.isArray(fichasAntes) || !catalogoNuevo ||
+        !Array.isArray(catalogoNuevo.fichas)) return null;
+    var antes = {};
+    fichasAntes.forEach(function (f) {
+      if (f && f.id != null) antes[String(f.id)] = JSON.stringify(f);
+    });
+    var cambiadas = [];
+    var vistos = {};
+    catalogoNuevo.fichas.forEach(function (f) {
+      if (!f || f.id == null) return;
+      vistos[String(f.id)] = true;
+      if (antes[String(f.id)] !== JSON.stringify(f)) cambiadas.push(f);
+    });
+    var eliminadas = Object.keys(antes).filter(function (id) {
+      return !vistos[id];
+    });
+    if (cambiadas.length > MAX_FICHAS_DELTA) return null;
+    var sinRev = function (fichas) {
+      return fichas.map(function (f) {
+        var copia = {};
+        Object.keys(f || {}).forEach(function (clave) {
+          if (clave !== 'rev') copia[clave] = f[clave];
+        });
+        return copia;
+      });
+    };
+    return {
+      version: 1,
+      tipo: 'delta',
+      baseHash: firmaCatalogo(fichasAntes),
+      baseHashSinRev: firmaCatalogo(sinRev(fichasAntes)),
+      hashSinRev: firmaCatalogo(sinRev(catalogoNuevo.fichas)),
+      hash: catalogoNuevo.hash || firmaCatalogo(catalogoNuevo.fichas),
+      cantidad: catalogoNuevo.fichas.length,
+      actualizado: catalogoNuevo.actualizado || '',
+      completo: true,
+      cambiadas: cambiadas,
+      eliminadas: eliminadas
+    };
+  }
+
+  // Copia para el CDN gratis: sin «rev» (marca interna del
+  // automático que la app no usa) para que pese menos. El hash
+  // sigue siendo el del catálogo publicado en Supabase.
+  function catalogoParaCdn(catalogo) {
+    if (!catalogo || !Array.isArray(catalogo.fichas)) return null;
+    return {
+      version: 1,
+      actualizado: catalogo.actualizado || '',
+      completo: true,
+      hash: catalogo.hash || firmaCatalogo(catalogo.fichas),
+      cantidad: catalogo.fichas.length,
+      fichas: catalogo.fichas.map(function (f) {
+        var copia = {};
+        Object.keys(f || {}).forEach(function (clave) {
+          if (clave !== 'rev') copia[clave] = f[clave];
+        });
+        return copia;
+      })
+    };
+  }
+  function metaCdnCatalogo(catalogo) {
+    if (!catalogo || !Array.isArray(catalogo.fichas)) return null;
+    return {
+      hash: catalogo.hash || firmaCatalogo(catalogo.fichas),
+      cantidad: catalogo.fichas.length,
+      actualizado: catalogo.actualizado || '',
+      archivo: 'catalogo.json.gz'
+    };
+  }
+
+  /*
    * Publicación por tandas mientras se completa lo que falta.
    * OJO cuota: cada tanda sube el catálogo COMPLETO (~10 MB con
    * 11 mil fichas) y cada app lo baja entero; publicar cada 200
@@ -3831,6 +3918,9 @@
     claveSemana: claveSemana,
     planAutomatico: planAutomatico,
     firmaCatalogo: firmaCatalogo,
+    crearDeltaCatalogo: crearDeltaCatalogo,
+    catalogoParaCdn: catalogoParaCdn,
+    metaCdnCatalogo: metaCdnCatalogo,
     debePublicarIncremental: debePublicarIncremental,
     debeReintentar: debeReintentar,
     esperaReintentoMs: esperaReintentoMs,
