@@ -24,6 +24,12 @@ Funciona abriendo `index.html` en el navegador y también en GitHub Pages
    que subas el archivo o pegues el texto. Al importar muestra el resumen:
    entradas, películas únicas, series, versiones agrupadas y sin portada.
    Importar otra lista **suma** sin borrar correcciones anteriores.
+   La importación va **por tandas con progreso visible** («Leyendo tu
+   lista… X de Y», «Agrupando…», «Sumando…», «Guardando…») cediendo el
+   hilo entre tandas: con una lista grande la pestaña ya no se congela
+   ni crashea (arreglo 2026-12-30, ver Pruebas). Si subes por error el
+   manifiesto HLS de una sola película o un archivo binario, avisa en
+   simple en vez de meter miles de segmentos como fichas.
 2. **Revisar películas y series** — una tarjeta por ficha, por tandas de 50
    con «Ver más» (no se pintan miles de golpe), buscador y filtros
    (tipo, sin portada, sin coincidencia, destacadas).
@@ -114,8 +120,8 @@ trae el mismo proyecto como catálogo por defecto: al abrir descarga sola
 
 Erick solo tiene que: importar su lista (sección 1), pegar su clave TMDb
 y buscar portadas (sección 4) y tocar «Publicar catálogo ahora»
-(sección 6). Falta solo publicar este panel en GitHub Pages con un link
-privado (subir esta carpeta tal cual, incluido `config.js`).
+(sección 6). El panel ya está publicado en GitHub Pages con link privado
+(ver abajo).
 
 `supabase.sql` queda como respaldo por si algún día hay que recrear la
 tabla en otro proyecto; en ese caso se cambian los datos en `config.js`
@@ -147,6 +153,7 @@ tabla en otro proyecto; en ese caso se cambian los datos en `config.js`
 | `config.js` | Conexión por defecto al proyecto Supabase ya creado (URL + clave anon pública). |
 | `config.ejemplo.js` | Ejemplo de configuración, **sin claves**. |
 | `pruebas/agrupador.test.js` | Pruebas del agrupador con lista sucia sintética. |
+| `pruebas/rendimiento.test.js` | Rendimiento con 20.000 entradas (regresión del crash). |
 | `LEEME.txt` | Guía corta en simple para Erick. |
 
 ## Pruebas
@@ -155,6 +162,7 @@ tabla en otro proyecto; en ese caso se cambian los datos en `config.js`
 node --check agrupador.js
 node --check panel.js
 node pruebas/agrupador.test.js
+node pruebas/rendimiento.test.js
 ```
 
 El harness usa una lista sucia sintética (duplicados por calidad/idioma/año,
@@ -163,19 +171,25 @@ categorías con prefijo) y verifica 1 ficha por película, versiones,
 episodios, fusión de una segunda lista, el formato exacto del catálogo y la
 selección/caché TMDb con respuestas falsas (sin red).
 
-## Publicar el panel en GitHub Pages (pendiente, paso exacto)
+El harness de rendimiento genera 20.000 entradas sucias (4.000 películas
+con 4 versiones, 100 series con episodios y versiones, únicas y raras) y
+mide parseo/agrupación/fusión reimportando todo. Causa raíz del crash
+del 2026-12-30: `fusionarFichas` recorría todo el catálogo recalculando
+`claveTitulo` por cada ficha nueva (~14 s en PC con 6.100 fichas; en el
+celular el navegador mataba la pestaña). Ahora hay índices por
+tipo+título, por link y por temporada/episodio, caché de claves y de
+categorías, regex de ruido precompilada, y la importación del panel va
+por tandas con progreso (`parsearM3UEnTandas`, `agruparEnTandas`,
+`fusionarFichasEnTandas`).
 
-Todavía **no está publicado en internet**. Cuando Erick dé el visto bueno:
+## Publicar el panel en GitHub Pages
 
-1. Subir esta carpeta a un repo de GitHub (por ejemplo `reproductor-m3u-panel`)
-   con `index.html`, `styles.css`, `agrupador.js` y `panel.js` en la raíz
-   (o en una subcarpeta, ajustando la ruta).
-2. En el repo: Settings → Pages → publicar desde la rama principal.
-3. Verificar en vivo que el link abre, importa una lista de prueba y guarda
-   al recargar (IndexedDB) **antes** de decir que está listo.
-4. Guardar ese link **en privado** (ver Seguridad) y pasárselo solo a Erick.
-5. Entregar además el ZIP de código fuente versionado en la carpeta `files`
-   de la meta, sin secretos (regla permanente de arriba).
+Publicado y verificado en vivo el 2026-12-30 en el repo
+`precuenta44-glitch/reproductor-m3u`, carpeta privada `panel-qx9oa5e1rg`
+(link en privado, no compartir). Para republicar una corrección se suben
+los archivos cambiados a esa misma carpeta; `index.html` referencia
+`styles.css`, `agrupador.js`, `config.js` y `panel.js` con `?v=2` para
+que el navegador no se quede con la copia vieja en caché.
 
 Nota: en GitHub Pages (https) importar listas por link `http://` puede ser
 bloqueado por el navegador; en ese caso el panel avisa y sirve subir el

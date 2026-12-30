@@ -20,6 +20,13 @@
   };
   var mostradas = 50;
   var editorId = null;
+  var importando = false;
+  var indiceFichas = new Map(); // id -> ficha, para no recorrer miles
+
+  function reconstruirIndice() {
+    indiceFichas = new Map();
+    estado.fichas.forEach(function (f) { indiceFichas.set(f.id, f); });
+  }
   var resultadosManuales = [];
 
   var CLAVES = {
@@ -49,8 +56,10 @@
 
   /* ---------------- IndexedDB (guardado del catálogo) ---------------- */
 
+  var promesaDB = null;
   function abrirDB() {
-    return new Promise(function (resolve, reject) {
+    if (promesaDB) return promesaDB;
+    promesaDB = new Promise(function (resolve, reject) {
       if (!window.indexedDB) { reject(new Error('sin IndexedDB')); return; }
       var pedido = indexedDB.open('reproductor-m3u-panel', 1);
       pedido.onupgradeneeded = function () {
@@ -58,7 +67,11 @@
       };
       pedido.onsuccess = function () { resolve(pedido.result); };
       pedido.onerror = function () { reject(pedido.error); };
+      pedido.onblocked = function () { reject(new Error('IndexedDB bloqueado')); };
     });
+    // Si falló, permitir reintentar en el próximo guardado.
+    promesaDB.catch(function () { promesaDB = null; });
+    return promesaDB;
   }
 
   function idbLeer() {
@@ -84,16 +97,37 @@
   }
 
   var guardando = null;
+  var guardadoPendiente = false;
+  // Guarda sin copiar todo el estado a mano: IndexedDB clona al guardar.
+  // Si se pide guardar mientras ya se está guardando (pasa buscando
+  // portadas), se coalesce en un solo guardado final con lo último.
+  // Devuelve Promise<true|false>, nunca rechaza.
   function guardarEstado() {
-    var copia = { fichas: estado.fichas, listas: estado.listas };
-    guardando = idbGuardar(copia).then(function () {
-      var hora = new Date().toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' });
-      $('estado-guardado').textContent =
-        '💾 Tu trabajo está guardado en este navegador (último guardado ' + hora + '). Puedes cerrar y volver.';
-    }).catch(function () {
-      $('estado-guardado').textContent =
-        '⚠️ No se pudo guardar en este navegador. Descarga el catalogo.json en la sección 6 como respaldo.';
-    });
+    if (guardando) {
+      guardadoPendiente = true;
+      return guardando;
+    }
+    guardando = idbGuardar({ fichas: estado.fichas, listas: estado.listas })
+      .then(function () {
+        var hora = new Date().toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' });
+        $('estado-guardado').textContent =
+          '💾 Tu trabajo está guardado en este navegador (último guardado ' + hora + '). Puedes cerrar y volver.';
+        return true;
+      }).catch(function (error) {
+        var sinEspacio = error && (error.name === 'QuotaExceededError' ||
+          /quota|espacio/i.test(String(error.message || '')));
+        $('estado-guardado').textContent = sinEspacio
+          ? '⚠️ El navegador se quedó sin espacio para guardar tu catálogo aquí. Tu catálogo sigue en pantalla: publícalo en la sección 6 o descarga el catalogo.json como respaldo.'
+          : '⚠️ No se pudo guardar en este navegador. Tu catálogo sigue en pantalla: publícalo en la sección 6 o descarga el catalogo.json como respaldo.';
+        return false;
+      }).then(function (ok) {
+        guardando = null;
+        if (guardadoPendiente) {
+          guardadoPendiente = false;
+          return guardarEstado();
+        }
+        return ok;
+      });
     return guardando;
   }
 
@@ -123,16 +157,26 @@
     }).join('');
   }
 
+  function claveBusqueda(ficha) {
+    if (ficha._claveBusqueda === undefined ||
+        ficha._claveTitulo !== ficha.titulo) {
+      ficha._claveBusqueda = A.claveTitulo(ficha.titulo);
+      ficha._claveTitulo = ficha.titulo;
+    }
+    return ficha._claveBusqueda;
+  }
+
   function fichasFiltradas() {
     var texto = A.claveTitulo($('buscador').value);
     var tipo = $('filtro-tipo').value;
     var filtro = $('filtro-estado').value;
+    if (!texto && !tipo && !filtro) return estado.fichas;
     return estado.fichas.filter(function (f) {
       if (tipo && f.tipo !== tipo) return false;
       if (filtro === 'sin-portada' && f.portada) return false;
       if (filtro === 'sin-coincidencia' && !f._sinCoincidencia) return false;
       if (filtro === 'destacadas' && !f.destacada) return false;
-      if (texto && A.claveTitulo(f.titulo).indexOf(texto) === -1) return false;
+      if (texto && claveBusqueda(f).indexOf(texto) === -1) return false;
       return true;
     });
   }
@@ -214,8 +258,14 @@
   }
 
   function buscarFicha(id) {
+    var ficha = indiceFichas.get(id);
+    if (ficha) return ficha;
+    // Respaldo por si el índice quedó viejo tras algún cambio.
     for (var i = 0; i < estado.fichas.length; i++) {
-      if (estado.fichas[i].id === id) return estado.fichas[i];
+      if (estado.fichas[i].id === id) {
+        indiceFichas.set(id, estado.fichas[i]);
+        return estado.fichas[i];
+      }
     }
     return null;
   }
@@ -228,46 +278,140 @@
       .trim();
   }
 
-  function procesarTextoLista(texto, nombreSugerido) {
-    var entradas = A.parsearM3U(texto);
-    if (!entradas.length) {
-      aviso('aviso-importar',
-        'No encontré ninguna película o serie en eso. Revisa que sea el contenido de la lista ' +
-        '(debe traer líneas #EXTINF y links). Si el link abre una página web en vez de la lista, ' +
-        'sube el archivo o pega el texto de la lista.', 'error');
-      return;
-    }
-    var origen = 'lista-' + Date.now().toString(36) + '-' +
-      Math.random().toString(36).slice(2, 7);
-    var nuevas = A.agrupar(entradas, { origen: origen });
-    var resumenNuevas = A.resumen(nuevas);
+  var BOTONES_IMPORTAR = ['btn-importar-link', 'btn-importar-archivo', 'btn-importar-texto'];
 
-    estado.fichas = A.fusionarFichas(estado.fichas, nuevas);
-    var nombre = $('nombre-lista').value.trim() || nombreSugerido ||
-      ('Lista del ' + new Date().toLocaleDateString('es-PE'));
-    estado.listas.push({
-      id: origen,
-      nombre: nombre,
-      fecha: new Date().toISOString(),
-      entradas: entradas.length
+  function pintarProgresoImportar(texto, hechas, total) {
+    var caja = $('importar-progreso-caja');
+    if (!caja) return;
+    caja.hidden = false;
+    var porcentaje = total ? Math.min(100, Math.round((hechas / total) * 100)) : 0;
+    $('importar-progreso-relleno').style.width = porcentaje + '%';
+    $('importar-progreso-texto').textContent =
+      texto + (total ? ' ' + hechas.toLocaleString('es-PE') + ' de ' +
+        total.toLocaleString('es-PE') + ' (' + porcentaje + '%)' : '');
+  }
+
+  function ocultarProgresoImportar() {
+    var caja = $('importar-progreso-caja');
+    if (caja) caja.hidden = true;
+  }
+
+  function bloquearImportar(bloquear) {
+    BOTONES_IMPORTAR.forEach(function (id) {
+      var boton = $(id);
+      if (boton) boton.disabled = bloquear;
     });
-    $('nombre-lista').value = '';
-    mostradas = 50;
-    guardarEstado();
-    renderTodo();
+  }
 
-    var total = A.resumen(estado.fichas);
-    aviso('aviso-importar',
-      '✅ Lista importada: ' + entradas.length + ' entradas.\n' +
-      'Quedaron en ' + resumenNuevas.peliculas + ' películas únicas y ' +
-      resumenNuevas.series + ' series, con ' + resumenNuevas.agrupadas +
-      ' versiones repetidas agrupadas adentro.\n' +
-      'Catálogo total ahora: ' + total.peliculas + ' películas, ' + total.series +
-      ' series, ' + total.versiones + ' versiones y ' + total.sinPortada + ' sin portada.\n' +
-      'Sigue con la sección 4 para buscar las portadas.', 'ok');
+  // Importación por tandas: leer, agrupar, fusionar y guardar cediendo
+  // el hilo entre tandas, con progreso visible. Antes todo corría de
+  // golpe y con una lista grande el navegador congelaba/mata la pestaña.
+  function procesarTextoLista(texto, nombreSugerido) {
+    if (importando) return Promise.resolve(false);
+    importando = true;
+    bloquearImportar(true);
+    aviso('aviso-importar', '');
+
+    var entradas = null;
+    var nuevas = null;
+    var resumenNuevas = null;
+
+    function progreso(fase, hechas, total) {
+      if (fase === 'leyendo') pintarProgresoImportar('📖 Leyendo tu lista…', hechas, total);
+      else if (fase === 'agrupando') pintarProgresoImportar('🎞️ Agrupando películas y versiones…', hechas, total);
+      else if (fase === 'ordenando') pintarProgresoImportar('🔤 Ordenando el catálogo…', 1, 1);
+      else if (fase === 'fusionando') pintarProgresoImportar('🧩 Sumando a tu catálogo…', hechas, total);
+    }
+
+    return Promise.resolve().then(function () {
+      if (A.pareceBinario(texto)) {
+        aviso('aviso-importar',
+          'Ese archivo no se puede leer como lista: parece binario o encriptado. ' +
+          'Sube el archivo .m3u/.m3u8/.m3u8.cac tal cual te lo dieron, o pega el link de la lista en la Forma A.', 'error');
+        return false;
+      }
+      if (A.esManifiestoHLS(texto)) {
+        aviso('aviso-importar',
+          'Eso que subiste es el manifiesto de UNA sola película partida en pedacitos (.ts), no una lista de películas. ' +
+          'Sube la lista completa (la que trae líneas #EXTINF con los títulos), o pega su link en la Forma A.', 'error');
+        return false;
+      }
+      pintarProgresoImportar('📖 Leyendo tu lista…', 0, 1);
+      return A.parsearM3UEnTandas(texto, progreso).then(function (leidas) {
+        entradas = leidas;
+        texto = null; // soltar el texto gigante cuanto antes
+        if (!entradas.length) {
+          aviso('aviso-importar',
+            'No encontré ninguna película o serie en eso. Revisa que sea el contenido de la lista ' +
+            '(debe traer líneas #EXTINF y links). Si el link abre una página web en vez de la lista, ' +
+            'sube el archivo o pega el texto de la lista.', 'error');
+          return false;
+        }
+        var origen = 'lista-' + Date.now().toString(36) + '-' +
+          Math.random().toString(36).slice(2, 7);
+        pintarProgresoImportar('🎞️ Agrupando películas y versiones…', 0, entradas.length);
+        return A.agruparEnTandas(entradas, { origen: origen }, progreso)
+          .then(function (agrupadas) {
+            nuevas = agrupadas;
+            resumenNuevas = A.resumen(nuevas);
+            pintarProgresoImportar('🧩 Sumando a tu catálogo…', 0, nuevas.length);
+            return A.fusionarFichasEnTandas(estado.fichas, nuevas, progreso);
+          })
+          .then(function (fusionadas) {
+            estado.fichas = fusionadas;
+            reconstruirIndice();
+            var nombre = $('nombre-lista').value.trim() || nombreSugerido ||
+              ('Lista del ' + new Date().toLocaleDateString('es-PE'));
+            estado.listas.push({
+              id: origen,
+              nombre: nombre,
+              fecha: new Date().toISOString(),
+              entradas: entradas.length
+            });
+            $('nombre-lista').value = '';
+            mostradas = 50;
+            renderTodo();
+            pintarProgresoImportar('💾 Guardando tu catálogo en este navegador…', 1, 1);
+            return guardarEstado();
+          })
+          .then(function (guardado) {
+            var total = A.resumen(estado.fichas);
+            aviso('aviso-importar',
+              '✅ Lista importada: ' + entradas.length.toLocaleString('es-PE') + ' entradas.\n' +
+              'Quedaron en ' + resumenNuevas.peliculas.toLocaleString('es-PE') + ' películas únicas y ' +
+              resumenNuevas.series.toLocaleString('es-PE') + ' series, con ' +
+              resumenNuevas.agrupadas.toLocaleString('es-PE') + ' versiones repetidas agrupadas adentro.\n' +
+              'Catálogo total ahora: ' + total.peliculas.toLocaleString('es-PE') + ' películas, ' +
+              total.series.toLocaleString('es-PE') + ' series, ' +
+              total.versiones.toLocaleString('es-PE') + ' versiones y ' +
+              total.sinPortada.toLocaleString('es-PE') + ' sin portada.\n' +
+              (guardado
+                ? 'Sigue con la sección 4 para buscar las portadas.'
+                : '⚠️ Ojo: no se pudo guardar en este navegador (arriba te dice por qué). ' +
+                  'Tu catálogo está en pantalla: publícalo en la sección 6 o descarga el catalogo.json antes de cerrar.'),
+              guardado ? 'ok' : 'error');
+            return true;
+          });
+      });
+    }).catch(function (error) {
+      if (window.console) console.error('Error importando la lista:', error);
+      aviso('aviso-importar',
+        '❌ Algo falló importando tu lista y no se terminó de importar. ' +
+        'Tu catálogo anterior sigue como estaba. Inténtalo otra vez; ' +
+        'si vuelve a pasar, mándame una captura de este aviso.', 'error');
+      return false;
+    }).then(function (ok) {
+      importando = false;
+      bloquearImportar(false);
+      ocultarProgresoImportar();
+      entradas = null;
+      nuevas = null;
+      return ok;
+    });
   }
 
   function importarDesdeLink() {
+    if (importando) return;
     var link = $('link-lista').value.trim();
     if (!/^https?:\/\//i.test(link)) {
       aviso('aviso-importar', 'Pega un link que empiece con http:// o https://', 'error');
@@ -277,20 +421,23 @@
     boton.disabled = true;
     boton.textContent = 'Descargando la lista…';
     aviso('aviso-importar', 'Descargando tu lista, espera un momento…', 'info');
+    pintarProgresoImportar('⬇️ Descargando tu lista…', 0, 1);
 
     fetch(link).then(function (respuesta) {
       if (!respuesta.ok) throw new Error('HTTP ' + respuesta.status);
       return respuesta.text();
     }).then(function (texto) {
       if (!A.pareceListaM3U(texto)) {
+        ocultarProgresoImportar();
         aviso('aviso-importar',
           'Ese link no devolvió una lista M3U (parece una página web). ' +
           'Abre el link, descarga el archivo de la lista y súbelo en la Forma B, ' +
           'o pega su texto en la Forma C.', 'error');
-        return;
+        return null;
       }
-      procesarTextoLista(texto, 'Lista de ' + (A.hostnameDe(link) || 'link'));
+      return procesarTextoLista(texto, 'Lista de ' + (A.hostnameDe(link) || 'link'));
     }).catch(function () {
+      ocultarProgresoImportar();
       aviso('aviso-importar',
         'No pude descargar la lista desde ese link. Muchos servidores bloquean la descarga ' +
         'desde el navegador (CORS) o el link es http y el panel está en https.\n' +
@@ -313,26 +460,43 @@
   }
 
   function importarDesdeArchivo() {
+    if (importando) return;
     var archivo = $('archivo-lista').files[0];
     if (!archivo) {
       aviso('aviso-importar', 'Primero elige el archivo de tu lista (.m3u, .m3u8 o .m3u8.cac).', 'error');
       return;
     }
+    if (archivo.size > 150 * 1024 * 1024) {
+      aviso('aviso-importar',
+        'Ese archivo pesa más de 150 MB y no parece una lista de películas. ' +
+        'Revisa que elegiste el archivo correcto (.m3u, .m3u8 o .m3u8.cac).', 'error');
+      return;
+    }
+    var boton = $('btn-importar-archivo');
+    boton.disabled = true;
+    boton.textContent = 'Leyendo el archivo…';
+    pintarProgresoImportar('📖 Leyendo tu archivo…', 0, 1);
     leerArchivo(archivo).then(function (texto) {
-      procesarTextoLista(texto, nombreLimpio(archivo.name));
+      return procesarTextoLista(texto, nombreLimpio(archivo.name));
     }).catch(function () {
+      ocultarProgresoImportar();
       aviso('aviso-importar', 'No pude leer ese archivo. Intenta de nuevo o pega el texto en la Forma C.', 'error');
+    }).then(function () {
+      boton.disabled = false;
+      boton.textContent = 'Importar el archivo';
     });
   }
 
   function importarDesdeTexto() {
+    if (importando) return;
     var texto = $('texto-lista').value;
     if (!texto.trim()) {
       aviso('aviso-importar', 'Pega primero el texto completo de tu lista.', 'error');
       return;
     }
-    procesarTextoLista(texto, 'Lista pegada');
-    $('texto-lista').value = '';
+    procesarTextoLista(texto, 'Lista pegada').then(function (ok) {
+      if (ok) $('texto-lista').value = '';
+    });
   }
 
   /* ---------------- 3. Corregir una ficha ---------------- */
@@ -341,6 +505,7 @@
     var ficha = buscarFicha(id);
     if (!ficha) return;
     editorId = id;
+    limiteVersionesEditor = 300;
     $('editor-vacio').hidden = true;
     $('editor-contenido').hidden = false;
     $('editor-titulo').value = ficha.titulo || '';
@@ -390,32 +555,50 @@
       '>Eliminar versión</button></div>';
   }
 
+  var limiteVersionesEditor = 300;
   function renderVersionesEditor(ficha) {
     var caja = $('editor-versiones');
+    var filas = 0;
+    var totalFilas = A.contarVersiones(ficha);
+    function cabe() { return filas < limiteVersionesEditor; }
+    var html = '';
     if (ficha.tipo === 'serie') {
       if (!(ficha.temporadas || []).length) {
         caja.innerHTML = '<p class="conteo">Esta serie no tiene episodios.</p>';
         return;
       }
-      caja.innerHTML = ficha.temporadas.map(function (t) {
-        return '<h4 class="temporada">Temporada ' + t.numero + '</h4>' +
-          t.episodios.map(function (e) {
-            return '<p class="conteo">Episodio ' + e.numero + ' — ' + esc(e.titulo) + '</p>' +
-              e.versiones.map(function (v, i) {
-                return filaVersion(v, 'data-temporada="' + t.numero +
-                  '" data-episodio="' + e.numero + '" data-indice="' + i + '"');
-              }).join('');
-          }).join('');
-      }).join('');
+      ficha.temporadas.forEach(function (t) {
+        if (!cabe()) return;
+        html += '<h4 class="temporada">Temporada ' + t.numero + '</h4>';
+        t.episodios.forEach(function (e) {
+          if (!cabe()) return;
+          html += '<p class="conteo">Episodio ' + e.numero + ' — ' + esc(e.titulo) + '</p>';
+          e.versiones.forEach(function (v, i) {
+            if (!cabe()) return;
+            filas++;
+            html += filaVersion(v, 'data-temporada="' + t.numero +
+              '" data-episodio="' + e.numero + '" data-indice="' + i + '"');
+          });
+        });
+      });
     } else {
       if (!(ficha.versiones || []).length) {
         caja.innerHTML = '<p class="conteo">Esta película no tiene versiones.</p>';
         return;
       }
-      caja.innerHTML = ficha.versiones.map(function (v, i) {
-        return filaVersion(v, 'data-indice="' + i + '"');
-      }).join('');
+      ficha.versiones.forEach(function (v, i) {
+        if (!cabe()) return;
+        filas++;
+        html += filaVersion(v, 'data-indice="' + i + '"');
+      });
     }
+    if (totalFilas > filas) {
+      html += '<p class="conteo">Mostrando ' + filas + ' de ' + totalFilas +
+        ' versiones para que el panel no se trabe.</p>' +
+        '<button type="button" class="boton" data-ver-mas-versiones>' +
+        'Ver más versiones</button>';
+    }
+    caja.innerHTML = html;
   }
 
   function guardarFichaEditor() {
@@ -440,10 +623,11 @@
         ficha.versiones = [];
       } else {
         var todas = [];
+        var linksVistos = new Set();
         (ficha.temporadas || []).forEach(function (t) {
           t.episodios.forEach(function (e) {
             e.versiones.forEach(function (v) {
-              if (!todas.some(function (x) { return x.link === v.link; })) todas.push(v);
+              if (!linksVistos.has(v.link)) { linksVistos.add(v.link); todas.push(v); }
             });
           });
         });
@@ -508,6 +692,7 @@
     if (!ficha) return;
     if (!window.confirm('¿Eliminar la ficha «' + ficha.titulo + '» con todas sus versiones?')) return;
     estado.fichas = estado.fichas.filter(function (f) { return f.id !== id; });
+    indiceFichas.delete(id);
     if (editorId === id) cerrarEditor();
     guardarEstado();
     renderTodo();
@@ -705,9 +890,9 @@
         if (aplicarDatosTmdb(ficha, cache[claveCache])) trabajoTmdb.encontradas++;
         else trabajoTmdb.sinCoincidencia++;
         trabajoTmdb.indice++;
-        if (trabajoTmdb.indice % 50 === 0) { guardarEstado(); renderTodo(); }
-        // De a 100 para no recursar miles de veces con todo en caché.
-        if (trabajoTmdb.indice % 100 === 0) setTimeout(paso, 0);
+        if (trabajoTmdb.indice % 200 === 0) { guardarEstado(); renderTodo(); }
+        // De a 200 para no recursar miles de veces con todo en caché.
+        if (trabajoTmdb.indice % 200 === 0) setTimeout(paso, 0);
         else paso();
         return;
       }
@@ -719,7 +904,7 @@
         if (aplicarDatosTmdb(ficha, datos)) trabajoTmdb.encontradas++;
         else trabajoTmdb.sinCoincidencia++;
         trabajoTmdb.indice++;
-        if (trabajoTmdb.indice % 20 === 0) {
+        if (trabajoTmdb.indice % 50 === 0) {
           guardarCacheTmdb(cache);
           guardarEstado();
           renderTodo();
@@ -822,14 +1007,16 @@
       'Si una película también está en otra lista, se queda con las versiones de la otra.')) return;
 
     estado.fichas = estado.fichas.map(function (ficha) {
+      var antes = (ficha.versiones || []).length;
       ficha.versiones = (ficha.versiones || []).filter(function (v) {
         return v.origen !== id;
       });
-      A.etiquetarVersiones(ficha.versiones);
+      if (ficha.versiones.length !== antes) A.etiquetarVersiones(ficha.versiones);
       ficha.temporadas = (ficha.temporadas || []).map(function (t) {
         t.episodios = t.episodios.map(function (e) {
+          var antesEp = e.versiones.length;
           e.versiones = e.versiones.filter(function (v) { return v.origen !== id; });
-          A.etiquetarVersiones(e.versiones);
+          if (e.versiones.length !== antesEp) A.etiquetarVersiones(e.versiones);
           return e;
         }).filter(function (e) { return e.versiones.length; });
         return t;
@@ -838,6 +1025,7 @@
     }).filter(function (ficha) {
       return A.contarVersiones(ficha) > 0;
     });
+    reconstruirIndice();
 
     estado.listas = estado.listas.filter(function (l) { return l.id !== id; });
     if (editorId && !buscarFicha(editorId)) cerrarEditor();
@@ -857,6 +1045,7 @@
       'Lo publicado en Supabase no se toca.')) return;
     estado.fichas = [];
     estado.listas = [];
+    indiceFichas = new Map();
     cerrarEditor();
     guardarEstado();
     renderTodo();
@@ -870,6 +1059,7 @@
       aviso('aviso-publicar', 'Todavía no hay fichas para descargar. Importa tu lista en la sección 1.', 'error');
       return;
     }
+    aviso('aviso-publicar', 'Armando el archivo catalogo.json…', 'info');
     var catalogo = A.crearCatalogo(estado.fichas);
     var blob = new Blob([JSON.stringify(catalogo, null, 2)], { type: 'application/json' });
     var enlace = document.createElement('a');
@@ -954,10 +1144,14 @@
       }];
       cerrarEditor();
       mostradas = 50;
-      guardarEstado();
+      reconstruirIndice();
       renderTodo();
-      aviso('aviso-publicar',
-        '✅ Catálogo importado: ' + estado.fichas.length + ' fichas.', 'ok');
+      guardarEstado().then(function (guardado) {
+        aviso('aviso-publicar',
+          '✅ Catálogo importado: ' + estado.fichas.length.toLocaleString('es-PE') + ' fichas.' +
+          (guardado ? '' : ' ⚠️ No se pudo guardar en este navegador; publícalo o descarga el respaldo antes de cerrar.'),
+          guardado ? 'ok' : 'error');
+      });
     }).catch(function () {
       aviso('aviso-publicar', 'No pude leer ese archivo.', 'error');
     });
@@ -1058,12 +1252,19 @@
     $('btn-importar-archivo').addEventListener('click', importarDesdeArchivo);
     $('btn-importar-texto').addEventListener('click', importarDesdeTexto);
 
+    var temporizadorBuscador = null;
     ['buscador', 'filtro-tipo', 'filtro-estado'].forEach(function (id) {
       $(id).addEventListener('input', function () {
-        mostradas = 50;
-        renderFichas();
+        // Esperar a que deje de escribir: con miles de fichas no se
+        // filtra en cada tecla.
+        clearTimeout(temporizadorBuscador);
+        temporizadorBuscador = setTimeout(function () {
+          mostradas = 50;
+          renderFichas();
+        }, 180);
       });
       $(id).addEventListener('change', function () {
+        clearTimeout(temporizadorBuscador);
         mostradas = 50;
         renderFichas();
       });
@@ -1099,6 +1300,12 @@
       pintarPortadaEditor($('editor-portada').value.trim());
     });
     $('editor-versiones').addEventListener('click', function (evento) {
+      if (evento.target.closest('button[data-ver-mas-versiones]')) {
+        limiteVersionesEditor += 300;
+        var ficha = buscarFicha(editorId);
+        if (ficha) renderVersionesEditor(ficha);
+        return;
+      }
       var boton = evento.target.closest('button[data-eliminar-version]');
       if (boton) eliminarVersionEditor(boton);
     });
@@ -1205,6 +1412,7 @@
       if (guardado && Array.isArray(guardado.fichas)) {
         estado.fichas = guardado.fichas;
         estado.listas = Array.isArray(guardado.listas) ? guardado.listas : [];
+        reconstruirIndice();
         $('estado-guardado').textContent = estado.fichas.length
           ? '💾 Se recuperó tu catálogo guardado en este navegador (' +
             estado.fichas.length + ' fichas).'

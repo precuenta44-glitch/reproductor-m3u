@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Panel Reproductor M3U — Catálogo de películas y series</title>
 <meta name="description" content="Panel privado para armar el catálogo: importar listas M3U, agrupar versiones, buscar portadas y publicar.">
-<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="styles.css?v=2">
 </head>
 <body>
 
@@ -57,6 +57,11 @@
       <button type="button" class="boton principal" id="btn-importar-texto">Importar el texto pegado</button>
     </div>
 
+    <div class="progreso" id="importar-progreso-caja" hidden>
+      <div class="progreso-barra"><div class="progreso-relleno" id="importar-progreso-relleno"></div></div>
+      <p id="importar-progreso-texto" class="conteo" aria-live="polite"></p>
+      <p class="ayuda">Con una lista grande esto puede demorar un poco. No cierres la pestaña: el panel va por tandas y te va mostrando el avance.</p>
+    </div>
     <div id="aviso-importar" class="aviso" role="status" aria-live="polite"></div>
   </section>
 
@@ -267,8 +272,8 @@
 
 </main>
 
-<script src="agrupador.js"></script>
-<script src="config.js"></script>
-<script src="panel.js"></script>
+<script src="agrupador.js?v=2"></script>
+<script src="config.js?v=2"></script>
+<script src="panel.js?v=2"></script>
 </body>
 </html>

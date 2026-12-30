@@ -12,6 +12,9 @@ CÓMO SE USA, PASO A PASO
    .m3u8.cac tal cual sale, sin renombrar) o pegar el texto.
    Si el link no deja descargar, no pasa nada: sube el archivo.
    El panel agrupa solo las versiones repetidas.
+   Con una lista grande va por tandas y te muestra el avance
+   ("Leyendo tu lista... X de Y"): no cierres la pestaña
+   hasta que salga el aviso verde de lista importada.
 
 2. REVISAR PELÍCULAS Y SERIES
    Cada tarjeta es una portada. Busca, filtra y toca "Corregir"

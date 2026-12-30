@@ -23,12 +23,32 @@
   }
 
   // Clave de comparación: minúsculas, sin acentos, solo letras/números/espacios.
+  // Con caché: en una lista grande el mismo título se repite en cada versión
+  // y recalcularla miles de veces congelaba el panel.
+  var cacheClaves = new Map();
   function claveTitulo(titulo) {
-    return sinAcentos(titulo)
+    var texto = String(titulo || '');
+    if (texto.length <= 300 && cacheClaves.has(texto)) return cacheClaves.get(texto);
+    var clave = sinAcentos(texto)
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, ' ')
       .trim()
       .replace(/\s+/g, ' ');
+    if (texto.length <= 300) {
+      if (cacheClaves.size > 60000) cacheClaves.clear();
+      cacheClaves.set(texto, clave);
+    }
+    return clave;
+  }
+
+  // Cede el hilo para que el navegador pinte el progreso y no mate la pestaña.
+  function cederHilo() {
+    return new Promise(function (resolve) { setTimeout(resolve, 0); });
+  }
+
+  function avisarProgreso(progreso, fase, hechas, total) {
+    if (!progreso) return;
+    try { progreso(fase, hechas, total); } catch (e) { /* el progreso nunca rompe */ }
   }
 
   // ID estable: hash (FNV-1a) de tipo + título normalizado + año.
@@ -159,14 +179,24 @@
   /* Limpieza de título                                                  */
   /* ------------------------------------------------------------------ */
 
-  function quitarPalabras(texto, palabras) {
-    var resultado = ' ' + texto + ' ';
-    palabras.forEach(function (palabra) {
-      var escapada = palabra.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&');
-      var re = new RegExp('[\\s._\\-|·:;,' + '"' + "'(\\[]" + escapada + '(?=[\\s._\\-|·:;,' + '"' + "')\\]]|$)", 'gi');
-      resultado = resultado.replace(re, ' ');
-    });
-    return resultado;
+  // Una sola regex precompilada con todas las palabras de ruido.
+  // Antes se construían ~50 regex por título: con 20.000 entradas eso
+  // solo ya tardaba segundos y en el celular parecía un crash.
+  var RE_RUIDO_TITULO = (function () {
+    var palabras = RUIDO_CALIDAD.concat(RUIDO_IDIOMA)
+      .filter(function (p, i, todas) { return todas.indexOf(p) === i; })
+      .sort(function (a, b) { return b.length - a.length; })
+      .map(function (palabra) {
+        return palabra.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&');
+      });
+    return new RegExp(
+      '[\\s._\\-|·:;,' + '"' + "'(\\[](" + palabras.join('|') +
+      ')(?=[\\s._\\-|·:;,' + '"' + "')\\]]|$)", 'gi');
+  })();
+
+  function quitarPalabras(texto) {
+    RE_RUIDO_TITULO.lastIndex = 0;
+    return (' ' + texto + ' ').replace(RE_RUIDO_TITULO, ' ');
   }
 
   /*
@@ -174,7 +204,7 @@
    * { titulo, anio, calidad, idioma, esSerie, temporada, episodio, tituloEpisodio }
    */
   function analizarTitulo(tituloOriginal) {
-    var texto = String(tituloOriginal || '').trim();
+    var texto = String(tituloOriginal || '').slice(0, 1000).trim();
     // Puntos y guiones bajos separan palabras en listas sucias.
     texto = texto.replace(/[._]+/g, ' ');
 
@@ -242,8 +272,7 @@
     });
     // Prefijos tipo "Película:" / "Serie -" / "Movie |"
     t = t.replace(/^\s*(pel[ií]cula|movie|film|serie|series)\s*[:|\-–—]\s*/i, '');
-    t = quitarPalabras(t, RUIDO_CALIDAD);
-    t = quitarPalabras(t, RUIDO_IDIOMA);
+    t = quitarPalabras(t);
     // Signos separadores sobrantes al inicio/final y espacios repetidos.
     t = t.replace(/\s+/g, ' ');
     t = t.replace(/^[\s\-–—|·:;,]+/, '').replace(/[\s\-–—|·:;,]+$/, '');
@@ -254,8 +283,18 @@
   /* Categoría desde group-title                                         */
   /* ------------------------------------------------------------------ */
 
+  var cacheCategorias = new Map();
   function limpiarCategoria(grupo, tipo) {
-    var g = String(grupo || '').trim();
+    var claveCache = tipo + '|' + String(grupo || '').slice(0, 300);
+    if (cacheCategorias.has(claveCache)) return cacheCategorias.get(claveCache);
+    var resultado = limpiarCategoriaSinCache(grupo, tipo);
+    if (cacheCategorias.size > 5000) cacheCategorias.clear();
+    cacheCategorias.set(claveCache, resultado);
+    return resultado;
+  }
+
+  function limpiarCategoriaSinCache(grupo, tipo) {
+    var g = String(grupo || '').slice(0, 300).trim();
     if (g) {
       // "Peliculas | Accion" -> "Accion"; "VOD - Series - Drama" -> "Drama"
       var partes = g.split(/\s*[|]\s*|\s+[-–—]\s+/).map(function (p) { return p.trim(); })
@@ -276,13 +315,17 @@
   /* Parseo M3U                                                          */
   /* ------------------------------------------------------------------ */
 
+  var regexAtributos = {};
   function leerAtributo(linea, nombre) {
-    var re = new RegExp(nombre + '\\s*=\\s*"([^"]*)"', 'i');
-    var m = linea.match(re);
-    if (m) return m[1].trim();
-    var re2 = new RegExp(nombre + "\\s*=\\s*'([^']*)'", 'i');
-    var m2 = linea.match(re2);
-    return m2 ? m2[1].trim() : '';
+    if (!regexAtributos[nombre]) {
+      regexAtributos[nombre] = [
+        new RegExp(nombre + '\\s*=\\s*"([^"]*)"', 'i'),
+        new RegExp(nombre + "\\s*=\\s*'([^']*)'", 'i')
+      ];
+    }
+    var m = linea.match(regexAtributos[nombre][0]) ||
+      linea.match(regexAtributos[nombre][1]);
+    return m ? m[1].trim() : '';
   }
 
   function tituloDesdeLink(link) {
@@ -290,10 +333,46 @@
       var ruta = decodeURIComponent(new URL(link).pathname);
       var archivo = ruta.split('/').filter(Boolean).pop() || '';
       archivo = archivo.replace(/\.[a-z0-9]{2,4}$/i, '');
-      return archivo.replace(/[._-]+/g, ' ').trim();
+      return archivo.replace(/[._-]+/g, ' ').trim().slice(0, 300);
     } catch (e) {
       return '';
     }
+  }
+
+  // Parser incremental: permite leer la lista por tandas de líneas
+  // cediendo el hilo entre tanda y tanda.
+  function crearParserM3U() {
+    var entradas = [];
+    var pendiente = null;
+    return {
+      entradas: entradas,
+      agregarLinea: function (lineaCruda) {
+        var linea = String(lineaCruda || '').trim();
+        if (!linea) return;
+        if (/^#EXTINF/i.test(linea)) {
+          var enComillas = false;
+          var indiceComa = -1;
+          for (var j = 0; j < linea.length; j++) {
+            if (linea[j] === '"') enComillas = !enComillas;
+            if (linea[j] === ',' && !enComillas) { indiceComa = j; break; }
+          }
+          var titulo = indiceComa >= 0 ? linea.slice(indiceComa + 1).trim() : '';
+          if (!titulo) titulo = leerAtributo(linea, 'tvg-name');
+          pendiente = {
+            tituloOriginal: titulo.slice(0, 1000),
+            logo: leerAtributo(linea, 'tvg-logo').slice(0, 4000),
+            grupo: leerAtributo(linea, 'group-title').slice(0, 300)
+          };
+          return;
+        }
+        if (linea.charAt(0) === '#') return; // #EXTM3U, #EXTVLCOPT, etc.
+        var entrada = pendiente || { tituloOriginal: '', logo: '', grupo: '' };
+        entrada.link = linea;
+        if (!entrada.tituloOriginal) entrada.tituloOriginal = tituloDesdeLink(linea);
+        if (entrada.tituloOriginal || entrada.link) entradas.push(entrada);
+        pendiente = null;
+      }
+    };
   }
 
   /*
@@ -301,48 +380,58 @@
    * Acepta .m3u, .m3u8 y .m3u8.cac: la extensión no importa.
    */
   function parsearM3U(texto) {
+    var parser = crearParserM3U();
     var lineas = String(texto || '').replace(/^\uFEFF/, '').split(/\r\n|\r|\n/);
-    var entradas = [];
-    var pendiente = null;
+    for (var i = 0; i < lineas.length; i++) parser.agregarLinea(lineas[i]);
+    return parser.entradas;
+  }
 
-    for (var i = 0; i < lineas.length; i++) {
-      var linea = lineas[i].trim();
-      if (!linea) continue;
-
-      if (/^#EXTINF/i.test(linea)) {
-        // El título va después de la primera coma fuera de comillas.
-        var enComillas = false;
-        var indiceComa = -1;
-        for (var j = 0; j < linea.length; j++) {
-          if (linea[j] === '"') enComillas = !enComillas;
-          if (linea[j] === ',' && !enComillas) { indiceComa = j; break; }
-        }
-        var titulo = indiceComa >= 0 ? linea.slice(indiceComa + 1).trim() : '';
-        if (!titulo) titulo = leerAtributo(linea, 'tvg-name');
-        pendiente = {
-          tituloOriginal: titulo,
-          logo: leerAtributo(linea, 'tvg-logo'),
-          grupo: leerAtributo(linea, 'group-title')
-        };
-        continue;
-      }
-
-      if (linea.charAt(0) === '#') continue; // #EXTM3U, #EXTVLCOPT, etc.
-
-      // Línea de link.
-      var entrada = pendiente || { tituloOriginal: '', logo: '', grupo: '' };
-      entrada.link = linea;
-      if (!entrada.tituloOriginal) entrada.tituloOriginal = tituloDesdeLink(linea);
-      if (entrada.tituloOriginal || entrada.link) entradas.push(entrada);
-      pendiente = null;
+  // Igual que parsearM3U, pero por tandas con progreso y cediendo el hilo.
+  // progreso(fase, hechas, total) con fase 'leyendo'.
+  function parsearM3UEnTandas(texto, progreso) {
+    var parser = crearParserM3U();
+    var lineas = String(texto || '').replace(/^\uFEFF/, '').split(/\r\n|\r|\n/);
+    var total = lineas.length;
+    var indice = 0;
+    var TAMANDA = 4000;
+    function paso() {
+      var fin = Math.min(indice + TAMANDA, total);
+      for (; indice < fin; indice++) parser.agregarLinea(lineas[indice]);
+      avisarProgreso(progreso, 'leyendo', indice, total);
+      if (indice < total) return cederHilo().then(paso);
+      lineas = null; // soltar la memoria de las líneas cuanto antes
+      return parser.entradas;
     }
-    return entradas;
+    return Promise.resolve().then(paso);
   }
 
   // ¿El texto parece una lista M3U (y no una página HTML)?
   function pareceListaM3U(texto) {
     var t = String(texto || '');
     return /#EXTINF/i.test(t) || /^\s*#EXTM3U/i.test(t);
+  }
+
+  // Un manifiesto HLS de UNA película (pedacitos .ts) no es una lista:
+  // sin este aviso entraban miles de segmentos como fichas falsas.
+  function esManifiestoHLS(texto) {
+    var muestra = String(texto || '').slice(0, 500000);
+    // Una lista de verdad trae títulos/atributos; un manifiesto HLS solo
+    // trae cabeceras EXT-X y segmentos (#EXTINF:10, sin título).
+    if (/group-title|tvg-/i.test(muestra)) return false;
+    if (/#EXTINF:-1/i.test(muestra)) return false;
+    return /#EXT-X-(TARGETDURATION|MEDIA-SEQUENCE|STREAM-INF|PLAYLIST-TYPE)/i.test(muestra);
+  }
+
+  // Archivo binario/encriptado subido por error: muchos caracteres raros.
+  function pareceBinario(texto) {
+    var muestra = String(texto || '').slice(0, 20000);
+    if (!muestra) return false;
+    var raros = 0;
+    for (var i = 0; i < muestra.length; i++) {
+      var codigo = muestra.charCodeAt(i);
+      if (codigo === 0 || codigo === 0xFFFD) raros++;
+    }
+    return raros > muestra.length * 0.02;
   }
 
   /* ------------------------------------------------------------------ */
@@ -386,6 +475,71 @@
     return true;
   }
 
+  // Índices por ficha para no recorrer versiones/episodios en cada entrada.
+  // Viven solo durante una agrupación/fusión (WeakMap local), así nunca
+  // quedan viejos si después el editor borra versiones.
+  function crearIndices() {
+    var porFicha = new WeakMap();
+    function indiceDe(ficha) {
+      var indice = porFicha.get(ficha);
+      if (!indice) {
+        indice = {
+          linksPelicula: new Set((ficha.versiones || []).map(function (v) { return v.link; })),
+          temporadas: new Map()
+        };
+        (ficha.temporadas || []).forEach(function (temporada) {
+          var episodios = new Map();
+          (temporada.episodios || []).forEach(function (episodio) {
+            episodios.set(episodio.numero, {
+              episodio: episodio,
+              links: new Set((episodio.versiones || []).map(function (v) { return v.link; }))
+            });
+          });
+          indice.temporadas.set(temporada.numero, { temporada: temporada, episodios: episodios });
+        });
+        porFicha.set(ficha, indice);
+      }
+      return indice;
+    }
+    return {
+      agregarVersionPelicula: function (ficha, version) {
+        var indice = indiceDe(ficha);
+        if (indice.linksPelicula.has(version.link)) return false;
+        indice.linksPelicula.add(version.link);
+        ficha.versiones.push(version);
+        return true;
+      },
+      obtenerEpisodio: function (ficha, nTemporada, nEpisodio, tituloEpisodio) {
+        var indice = indiceDe(ficha);
+        var entradaTemporada = indice.temporadas.get(nTemporada);
+        if (!entradaTemporada) {
+          var temporada = { numero: nTemporada, episodios: [] };
+          ficha.temporadas.push(temporada);
+          entradaTemporada = { temporada: temporada, episodios: new Map() };
+          indice.temporadas.set(nTemporada, entradaTemporada);
+        }
+        var entradaEpisodio = entradaTemporada.episodios.get(nEpisodio);
+        if (!entradaEpisodio) {
+          var episodio = {
+            numero: nEpisodio,
+            titulo: tituloEpisodio || ('Episodio ' + nEpisodio),
+            versiones: []
+          };
+          entradaTemporada.temporada.episodios.push(episodio);
+          entradaEpisodio = { episodio: episodio, links: new Set() };
+          entradaTemporada.episodios.set(nEpisodio, entradaEpisodio);
+        }
+        return entradaEpisodio;
+      },
+      agregarVersionEpisodio: function (entradaEpisodio, version) {
+        if (entradaEpisodio.links.has(version.link)) return false;
+        entradaEpisodio.links.add(version.link);
+        entradaEpisodio.episodio.versiones.push(version);
+        return true;
+      }
+    };
+  }
+
   // Etiquetas finales: "1080p · Latino", o servidor, o "Versión N".
   function etiquetarVersiones(versiones) {
     var conteoServidor = {};
@@ -409,155 +563,199 @@
     });
   }
 
+  function ordenarYEtiquetarFicha(ficha) {
+    etiquetarVersiones(ficha.versiones || []);
+    (ficha.temporadas || []).sort(function (x, y) { return x.numero - y.numero; });
+    (ficha.temporadas || []).forEach(function (temporada) {
+      temporada.episodios.sort(function (x, y) { return x.numero - y.numero; });
+      temporada.episodios.forEach(function (episodio) {
+        etiquetarVersiones(episodio.versiones);
+      });
+    });
+  }
+
+  function ordenarFichasPorTitulo(fichas) {
+    // Clave calculada una vez por ficha, no en cada comparación del sort.
+    var decoradas = fichas.map(function (ficha) {
+      return { clave: claveTitulo(ficha.titulo), ficha: ficha };
+    });
+    decoradas.sort(function (x, y) { return x.clave.localeCompare(y.clave); });
+    return decoradas.map(function (d) { return d.ficha; });
+  }
+
   /*
-   * agrupar(entradas, { origen }) -> fichas[]
+   * Trabajo de agrupación por fases, para poder hacerlo por tandas:
+   * analizar -> preparar índice de años -> insertar -> terminar.
    * - Misma película + año = 1 ficha con N versiones.
    * - Un duplicado sin año se une a la ficha con año si el título
    *   normalizado coincide con una sola ficha (si hay dos años distintos
    *   con el mismo título, el sin-año queda como ficha aparte).
    * - Series agrupadas por temporada y episodio.
-   * Si se pasa `origen`, cada versión lo lleva marcado (el panel lo usa
-   * para poder eliminar una lista; al publicar se quita ese campo).
    */
-  function agrupar(entradas, opciones) {
+  function crearTrabajoAgrupacion(opciones) {
     opciones = opciones || {};
     var origen = opciones.origen || '';
-
-    // Primera pasada: analizar todo.
-    var analizados = (entradas || []).map(function (entrada) {
-      var analisis = analizarTitulo(entrada.tituloOriginal);
-      return { entrada: entrada, analisis: analisis };
-    }).filter(function (item) { return item.entrada.link; });
-
-    // Índice de títulos que tienen año, para unir los que no traen año.
-    var aniosPorTitulo = {}; // tipo|clave -> { anio: true }
-    analizados.forEach(function (item) {
-      var a = item.analisis;
-      if (a.anio) {
-        var k = (a.esSerie ? 'serie' : 'pelicula') + '|' + claveTitulo(a.titulo);
-        aniosPorTitulo[k] = aniosPorTitulo[k] || {};
-        aniosPorTitulo[k][a.anio] = true;
-      }
-    });
-
-    var fichasPorClave = {};
+    var analizados = [];
+    var aniosPorTitulo = new Map(); // tipo|clave -> Set de años
+    var fichasPorClave = new Map();
     var fichas = [];
+    var indices = crearIndices();
 
-    function obtenerFicha(tipo, titulo, anio, categoria, logo) {
-      var clave = tipo + '|' + claveTitulo(titulo) + '|' + (anio || '');
-      if (!fichasPorClave[clave]) {
-        var ficha = nuevaFicha(tipo, titulo, anio, categoria, logo);
-        fichasPorClave[clave] = ficha;
+    function obtenerFicha(tipo, titulo, clave, anio, categoria, logo) {
+      var claveFicha = tipo + '|' + clave + '|' + (anio || '');
+      var ficha = fichasPorClave.get(claveFicha);
+      if (!ficha) {
+        ficha = nuevaFicha(tipo, titulo, anio, categoria, logo);
+        fichasPorClave.set(claveFicha, ficha);
         fichas.push(ficha);
       }
-      var f = fichasPorClave[clave];
-      if (!f.portada && logo) f.portada = logo;
-      return f;
+      if (!ficha.portada && logo) ficha.portada = logo;
+      return ficha;
     }
 
-    analizados.forEach(function (item) {
-      var entrada = item.entrada;
-      var a = item.analisis;
-      var tipo = a.esSerie ? 'serie' : 'pelicula';
-      var anio = a.anio;
-
-      if (!anio) {
-        var k = tipo + '|' + claveTitulo(a.titulo);
-        var anios = aniosPorTitulo[k] ? Object.keys(aniosPorTitulo[k]) : [];
-        if (anios.length === 1) anio = parseInt(anios[0], 10);
-      }
-
-      var categoria = limpiarCategoria(entrada.grupo, tipo);
-      var ficha = obtenerFicha(tipo, a.titulo, anio, categoria, entrada.logo);
-      var version = nuevaVersion(a, entrada.link, origen);
-
-      if (tipo === 'pelicula') {
-        agregarVersion(ficha.versiones, version);
-      } else {
-        var temporada = null;
-        for (var i = 0; i < ficha.temporadas.length; i++) {
-          if (ficha.temporadas[i].numero === a.temporada) temporada = ficha.temporadas[i];
-        }
-        if (!temporada) {
-          temporada = { numero: a.temporada, episodios: [] };
-          ficha.temporadas.push(temporada);
-        }
-        var episodio = null;
-        for (var j = 0; j < temporada.episodios.length; j++) {
-          if (temporada.episodios[j].numero === a.episodio) episodio = temporada.episodios[j];
-        }
-        if (!episodio) {
-          episodio = {
-            numero: a.episodio,
-            titulo: a.tituloEpisodio || ('Episodio ' + a.episodio),
-            versiones: []
-          };
-          temporada.episodios.push(episodio);
-        }
-        if ((!episodio.titulo || /^Episodio \d+$/.test(episodio.titulo)) && a.tituloEpisodio) {
-          episodio.titulo = a.tituloEpisodio;
-        }
-        agregarVersion(episodio.versiones, version);
-      }
-    });
-
-    // Orden y etiquetas finales.
-    fichas.forEach(function (ficha) {
-      etiquetarVersiones(ficha.versiones);
-      ficha.temporadas.sort(function (x, y) { return x.numero - y.numero; });
-      ficha.temporadas.forEach(function (temporada) {
-        temporada.episodios.sort(function (x, y) { return x.numero - y.numero; });
-        temporada.episodios.forEach(function (episodio) {
-          etiquetarVersiones(episodio.versiones);
+    return {
+      analizar: function (entradas) {
+        (entradas || []).forEach(function (entrada) {
+          if (!entrada.link) return;
+          var analisis = analizarTitulo(entrada.tituloOriginal);
+          analizados.push({
+            entrada: entrada,
+            analisis: analisis,
+            tipo: analisis.esSerie ? 'serie' : 'pelicula',
+            clave: claveTitulo(analisis.titulo)
+          });
         });
-      });
-    });
+      },
+      preparar: function () {
+        analizados.forEach(function (item) {
+          if (!item.analisis.anio) return;
+          var k = item.tipo + '|' + item.clave;
+          var anios = aniosPorTitulo.get(k);
+          if (!anios) { anios = new Set(); aniosPorTitulo.set(k, anios); }
+          anios.add(item.analisis.anio);
+        });
+      },
+      totalAnalizados: function () { return analizados.length; },
+      insertar: function (desde, hasta) {
+        for (var i = desde; i < hasta && i < analizados.length; i++) {
+          var item = analizados[i];
+          var entrada = item.entrada;
+          var a = item.analisis;
+          var anio = a.anio;
+          if (!anio) {
+            var anios = aniosPorTitulo.get(item.tipo + '|' + item.clave);
+            if (anios && anios.size === 1) anio = anios.values().next().value;
+          }
+          var categoria = limpiarCategoria(entrada.grupo, item.tipo);
+          var ficha = obtenerFicha(item.tipo, a.titulo, item.clave, anio, categoria, entrada.logo);
+          var version = nuevaVersion(a, entrada.link, origen);
+          if (item.tipo === 'pelicula') {
+            indices.agregarVersionPelicula(ficha, version);
+          } else {
+            var entradaEpisodio = indices.obtenerEpisodio(
+              ficha, a.temporada, a.episodio, a.tituloEpisodio);
+            var episodio = entradaEpisodio.episodio;
+            if ((!episodio.titulo || /^Episodio \d+$/.test(episodio.titulo)) && a.tituloEpisodio) {
+              episodio.titulo = a.tituloEpisodio;
+            }
+            indices.agregarVersionEpisodio(entradaEpisodio, version);
+          }
+        }
+      },
+      terminar: function () {
+        fichas.forEach(ordenarYEtiquetarFicha);
+        analizados = [];
+        return ordenarFichasPorTitulo(fichas);
+      },
+      fichas: function () { return fichas; }
+    };
+  }
 
-    fichas.sort(function (x, y) {
-      return claveTitulo(x.titulo).localeCompare(claveTitulo(y.titulo));
-    });
-    return fichas;
+  function agrupar(entradas, opciones) {
+    var trabajo = crearTrabajoAgrupacion(opciones);
+    trabajo.analizar(entradas);
+    trabajo.preparar();
+    trabajo.insertar(0, trabajo.totalAnalizados());
+    return trabajo.terminar();
+  }
+
+  // Igual que agrupar, pero por tandas con progreso y cediendo el hilo.
+  // progreso(fase, hechas, total): fases 'agrupando' y 'ordenando'.
+  function agruparEnTandas(entradas, opciones, progreso) {
+    var trabajo = crearTrabajoAgrupacion(opciones);
+    var lista = entradas || [];
+    var total = lista.length;
+    var indice = 0;
+    var TAMANDA = 1000;
+    function analizarPaso() {
+      var fin = Math.min(indice + TAMANDA, total);
+      trabajo.analizar(lista.slice(indice, fin));
+      indice = fin;
+      avisarProgreso(progreso, 'agrupando', indice, total);
+      if (indice < total) return cederHilo().then(analizarPaso);
+      trabajo.preparar();
+      indice = 0;
+      return cederHilo().then(insertarPaso);
+    }
+    function insertarPaso() {
+      var totalAnalizados = trabajo.totalAnalizados();
+      var fin = Math.min(indice + TAMANDA, totalAnalizados);
+      trabajo.insertar(indice, fin);
+      indice = fin;
+      avisarProgreso(progreso, 'agrupando', total + indice, total + totalAnalizados);
+      if (indice < totalAnalizados) return cederHilo().then(insertarPaso);
+      avisarProgreso(progreso, 'ordenando', 1, 1);
+      return cederHilo().then(function () { return trabajo.terminar(); });
+    }
+    return Promise.resolve().then(analizarPaso);
   }
 
   /* ------------------------------------------------------------------ */
   /* Fusionar fichas nuevas sobre las existentes (segunda lista, etc.)   */
   /* ------------------------------------------------------------------ */
 
-  function fusionarVersiones(destino, nuevas) {
-    (nuevas || []).forEach(function (v) { agregarVersion(destino, v); });
-    etiquetarVersiones(destino);
-  }
-
   /*
-   * fusionarFichas(existentes, nuevas) -> fichas[]
+   * Trabajo de fusión con índice por tipo+título normalizado.
+   * Antes cada ficha nueva recorría TODO el catálogo recalculando
+   * claveTitulo de cada ficha: con 6.100 fichas eran ~18 millones de
+   * comparaciones (14 segundos en PC, crash en el celular).
    * Conserva los datos ya corregidos (portada TMDb, sinopsis, destacada)
    * y solo suma versiones/episodios que no estén.
    */
-  function fusionarFichas(existentes, nuevas) {
+  function crearTrabajoFusion(existentes) {
     var resultado = (existentes || []).slice();
+    var indicePorTitulo = new Map(); // tipo|clave -> [fichas]
+    var indices = crearIndices();
+    var listasSucias = new Set(); // listas de versiones por re-etiquetar
+    var fichasSucias = new Set(); // fichas por re-ordenar temporadas
+
+    function registrar(ficha) {
+      var k = ficha.tipo + '|' + claveTitulo(ficha.titulo);
+      var lista = indicePorTitulo.get(k);
+      if (!lista) { lista = []; indicePorTitulo.set(k, lista); }
+      lista.push(ficha);
+    }
+    resultado.forEach(registrar);
 
     function buscarCoincidencia(nueva) {
-      var claveNueva = claveTitulo(nueva.titulo);
-      var candidatas = resultado.filter(function (f) {
-        return f.tipo === nueva.tipo && claveTitulo(f.titulo) === claveNueva;
-      });
+      var candidatas = indicePorTitulo.get(
+        nueva.tipo + '|' + claveTitulo(nueva.titulo)) || [];
       if (!candidatas.length) return null;
-      var exacta = candidatas.filter(function (f) {
-        return (f.anio || null) === (nueva.anio || null);
-      });
-      if (exacta.length) return exacta[0];
-      // Sin año de un lado: unir solo si hay una sola candidata.
-      if ((!nueva.anio || candidatas.every(function (f) { return !f.anio; })) &&
-          candidatas.length === 1) {
-        return candidatas[0];
+      for (var i = 0; i < candidatas.length; i++) {
+        if ((candidatas[i].anio || null) === (nueva.anio || null)) return candidatas[i];
       }
+      // Sin año de un lado: unir solo si hay una sola candidata.
+      var sinAnioAlguno = !nueva.anio ||
+        candidatas.every(function (f) { return !f.anio; });
+      if (sinAnioAlguno && candidatas.length === 1) return candidatas[0];
       return null;
     }
 
-    (nuevas || []).forEach(function (nueva) {
+    function fusionarUna(nueva) {
       var destino = buscarCoincidencia(nueva);
       if (!destino) {
         resultado.push(nueva);
+        registrar(nueva);
         return;
       }
       if (!destino.anio && nueva.anio) destino.anio = nueva.anio;
@@ -569,33 +767,69 @@
       }
       if (!destino.tmdb_id && nueva.tmdb_id) destino.tmdb_id = nueva.tmdb_id;
 
-      fusionarVersiones(destino.versiones, nueva.versiones);
-      (nueva.temporadas || []).forEach(function (temporadaNueva) {
-        var temporada = null;
-        destino.temporadas.forEach(function (t) {
-          if (t.numero === temporadaNueva.numero) temporada = t;
-        });
-        if (!temporada) {
-          temporada = { numero: temporadaNueva.numero, episodios: [] };
-          destino.temporadas.push(temporada);
-        }
-        temporadaNueva.episodios.forEach(function (episodioNuevo) {
-          var episodio = null;
-          temporada.episodios.forEach(function (e) {
-            if (e.numero === episodioNuevo.numero) episodio = e;
-          });
-          if (!episodio) {
-            temporada.episodios.push(episodioNuevo);
-          } else {
-            fusionarVersiones(episodio.versiones, episodioNuevo.versiones);
-          }
-        });
-        temporada.episodios.sort(function (x, y) { return x.numero - y.numero; });
+      var sumoAlgo = false;
+      (nueva.versiones || []).forEach(function (v) {
+        if (indices.agregarVersionPelicula(destino, v)) sumoAlgo = true;
       });
-      destino.temporadas.sort(function (x, y) { return x.numero - y.numero; });
-    });
+      if (sumoAlgo) listasSucias.add(destino.versiones);
 
-    return resultado;
+      (nueva.temporadas || []).forEach(function (temporadaNueva) {
+        temporadaNueva.episodios.forEach(function (episodioNuevo) {
+          var entradaEpisodio = indices.obtenerEpisodio(
+            destino, temporadaNueva.numero, episodioNuevo.numero, episodioNuevo.titulo);
+          var episodio = entradaEpisodio.episodio;
+          var esNuevo = episodio.versiones.length === 0 &&
+            (!episodio.titulo || episodio.titulo === episodioNuevo.titulo);
+          var sumo = false;
+          (episodioNuevo.versiones || []).forEach(function (v) {
+            if (indices.agregarVersionEpisodio(entradaEpisodio, v)) sumo = true;
+          });
+          if (sumo && !esNuevo) listasSucias.add(episodio.versiones);
+          if (sumo) fichasSucias.add(destino);
+        });
+      });
+    }
+
+    return {
+      fusionar: function (nuevas, desde, hasta) {
+        for (var i = desde; i < hasta && i < nuevas.length; i++) fusionarUna(nuevas[i]);
+      },
+      terminar: function () {
+        listasSucias.forEach(function (lista) { etiquetarVersiones(lista); });
+        fichasSucias.forEach(function (ficha) {
+          (ficha.temporadas || []).sort(function (x, y) { return x.numero - y.numero; });
+          (ficha.temporadas || []).forEach(function (temporada) {
+            temporada.episodios.sort(function (x, y) { return x.numero - y.numero; });
+          });
+        });
+        return resultado;
+      }
+    };
+  }
+
+  function fusionarFichas(existentes, nuevas) {
+    var trabajo = crearTrabajoFusion(existentes);
+    trabajo.fusionar(nuevas || [], 0, (nuevas || []).length);
+    return trabajo.terminar();
+  }
+
+  // Igual que fusionarFichas, pero por tandas con progreso.
+  // progreso(fase, hechas, total) con fase 'fusionando'.
+  function fusionarFichasEnTandas(existentes, nuevas, progreso) {
+    var trabajo = crearTrabajoFusion(existentes);
+    var lista = nuevas || [];
+    var total = lista.length;
+    var indice = 0;
+    var TAMANDA = 500;
+    function paso() {
+      var fin = Math.min(indice + TAMANDA, total);
+      trabajo.fusionar(lista, indice, fin);
+      indice = fin;
+      avisarProgreso(progreso, 'fusionando', indice, total);
+      if (indice < total) return cederHilo().then(paso);
+      return trabajo.terminar();
+    }
+    return Promise.resolve().then(paso);
   }
 
   /* ------------------------------------------------------------------ */
@@ -778,9 +1012,14 @@
 
   var Agrupador = {
     parsearM3U: parsearM3U,
+    parsearM3UEnTandas: parsearM3UEnTandas,
     pareceListaM3U: pareceListaM3U,
+    esManifiestoHLS: esManifiestoHLS,
+    pareceBinario: pareceBinario,
     agrupar: agrupar,
+    agruparEnTandas: agruparEnTandas,
     fusionarFichas: fusionarFichas,
+    fusionarFichasEnTandas: fusionarFichasEnTandas,
     analizarTitulo: analizarTitulo,
     limpiarCategoria: limpiarCategoria,
     claveTitulo: claveTitulo,
