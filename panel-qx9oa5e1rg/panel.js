@@ -1525,17 +1525,26 @@
     return !ficha.fondo || esImagenTmdb(ficha.fondo);
   }
 
-  // Completa fondo sin texto, logo y tráiler sin pisar lo manual.
+  // Completa SOLO lo que falta: portada, fondo, logo y tráiler
+  // que ya están no se tocan ni se reemplazan por otros. La única
+  // excepción es «reemplazar»: la ficha se corrigió a otro TMDb
+  // (o Erick eligió el resultado a mano) y las imágenes viejas
+  // eran de otra película.
   // Devuelve true si el fondo quedó refrescado a uno sin nombre.
-  function aplicarCompletarTmdb(ficha, datos) {
+  function aplicarCompletarTmdb(ficha, datos, reemplazar) {
     if (!datos || (datos.tipo && datos.tipo !== ficha.tipo)) return false;
     var fondoRefrescado = false;
-    // Portada: solo se rellena si falta o se normaliza a w500 si es
-    // la misma imagen. Una portada distinta/manual no se toca.
-    if (datos.portada && !ficha._portadaManual) {
+    // Portada: entra si falta o si la que hay es de la lista m3u
+    // (queda de respaldo oculto). Una portada TMDb que ya está
+    // no se cambia; solo se normaliza el tamaño si es la misma.
+    if (datos.portada && !ficha._portadaManual &&
+        (reemplazar || !ficha.portada || !esImagenTmdb(ficha.portada) ||
+         mismaImagenTmdb(ficha.portada, datos.portada))) {
       A.guardarRespaldoM3u(ficha, 'portada', '_portadaM3u', datos.portada);
     }
-    if (!ficha._fondoManual && (!ficha.fondo || esImagenTmdb(ficha.fondo))) {
+    if (!ficha._fondoManual &&
+        (reemplazar || !ficha._fondoSinTextoTmdb || !ficha.fondo) &&
+        (!ficha.fondo || esImagenTmdb(ficha.fondo))) {
       if (datos.fondoSinTexto && datos.fondo) {
         fondoRefrescado = ficha.fondo !== datos.fondo;
         A.guardarRespaldoM3u(ficha, 'fondo', '_fondoM3u', datos.fondo);
@@ -1553,11 +1562,20 @@
       }
     }
     if (!ficha._logoManual) {
-      if (datos.logo || !ficha.logo) ficha.logo = datos.logo || '';
+      // Solo si falta: un logo que ya está no se cambia por otro.
+      if (datos.logo && (reemplazar || !ficha.logo)) {
+        ficha.logo = datos.logo;
+      } else if (reemplazar && !datos.logo) {
+        ficha.logo = '';
+      }
       ficha._sinLogoTmdb = !ficha.logo;
     }
     if (!ficha._trailerManual) {
-      if (datos.trailer || !ficha.trailer) ficha.trailer = datos.trailer || '';
+      if (datos.trailer && (reemplazar || !ficha.trailer)) {
+        ficha.trailer = datos.trailer;
+      } else if (reemplazar && !datos.trailer) {
+        ficha.trailer = '';
+      }
       ficha._sinTrailerTmdb = !ficha.trailer;
     }
     if (datos._busquedaAmplia) {
@@ -1572,7 +1590,7 @@
     return fondoRefrescado;
   }
 
-  function aplicarDatosTmdb(ficha, datos) {
+  function aplicarDatosTmdb(ficha, datos, opciones) {
     if (!datos) {
       ficha._sinCoincidencia = true;
       ficha._sinCoincidenciaEn = Date.now();
@@ -1585,20 +1603,29 @@
       ficha._sinCoincidencia = false;
       return false;
     }
+    // Reemplazar solo si se corrigió a otro TMDb o Erick eligió
+    // el resultado a mano; si es el mismo, lo que ya está queda.
+    var reemplazar = !!(opciones && opciones.manual) ||
+      (ficha.tmdb_id != null && datos.tmdb_id != null &&
+       Number(ficha.tmdb_id) !== Number(datos.tmdb_id));
     ficha.tmdb_id = datos.tmdb_id;
-    if (datos.portada && !ficha._portadaManual) A.guardarRespaldoM3u(ficha, 'portada', '_portadaM3u', datos.portada);
-    if (datos.fondo && !ficha._fondoManual &&
+    if (reemplazar && datos.fondo && !ficha._fondoManual &&
         (!ficha.fondo || esImagenTmdb(ficha.fondo))) {
       A.guardarRespaldoM3u(ficha, 'fondo', '_fondoM3u', datos.fondo);
     }
     if (!ficha._fondoManual && typeof datos.fondoSinTexto === 'boolean' &&
+        (reemplazar || !ficha._fondoSinTextoTmdb) &&
         (!ficha.fondo || esImagenTmdb(ficha.fondo))) {
       ficha._fondoSinTextoTmdb = !!datos.fondoSinTexto;
       ficha._sinFondoSinTextoTmdb = !datos.fondoSinTexto;
     }
-    aplicarCompletarTmdb(ficha, datos);
-    if (datos.sinopsis && !ficha._sinopsisManual) ficha.sinopsis = datos.sinopsis;
-    if (datos.generos && datos.generos.length) ficha.generos = datos.generos;
+    aplicarCompletarTmdb(ficha, datos, reemplazar);
+    if (datos.sinopsis && !ficha._sinopsisManual &&
+        (reemplazar || !ficha.sinopsis)) ficha.sinopsis = datos.sinopsis;
+    if (datos.generos && datos.generos.length &&
+        (reemplazar || !(ficha.generos && ficha.generos.length))) {
+      ficha.generos = datos.generos;
+    }
     if (!ficha.anio && datos.anio) ficha.anio = datos.anio;
     ficha._sinCoincidencia = false;
     delete ficha._sinCoincidenciaEn;
@@ -1874,12 +1901,13 @@
   }
 
   /*
-   * VÍA RÁPIDA al abrir (prioridad de Erick): primero tendencias
-   * de la semana, completar SOLO las 6 destacadas y publicar el
-   * catálogo COMPLETO en minutos. Después el resto (portadas,
-   * fondos, logos, tráilers de las 11 mil) sigue en segundo
-   * plano y republica completo al terminar. Si las tendencias
-   * de esta semana ya se publicaron, no se repiten.
+   * Al abrir (prioridad de Erick): primero se guarda DE UNA VEZ
+   * en la app todo lo que ya está en el panel, sin esperar a
+   * TMDb. Después tendencias de la semana (solo las 6
+   * destacadas) y completar SOLO lo que falta en segundo plano,
+   * publicando por tandas lo que se va completando y completo
+   * al terminar. Si algo falla a mitad, lo ya completado igual
+   * se publica: no queda esperando a la próxima vez.
    */
   var secuenciaEnCurso = false;
   function arrancarTmdbAutomatico() {
@@ -1888,9 +1916,8 @@
       ultimoMotivoAutoNoArranca = 'ocupado';
       return false;
     }
-    if (!claveTmdb() || !estado.fichas.length) {
-      ultimoMotivoAutoNoArranca = !claveTmdb()
-        ? 'sin-clave' : 'sin-catalogo';
+    if (!estado.fichas.length) {
+      ultimoMotivoAutoNoArranca = 'sin-catalogo';
       return false;
     }
     if (!autoTendenciaActiva()) {
@@ -1910,53 +1937,93 @@
 
     function ejecutarPlan(plan) {
       var tendenciasListas = false;
+      var tendenciasFallaron = false;
+      var falloTrabajo = false;
       var cadena = Promise.resolve(true);
       plan.forEach(function (paso) {
-        cadena = cadena.then(function (ok) {
-          if (!ok || !autoTendenciaActiva()) return false;
+        cadena = cadena.then(function () {
+          if (!autoTendenciaActiva()) {
+            falloTrabajo = true;
+            return false;
+          }
+          if (paso === 'publicar-ya') {
+            // De una vez todo lo guardado. Si no cambió nada, no
+            // se sube. Si falla, igual se completa lo que falta
+            // y se vuelve a intentar publicar al final.
+            avisoAutomatico(
+              'Guardando de una vez en tu app todo lo que ya está…', 'info');
+            return guardarEstado().then(function () {
+              return publicarSupabase({
+                automatico: true, interno: true, soloSiCambio: true
+              });
+            }).then(function (publicado) {
+              if (!publicado) falloTrabajo = true;
+              return true;
+            });
+          }
           if (paso === 'tendencias-rapidas') {
             avisoAutomatico(
-              'Destacadas primero: buscando lo más visto esta semana…', 'info');
+              'Destacadas de la semana: buscando lo más visto…', 'info');
             return actualizarDestacadasTendencia(
               { automatico: true, publicar: false }).then(function (listo) {
                 tendenciasListas = !!listo;
-                return listo;
+                if (!listo) {
+                  tendenciasFallaron = true;
+                  falloTrabajo = true;
+                }
+                return true;
               });
           }
           if (paso === 'publicar' || paso === 'publicar-final') {
+            if (paso === 'publicar' && tendenciasFallaron) {
+              return true; // ya se publicó lo guardado al empezar
+            }
             if (catalogoCambioDuranteTrabajo) {
               // Entró una lista nueva: se rehace con el catálogo
               // nuevo, sin publicar el de antes ni marcar la semana.
               reiniciarPorCambio = true;
+              falloTrabajo = true;
               return false;
             }
-            return publicarSupabase({ automatico: true, interno: true })
-              .then(function (publicado) {
-                if (publicado && tendenciasListas) {
-                  marcarTendenciasSemana();
-                  tendenciasListas = false;
-                }
-                if (publicado && paso === 'publicar-final') {
-                  avisoAutomatico('Catálogo completo publicado en tu app.', 'ok');
-                }
-                return publicado;
+            return guardarEstado().then(function () {
+              return publicarSupabase({
+                automatico: true, interno: true, soloSiCambio: true
               });
+            }).then(function (publicado) {
+              if (publicado && tendenciasListas) {
+                marcarTendenciasSemana();
+                tendenciasListas = false;
+              }
+              if (!publicado) falloTrabajo = true;
+              if (publicado && paso === 'publicar-final' &&
+                  !falloTrabajo) {
+                avisoAutomatico(
+                  'Listo: todo guardado en tu app.', 'ok');
+              }
+              return publicado;
+            });
           }
           var modo = paso === 'portadas' ? 'portadas' : 'logo-trailer';
           avisoAutomatico(paso === 'portadas'
-            ? 'Destacadas listas. Completando el resto de portadas en segundo plano…'
-            : 'Completando fondos, logos y tráilers del resto en segundo plano…',
+            ? 'Completando solo las portadas que faltan…'
+            : 'Completando solo fondos, logos y tráilers que faltan…',
             'info');
-          return iniciarTrabajoTmdbAsync(modo);
+          return iniciarTrabajoTmdbAsync(modo).then(function (listo) {
+            // Aunque alguna ficha falle, se sigue y al final se
+            // publica lo completado; el reintento va después.
+            if (!listo) falloTrabajo = true;
+            return true;
+          });
         });
       });
-      return cadena;
+      return cadena.then(function () { return !falloTrabajo; });
     }
 
     function vuelta() {
       cantidadAutoAlEmpezar = estado.fichas.length;
       catalogoCambioDuranteTrabajo = false;
       var plan = A.planAutomatico({
+        sinClave: !claveTmdb(),
         pendientesPortadas: colaPendienteTmdb('portadas', false).length,
         pendientesCompletar: colaPendienteTmdb('logo-trailer', false).length,
         tendenciasHechas: tendenciasHechasEstaSemana()
@@ -2037,7 +2104,9 @@
       conFondoSinTexto: 0, fondosRefrescados: 0,
       conLogo: 0, conTrailer: 0, sinLogo: 0, sinTrailer: 0,
       esperaLimiteHasta: 0, detenido: false, terminado: false,
-      promesasCache: {}
+      promesasCache: {},
+      completadasAlPublicar: 0, ultimaPublicacionEn: Date.now(),
+      publicandoTanda: false
     };
     trabajoTmdb = trabajo;
     botonesTmdbTrabajando(modo);
@@ -2076,6 +2145,40 @@
       guardarCacheTmdb(cache);
       guardarEstado();
       renderTodo();
+    }
+
+    // Por tandas: lo ya completado se guarda en la app sin
+    // esperar a que termine toda la cola. La foto que se sube
+    // es el catálogo COMPLETO; las fichas que aún faltan salen
+    // con su imagen de la lista y entran completas en la
+    // siguiente tanda. No detiene el trabajo ni toca lo listo.
+    function publicarCadaTanto() {
+      if (!autoTendenciaActiva() || trabajo.detenido ||
+          trabajo.terminado || otraPestanaGuardo) return;
+      if (!A.debePublicarIncremental({
+        completadas: trabajo.completadas,
+        completadasAlPublicar: trabajo.completadasAlPublicar,
+        msDesdeUltimaPublicacion:
+          Date.now() - trabajo.ultimaPublicacionEn,
+        publicando: trabajo.publicandoTanda || publicando
+      })) return;
+      trabajo.publicandoTanda = true;
+      var completadasFoto = trabajo.completadas;
+      guardarCacheTmdb(cache);
+      guardarEstado().then(function () {
+        return publicarSupabase({
+          automatico: true, interno: true,
+          incremental: true, soloSiCambio: true
+        });
+      }).then(function (publicado) {
+        trabajo.publicandoTanda = false;
+        if (publicado) {
+          trabajo.completadasAlPublicar = completadasFoto;
+          trabajo.ultimaPublicacionEn = Date.now();
+        }
+      }).catch(function () {
+        trabajo.publicandoTanda = false;
+      });
     }
 
     // Espera si está pausado o si TMDb pidió bajar el ritmo (429).
@@ -2224,6 +2327,7 @@
       }).then(function () {
         trabajo.completadas++;
         guardarCadaTanto();
+        publicarCadaTanto();
         pintarProgresoTmdb();
         return dormir(100); // ritmo prudente entre fichas de cada hilo
       }).catch(function (error) {
@@ -2254,6 +2358,7 @@
           }
           trabajo.completadas++;
           guardarCadaTanto();
+          publicarCadaTanto();
           pintarProgresoTmdb();
           return dormir(100);
         }
@@ -2369,6 +2474,8 @@
       tieneClave: !!claveTmdb(),
       cantidadFichas: estado.fichas.length,
       pendientes: pendientes,
+      sinPublicar: estado.fichas.length
+        ? hayCambiosSinPublicar() : false,
       ultimaSemana: ultimaSemana,
       semanaActual: semanaActual()
     });
@@ -2383,7 +2490,8 @@
       if (mensajes[decision.motivo]) avisoAutomatico(mensajes[decision.motivo], 'info');
       return false;
     }
-    avisoAutomatico('Actualizando solo: destacadas primero.', 'info');
+    avisoAutomatico(
+      'Guardando de una vez en tu app todo lo que ya está…', 'info');
     return arrancarTmdbAutomatico();
   }
 
@@ -2668,7 +2776,7 @@
       datos.trailer = '';
       return datos;
     }).then(function (datosCompletos) {
-      aplicarDatosTmdb(ficha, datosCompletos);
+      aplicarDatosTmdb(ficha, datosCompletos, { manual: true });
       // Reflejar en el editor sin pisar el título que Erick escribió.
       $('editor-portada').value = ficha.portada || '';
       $('editor-fondo').value = ficha.fondo || '';
@@ -3099,6 +3207,16 @@
     } catch (e) { return null; }
   }
 
+  // ¿Hay algo completado en el panel que todavía no está en la
+  // app? Se compara la firma del catálogo con la última
+  // publicada desde este navegador.
+  function hayCambiosSinPublicar() {
+    if (!estado.fichas.length) return false;
+    var ultimo = ultimoPublicado();
+    if (!ultimo || !ultimo.hash) return true;
+    return A.crearCatalogo(estado.fichas).hash !== ultimo.hash;
+  }
+
   function mensajeNoPublica(motivo, datos) {
     datos = datos || {};
     if (motivo === 'trabajando') {
@@ -3128,16 +3246,19 @@
   }
 
   /*
-   * Publicar completo o nada, verificando la subida (v21):
-   * - no publica mientras TMDb/tendencias/importación trabajan,
-   *   ni siquiera desde el paso interno de la vía rápida;
-   * - conteos reales: si alguna ficha quedaría fuera (sin link),
-   *   si el catálogo cambió o si es mucho más chico que el ya
-   *   publicado (leído en vivo), no publica y avisa simple;
+   * Publicar completo o nada, verificando la subida:
+   * - la foto que se sube es SIEMPRE el catálogo completo con
+   *   lo ya listo; por tandas (incremental) puede ir mientras
+   *   TMDb sigue completando solo lo que falta, porque la foto
+   *   ya quedó tomada y lo nuevo entra en la siguiente tanda;
+   * - si la firma no cambió (soloSiCambio), no se sube nada:
+   *   ya está guardado en la app tal cual;
+   * - conteos reales: si alguna ficha quedaría fuera (sin link)
+   *   o si es mucho más chico que el ya publicado (leído en
+   *   vivo), no publica y avisa simple;
    * - sin sesión no publica si la seguridad está activada;
    * - tras subir, lee de vuelta y comprueba conteo, fecha, ids
-   *   y versiones; si el catálogo cambió mientras subía, no lo
-   *   da por completo;
+   *   y versiones;
    * - nunca queda trabado: timeout y botones siempre se sueltan.
    */
   function publicarSupabase(opciones) {
@@ -3161,16 +3282,29 @@
     var revisionInicio = revisionCatalogo;
     var cantidadInicio = estado.fichas.length;
     var ultimo = ultimoPublicado();
+    if (opciones.soloSiCambio && ultimo && ultimo.hash &&
+        ultimo.hash === catalogo.hash) {
+      // Ya está en la app tal cual: no se suben las 11 mil otra vez.
+      if (!opciones.incremental) {
+        aviso('aviso-publicar',
+          'Ya está todo guardado en tu app, sin cambios.', 'ok');
+      }
+      return Promise.resolve(true);
+    }
     var decision = A.decisionPublicacion({
       otraPestana: otraPestanaGuardo,
       tmdbTrabajando: !!trabajoTmdb,
+      incremental: !!opciones.incremental,
       tendenciasTrabajando: !!trabajoTendencias,
       importando: importando,
       secuenciaTrabajando: !!secuenciaEnCurso && !opciones.interno,
       cantidadFichas: cantidadInicio,
       cantidadPublicar: catalogo.fichas.length,
-      cantidadAlEmpezar: opciones.automatico ? cantidadAutoAlEmpezar : null,
-      catalogoCambio: !!opciones.automatico && catalogoCambioDuranteTrabajo,
+      cantidadAlEmpezar: opciones.incremental
+        ? null
+        : (opciones.automatico ? cantidadAutoAlEmpezar : null),
+      catalogoCambio: !opciones.incremental &&
+        !!opciones.automatico && catalogoCambioDuranteTrabajo,
       cantidadUltimoPublicado: ultimo && ultimo.cantidad,
       authRequerida: authRequerida(),
       tieneSesion: !!sesionSupabase()
@@ -3207,6 +3341,14 @@
     aviso('aviso-publicar', 'Subiendo el catálogo completo…', 'info');
 
     function cambioMientrasPublica() {
+      // Por tandas, que TMDb complete más fichas mientras sube
+      // es lo esperado: la foto ya está tomada y lo nuevo va en
+      // la siguiente tanda. Solo frena si cambia la cantidad de
+      // fichas (entró/salió una lista) u otra pestaña guardó.
+      if (opciones.incremental) {
+        return estado.fichas.length !== cantidadInicio ||
+          otraPestanaGuardo;
+      }
       return revisionCatalogo !== revisionInicio ||
         estado.fichas.length !== cantidadInicio || otraPestanaGuardo;
     }
@@ -3331,14 +3473,22 @@
         localStorage.setItem(CLAVES.ultimoPublicado, JSON.stringify({
           cantidad: catalogo.fichas.length,
           fecha: catalogo.actualizado,
+          hash: catalogo.hash,
           semana: semanaActual()
         }));
       } catch (e) { /* sin guardar */ }
       mostrarDatosApp();
-      var mensaje = 'Listo: catálogo completo publicado y verificado (' +
-        catalogo.fichas.length.toLocaleString('es-PE') + ' fichas). Tu app lo baja sola.';
+      var mensaje = opciones.incremental
+        ? 'Guardado en tu app lo completado hasta ahora (' +
+          catalogo.fichas.length.toLocaleString('es-PE') +
+          ' fichas). Sigo con lo que falta.'
+        : 'Listo: todo guardado en tu app (' +
+          catalogo.fichas.length.toLocaleString('es-PE') +
+          ' fichas). Tu app lo baja sola.';
       aviso('aviso-publicar', mensaje, 'ok');
-      if (opciones.automatico) avisoAutomatico(mensaje, 'ok');
+      if (opciones.automatico && !opciones.incremental) {
+        avisoAutomatico(mensaje, 'ok');
+      }
       return true;
     }).catch(function (error) {
       if (error.codigo === 'sin-permiso' && !sesionSupabase()) {
@@ -3346,7 +3496,10 @@
         // panel exige sesión antes de intentar publicar.
         marcarAuthRequerida();
       }
-      var detalle = opciones.automatico
+      // Una tanda que falla no detiene el trabajo ni pisa el
+      // aviso de progreso: se reintenta en la siguiente tanda y
+      // al final. El error real queda en la sección 6.
+      var detalle = opciones.automatico && !opciones.incremental
         ? registrarErrorAuto(error, 'Supabase')
         : A.detalleErrorReal(error, 'Supabase');
       var mensaje = error.codigo === 'menor-que-publicado'
@@ -3356,7 +3509,9 @@
           })
         : detalle.mensaje;
       aviso('aviso-publicar', mensaje, 'error');
-      if (opciones.automatico) avisoAutomatico(mensaje, 'error');
+      if (opciones.automatico && !opciones.incremental) {
+        avisoAutomatico(mensaje, 'error');
+      }
       return false;
     }).then(function (ok) {
       publicando = false;
@@ -3593,10 +3748,16 @@
   // Brave puede pausar temporizadores en segundo plano: al
   // volver a la pestaña, si el reintento ya venció sale ahora.
   document.addEventListener('visibilitychange', function () {
+    if (document.hidden && estado.fichas.length) {
+      guardarEstado(); // todo guardado de una vez al salir
+    }
     if (!document.hidden && reintentoAutoVenceEn &&
         Date.now() >= reintentoAutoVenceEn) {
       ejecutarReintentoAuto(false);
     }
+  });
+  window.addEventListener('pagehide', function () {
+    if (estado.fichas.length) guardarEstado();
   });
   window.addEventListener('focus', function () {
     if (reintentoAutoVenceEn &&

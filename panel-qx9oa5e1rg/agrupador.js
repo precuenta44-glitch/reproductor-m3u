@@ -1652,8 +1652,46 @@
     return {
       version: 1,
       actualizado: new Date().toISOString(),
+      // Completo: van TODAS las fichas reproducibles, aunque a
+      // algunas todavía les falte portada/logo de TMDb (esas salen
+      // con su imagen de la lista y se completan por tandas).
+      completo: true,
+      // Firma del contenido: si no cambió nada, el panel no vuelve
+      // a subir las 11 mil fichas y la app no las vuelve a bajar.
+      hash: firmaCatalogo(publicables),
       fichas: publicables
     };
+  }
+
+  // Firma corta y estable de las fichas publicables (sin fecha):
+  // cambia solo si cambia algún dato que ve la app.
+  function firmaCatalogo(fichas) {
+    var texto = JSON.stringify(fichas || []);
+    var h1 = 0x811c9dc5;
+    var h2 = 0x01000193;
+    for (var i = 0; i < texto.length; i++) {
+      var c = texto.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+      h2 = (Math.imul(h2, 33) ^ c) >>> 0;
+    }
+    return h1.toString(16) + '-' + h2.toString(16) + '-' + texto.length;
+  }
+
+  /*
+   * Publicación por tandas mientras se completa lo que falta:
+   * cada 200 fichas revisadas o cada 3 minutos con avance, lo ya
+   * completado se guarda en la app sin esperar a las 11 mil.
+   * Nunca si ya se está publicando o no avanzó nada.
+   */
+  function debePublicarIncremental(o) {
+    o = o || {};
+    if (o.publicando) return false;
+    var avance = (Number(o.completadas) || 0) -
+      (Number(o.completadasAlPublicar) || 0);
+    if (avance <= 0) return false;
+    if (avance >= 200) return true;
+    var desde = Number(o.msDesdeUltimaPublicacion) || 0;
+    return avance >= 20 && desde >= 180000;
   }
 
   /* ------------------------------------------------------------------ */
@@ -2204,7 +2242,13 @@
   function decisionPublicacion(o) {
     o = o || {};
     if (o.otraPestana) return { puede: false, motivo: 'otra-pestana' };
-    if (o.tmdbTrabajando || o.tendenciasTrabajando || o.importando ||
+    // Por tandas (incremental) sí se publica mientras TMDb sigue
+    // completando SOLO lo que falta: la foto que se sube es el
+    // catálogo COMPLETO con lo ya listo; lo que se complete
+    // después entra en la siguiente tanda. Tendencias e
+    // importación siguen bloqueando: mueven el catálogo entero.
+    if ((o.tmdbTrabajando && !o.incremental) ||
+        o.tendenciasTrabajando || o.importando ||
         o.secuenciaTrabajando) {
       return { puede: false, motivo: 'trabajando' };
     }
@@ -2306,8 +2350,12 @@
   function decisionAutoTendencia(opciones) {
     opciones = opciones || {};
     if (opciones.activa === false) return { hacer: false, motivo: 'apagado' };
-    if (!opciones.tieneClave) return { hacer: false, motivo: 'sin-clave' };
     if (!opciones.cantidadFichas) return { hacer: false, motivo: 'sin-catalogo' };
+    // Lo ya completado en el panel se guarda en la app DE UNA VEZ,
+    // sin esperar a que termine todo ni a la próxima semana, y
+    // aunque falte la clave TMDb (publicar no la necesita).
+    if (opciones.sinPublicar) return { hacer: true, motivo: 'sin-publicar' };
+    if (!opciones.tieneClave) return { hacer: false, motivo: 'sin-clave' };
     if (opciones.pendientes > 0) return { hacer: true, motivo: 'pendientes' };
     var ultima = opciones.ultimaSemana ||
       (opciones.ultimaFecha ? claveSemana(opciones.ultimaFecha) : null);
@@ -2320,17 +2368,22 @@
   }
 
   /*
-   * Orden del automático (VÍA RÁPIDA primero):
-   * 1) tendencias: cruzar, completar SOLO las 6 destacadas y
-   *    publicar el catálogo COMPLETO en minutos;
-   * 2) portadas y completar el resto en segundo plano;
-   * 3) publicar completo otra vez al terminar.
-   * Si las tendencias de esta semana ya se publicaron
-   * (tendenciasHechas), no se repiten: solo fondo + publicar.
+   * Orden del automático (guardar DE UNA VEZ primero):
+   * 1) publicar-ya: todo lo que ya está guardado en el panel se
+   *    publica COMPLETO al instante, sin esperar a TMDb. Si la
+   *    firma no cambió, no se sube nada.
+   * 2) tendencias de la semana (si tocan): completar SOLO las 6
+   *    destacadas y publicar completo otra vez.
+   * 3) portadas/completar SOLO lo que falta, en segundo plano,
+   *    publicando por tandas lo que se va completando.
+   * 4) publicar-final al terminar, aunque alguna ficha haya
+   *    fallado: lo completado no se queda esperando.
+   * Sin clave TMDb solo se publica lo guardado.
    */
   function planAutomatico(o) {
     o = o || {};
-    var pasos = [];
+    var pasos = ['publicar-ya'];
+    if (o.sinClave) return pasos;
     if (!o.tendenciasHechas) pasos.push('tendencias-rapidas', 'publicar');
     if (o.pendientesPortadas > 0) pasos.push('portadas');
     if (o.pendientesCompletar > 0 || o.pendientesPortadas > 0) {
@@ -3594,6 +3647,8 @@
     decisionAutoTendencia: decisionAutoTendencia,
     claveSemana: claveSemana,
     planAutomatico: planAutomatico,
+    firmaCatalogo: firmaCatalogo,
+    debePublicarIncremental: debePublicarIncremental,
     debeReintentar: debeReintentar,
     esperaReintentoMs: esperaReintentoMs,
     esperaReintentoAutoMs: esperaReintentoAutoMs,
