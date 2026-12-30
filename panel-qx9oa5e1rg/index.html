@@ -6,7 +6,7 @@
 <title>Razer Max — Panel de mi catálogo</title>
 <meta name="description" content="Panel privado de Razer Max para importar, ordenar y publicar el catálogo.">
 <meta name="theme-color" content="#000000">
-<link rel="stylesheet" href="styles.css?v=5">
+<link rel="stylesheet" href="styles.css?v=6">
 </head>
 <body>
 
@@ -49,29 +49,35 @@
       <span class="avatar-e" aria-hidden="true">E</span>
     </div>
 
-    <div id="resumen-general" class="resumen-general" aria-live="polite"></div>
+    <div class="barra-fija">
+      <div id="resumen-general" class="resumen-general" aria-live="polite"></div>
+      <nav class="pasos" aria-label="Secciones del panel">
+        <button type="button" data-seccion="importar"><span>1</span>Importar</button>
+        <button type="button" data-seccion="fichas"><span>2</span>Revisar</button>
+        <button type="button" data-seccion="corregir"><span>3</span>Corregir</button>
+        <button type="button" data-seccion="tmdb"><span>4</span>TMDb</button>
+        <button type="button" data-seccion="listas"><span>5</span>Listas</button>
+        <button type="button" data-seccion="publicar"><span>6</span>Publicar</button>
+      </nav>
+      <div class="tmdb-mini" id="tmdb-mini" hidden>
+        <span class="tmdb-mini-texto" id="tmdb-mini-texto"></span>
+        <span class="tmdb-mini-barra"><span id="tmdb-mini-relleno"></span></span>
+        <button type="button" class="boton chico" id="btn-tmdb-pausa-mini">Pausar</button>
+      </div>
+    </div>
     <p id="estado-guardado" class="estado-guardado"></p>
-
-    <nav class="pasos" aria-label="Pasos del panel">
-      <a href="#seccion-importar"><span>1</span>Importar</a>
-      <a href="#seccion-fichas"><span>2</span>Revisar</a>
-      <a href="#seccion-corregir"><span>3</span>Corregir</a>
-      <a href="#seccion-tmdb"><span>4</span>TMDb</a>
-      <a href="#seccion-listas"><span>5</span>Listas</a>
-      <a href="#seccion-publicar"><span>6</span>Publicar</a>
-    </nav>
   </div>
 </header>
 
 <main class="contenedor">
 
   <!-- 1. IMPORTAR -->
-  <section class="seccion" id="seccion-importar">
+  <section class="seccion activa" id="seccion-importar" data-panel="importar">
     <div class="seccion-cabecera">
       <span class="numero">1</span>
       <div>
         <h2>Importar tu lista</h2>
-        <p class="ayuda">Elige una forma. Acepta .m3u, .m3u8 y .m3u8.cac sin renombrar.</p>
+        <p class="ayuda">Elige una forma. Si tu clave TMDb ya está guardada, portadas, logos y tráilers arrancan solos.</p>
       </div>
       <svg class="icono-seccion" aria-hidden="true"><use href="#i-subir"/></svg>
     </div>
@@ -127,12 +133,12 @@
   </section>
 
   <!-- 2. FICHAS -->
-  <section class="seccion" id="seccion-fichas">
+  <section class="seccion" id="seccion-fichas" data-panel="fichas" hidden>
     <div class="seccion-cabecera">
       <span class="numero">2</span>
       <div>
         <h2>Películas y series</h2>
-        <p class="ayuda">Una portada por título. Las versiones quedan adentro.</p>
+        <p class="ayuda">Lista compacta, sin paredes de portadas. Toca Corregir para ver una ficha.</p>
       </div>
       <svg class="icono-seccion" aria-hidden="true"><use href="#i-grilla"/></svg>
     </div>
@@ -174,7 +180,7 @@
   </section>
 
   <!-- 3. CORREGIR -->
-  <section class="seccion" id="seccion-corregir">
+  <section class="seccion" id="seccion-corregir" data-panel="corregir" hidden>
     <div class="seccion-cabecera">
       <span class="numero">3</span>
       <div>
@@ -186,7 +192,7 @@
 
     <div id="editor-vacio" class="vacio">
       <svg class="icono-grande" aria-hidden="true"><use href="#i-editar"/></svg>
-      <p>Elige <strong>Corregir</strong> en una ficha de la sección 2.</p>
+      <p>Elige <strong>Corregir</strong> en una fila de la sección 2.</p>
     </div>
 
     <div id="editor-contenido" hidden>
@@ -275,12 +281,12 @@
   </section>
 
   <!-- 4. TMDb -->
-  <section class="seccion" id="seccion-tmdb">
+  <section class="seccion" id="seccion-tmdb" data-panel="tmdb" hidden>
     <div class="seccion-cabecera">
       <span class="numero">4</span>
       <div>
         <h2>Portadas, logos y tráilers</h2>
-        <p class="ayuda">Con tu clave TMDb, guardada solo en este navegador.</p>
+        <p class="ayuda">Guarda tu clave una vez: al importar, TMDb trabaja solo y rápido.</p>
       </div>
       <svg class="icono-seccion" aria-hidden="true"><use href="#i-brillo"/></svg>
     </div>
@@ -318,7 +324,7 @@
   </section>
 
   <!-- 5. LISTAS -->
-  <section class="seccion" id="seccion-listas">
+  <section class="seccion" id="seccion-listas" data-panel="listas" hidden>
     <div class="seccion-cabecera">
       <span class="numero">5</span>
       <div>
@@ -343,7 +349,7 @@
   </section>
 
   <!-- 6. PUBLICAR -->
-  <section class="seccion seccion-publicar" id="seccion-publicar">
+  <section class="seccion seccion-publicar" id="seccion-publicar" data-panel="publicar" hidden>
     <div class="seccion-cabecera">
       <span class="numero">6</span>
       <div>
@@ -423,8 +429,8 @@
   </footer>
 </main>
 
-<script src="agrupador.js?v=5"></script>
-<script src="config.js?v=5"></script>
-<script src="panel.js?v=5"></script>
+<script src="agrupador.js?v=6"></script>
+<script src="config.js?v=6"></script>
+<script src="panel.js?v=6"></script>
 </body>
 </html>

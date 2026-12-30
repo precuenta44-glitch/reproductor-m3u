@@ -18,6 +18,17 @@ Funciona abriendo `index.html` en el navegador y también en GitHub Pages
 
 ## Cómo se usa (secciones numeradas del panel)
 
+El panel se navega por secciones (1 Importar, 2 Revisar, 3 Corregir,
+4 TMDb, 5 Listas, 6 Publicar): se ve una a la vez, sin bajar hasta
+abajo, y recuerda la última. El resumen y la navegación quedan fijos
+arriba. Revisar es una lista compacta de filas de texto con chips
+(versiones, logo sí/no, tráiler sí/no), sin paredes de portadas; la
+portada solo se ve chica al corregir una ficha. Si la clave TMDb ya
+está guardada, al importar la búsqueda de portadas/logo/tráiler
+arranca sola en paralelo (3 fichas a la vez, caché, espera ante 429)
+con progreso discreto en la barra fija y botón Pausar. Publicar sigue
+siendo manual en la sección 6.
+
 1. **Importar tu lista** — tres formas: pegar el link http/https, subir el
    archivo (`.m3u`, `.m3u8` o `.m3u8.cac` tal cual, sin renombrar) o pegar el
    texto. Si el link falla por CORS o por ser http, el panel avisa en simple
@@ -209,7 +220,7 @@ Publicado y verificado en vivo el 2026-12-30 en el repo
 `precuenta44-glitch/reproductor-m3u`, carpeta privada `panel-qx9oa5e1rg`
 (link en privado, no compartir). Para republicar una corrección se suben
 los archivos cambiados a esa misma carpeta; `index.html` referencia
-`styles.css`, `agrupador.js`, `config.js` y `panel.js` con `?v=5` para
+`styles.css`, `agrupador.js`, `config.js` y `panel.js` con `?v=6` para
 que el navegador no se quede con la copia vieja en caché.
 
 Nota: en GitHub Pages (https) importar listas por link `http://` puede ser
