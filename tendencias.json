@@ -1,6 +1,6 @@
 {
  "semana": "2026-W53",
- "actualizado": "2026-12-30T10:56:00.000Z",
+ "actualizado": "2026-12-30T12:45:00.000Z",
  "peliculas": [
   {
    "puesto": 1,
@@ -13,7 +13,7 @@
    "anio": 2026,
    "tmdb_id": 1003596,
    "logo": "https://lumiere-a.akamaihd.net/v1/images/image_a1b71939.png?region=0,0,1200,383",
-   "fondo": "https://image.tmdb.org/t/p/w1280/5YxM1V8KkYkciV7Mc864J0yi1tv.jpg",
+   "fondo": "https://image.tmdb.org/t/p/original/9N21RJNwDuYJP5M0Of3mN4xG3IA.jpg",
    "fondoSinTexto": true,
    "logoRespaldo": "https://upload.wikimedia.org/wikipedia/commons/c/c4/Avengers_Doomsday_logo.png"
   },
@@ -36,12 +36,13 @@
     "Duna Parte tres",
     "Duna: Parte tres",
     "Dune: Part Three",
-    "Duna 3"
+    "Duna 3",
+    "Dune: Parte tres"
    ],
    "anio": 2026,
    "tmdb_id": 1170608,
    "logo": "https://assets.fanart.tv/fanart/dune-part-three-69dd9fe23a624.png",
-   "fondo": "https://image.tmdb.org/t/p/w1280/ygVSGv86R0BTOKJIb8RQ1sFxs4q.jpg",
+   "fondo": "https://image.tmdb.org/t/p/original/Ab0xvjvnZIbqKUItfX08jf1qH17.jpg",
    "fondoSinTexto": true
   },
   {
@@ -69,8 +70,9 @@
     "Los juegos del hambre Amanecer en la cosecha"
    ],
    "anio": 2026,
-   "fondo": "https://image.tmdb.org/t/p/w1280/ehXvZFlTvNHXSrlrZA8b9hIJjMi.jpg",
-   "fondoSinTexto": true
+   "fondo": "https://image.tmdb.org/t/p/original/aqFZcr2dxSZ2UwWSo1WC6C0rwDf.jpg",
+   "fondoSinTexto": true,
+   "logo": "https://image.tmdb.org/t/p/original/mkYfn1qcpqjJ3KqjU7JQfn0Hpim.png"
   },
   {
    "puesto": 7,
@@ -91,7 +93,7 @@
    ],
    "anio": 2026,
    "logo": "https://image.tmdb.org/t/p/w780/kX6ZX4GL7km04332caiOVapR2lb.png",
-   "fondo": "https://image.tmdb.org/t/p/w1280/dvHtQF9eTSH6E0N0AXVxyE3kUV2.jpg",
+   "fondo": "https://image.tmdb.org/t/p/original/iDiTY1wA35YWzTmXLTtqaxtN6tc.jpg",
    "fondoSinTexto": true
   }
  ],
@@ -103,7 +105,7 @@
    "anio": 2026,
    "mes": "2026-12",
    "logo": "https://upload.wikimedia.org/wikipedia/commons/d/d4/Harry_Potter_TV_series_logo.png",
-   "fondo": "https://image.tmdb.org/t/p/w1280/kLAbciAk1hYQDJMtvS812yzAhpo.jpg",
+   "fondo": "https://image.tmdb.org/t/p/original/8wWi0uWbHlsp2L304PnRI4CgeHY.jpg",
    "fondoSinTexto": true
   },
   {
@@ -147,7 +149,7 @@
    "anio": 2026,
    "mes": "2026-12",
    "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/b/be/Tulsa_King_logo.svg/1280px-Tulsa_King_logo.svg.png",
-   "fondo": "https://image.tmdb.org/t/p/w1280/zMFAdj30K84Sz90bCd6ePwiAO37.jpg",
+   "fondo": "https://image.tmdb.org/t/p/original/mNHRGO1gFpR2CYZdANe72kcKq7G.jpg",
    "fondoSinTexto": true
   }
  ],
