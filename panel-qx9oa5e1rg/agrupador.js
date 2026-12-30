@@ -2241,10 +2241,106 @@
   function debeReintentar(codigo, intento) {
     if (intento >= 3) return false;
     return codigo === 'red' || codigo === 'timeout' ||
-      codigo === 'limite' || codigo === 'servidor';
+      codigo === 'limite' || codigo === 'servidor' ||
+      codigo === 'respuesta-invalida';
   }
   function esperaReintentoMs(intento) {
     return [2000, 5000, 10000][Math.min(intento, 2)] || 10000;
+  }
+
+  // Reintento automático general: nunca se rinde dejando un aviso
+  // viejo pegado. Sube la espera hasta 5 minutos y sigue mientras
+  // el automático esté prendido y el panel abierto.
+  function esperaReintentoAutoMs(intento) {
+    var esperas = [15000, 30000, 60000, 120000, 300000];
+    var indice = Math.max(0, Math.min(Number(intento) || 0,
+      esperas.length - 1));
+    return esperas[indice];
+  }
+
+  function esErrorReintentable(codigo) {
+    return ['red', 'timeout', 'limite', 'servidor',
+      'respuesta-invalida', 'verificacion', 'lectura', 'trabajando',
+      'cambio']
+      .indexOf(codigo || '') !== -1;
+  }
+
+  /*
+   * Error real, en simple: no todo fallo es «sin internet».
+   * Un 403/404 es respuesta del servicio; un TypeError de fetch
+   * con internet puede ser Brave/red bloqueando ese dominio.
+   * Devuelve mensaje listo para Erick y si vale reintentar solo.
+   */
+  function detalleErrorReal(error, servicioPorDefecto) {
+    error = error || {};
+    var codigo = error.codigo || 'desconocido';
+    var servicio = error.servicio || servicioPorDefecto || 'el servicio';
+    var estado = Number(error.estado) || 0;
+    var sufijoEstado = estado ? ' (error ' + estado + ')' : '';
+    var mensaje;
+    if (codigo === 'red' && error.sinInternet) {
+      mensaje = 'No hay internet ahora. Cuando vuelva, sigo solo.';
+    } else if (codigo === 'red') {
+      mensaje = 'No pude conectar con ' + servicio + '. Tu internet ' +
+        'puede estar bien: Brave o tu red está bloqueando esa conexión.';
+    } else if (codigo === 'timeout') {
+      mensaje = servicio + ' tardó demasiado en responder' +
+        sufijoEstado + '. No es que no tengas internet.';
+    } else if (codigo === 'limite') {
+      mensaje = servicio + ' pidió esperar un poco por muchos pedidos' +
+        sufijoEstado + '.';
+    } else if (codigo === 'servidor') {
+      mensaje = servicio + ' está fallando ahora' + sufijoEstado +
+        '. No es tu internet.';
+    } else if (codigo === 'http') {
+      mensaje = servicio + ' rechazó el pedido' + sufijoEstado +
+        '. No es tu internet.';
+    } else if (codigo === 'respuesta-invalida') {
+      mensaje = servicio + ' respondió algo que no pude leer' +
+        sufijoEstado + '.';
+    } else if (codigo === 'clave-mala') {
+      mensaje = 'TMDb rechazó la clave' + sufijoEstado +
+        '. Revísala en la sección 4.';
+    } else if (codigo === 'sin-clave') {
+      mensaje = 'Falta tu clave TMDb. Guárdala una vez en la sección 4.';
+    } else if (codigo === 'sin-permiso') {
+      mensaje = 'Supabase no dejó publicar' + sufijoEstado +
+        '. Inicia sesión con tu cuenta en la sección 6.';
+    } else if (codigo === 'sin-sesion' || codigo === 'sesion') {
+      mensaje = 'No publiqué: inicia sesión con tu cuenta en la sección 6.';
+    } else if (codigo === 'verificacion') {
+      mensaje = 'Subí el catálogo, pero no pude verificar que quedó ' +
+        'completo en Supabase.';
+    } else if (codigo === 'lectura') {
+      mensaje = 'No pude leer lo publicado en Supabase' +
+        sufijoEstado + ' para verificarlo.';
+    } else if (codigo === 'cambio') {
+      mensaje = 'El catálogo cambió mientras trabajaba. No publiqué a medias.';
+    } else if (codigo === 'menor-que-publicado') {
+      mensaje = 'No publiqué un catálogo más chico que el que ya está en tu app.';
+    } else if (codigo === 'cancelado' || codigo === 'detenido') {
+      mensaje = 'Automático apagado. No se publicó nada a medias.';
+    } else if (codigo === 'otra-pestana') {
+      mensaje = 'Otra pestaña del panel guardó cambios. Recarga esta pestaña.';
+    } else if (codigo === 'trabajando') {
+      mensaje = 'Todavía hay un trabajo en curso. No publico a medias.';
+    } else if (codigo === 'incompleto') {
+      mensaje = 'No publiqué un catálogo incompleto: hay fichas sin link.';
+    } else if (codigo === 'sin-catalogo') {
+      mensaje = 'No hay fichas con link para publicar. Importa tu lista en la sección 1.';
+    } else if (codigo === 'conexion-invalida') {
+      mensaje = 'La conexión de Supabase no está bien puesta en la sección 6.';
+    } else {
+      mensaje = 'Algo falló en ' + servicio + sufijoEstado +
+        '. No lo llamo falta de internet porque no fue eso.';
+    }
+    return {
+      codigo: codigo,
+      servicio: servicio,
+      estado: estado || null,
+      reintentable: esErrorReintentable(codigo),
+      mensaje: mensaje
+    };
   }
 
   /* ------------------------------------------------------------------ */
@@ -3343,6 +3439,9 @@
     planAutomatico: planAutomatico,
     debeReintentar: debeReintentar,
     esperaReintentoMs: esperaReintentoMs,
+    esperaReintentoAutoMs: esperaReintentoAutoMs,
+    esErrorReintentable: esErrorReintentable,
+    detalleErrorReal: detalleErrorReal,
     puedePublicarAutomatico: puedePublicarAutomatico,
     decisionPublicacion: decisionPublicacion,
     validarConexionSupabase: validarConexionSupabase,

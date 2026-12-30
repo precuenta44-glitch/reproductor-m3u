@@ -124,9 +124,35 @@
     } catch (e) { /* aviso sin formato: se ignora */ }
   });
 
+  function servicioDesdeUrl(url) {
+    try {
+      var host = new URL(String(url)).hostname.toLowerCase();
+      if (host === 'api.themoviedb.org') return 'TMDb';
+      if (/\.supabase\.co$/.test(host)) return 'Supabase';
+      return host || 'el servicio';
+    } catch (e) {
+      return 'el servicio';
+    }
+  }
+
+  function crearErrorServicio(codigo, servicio, estadoHttp) {
+    var error = new Error(codigo);
+    error.codigo = codigo;
+    error.servicio = servicio || 'el servicio';
+    if (estadoHttp) error.estado = estadoHttp;
+    if (codigo === 'red') {
+      error.sinInternet = typeof navigator !== 'undefined' &&
+        navigator.onLine === false;
+    }
+    return error;
+  }
+
   // Fetch con tiempo límite: nada se queda esperando para siempre.
-  function fetchConTimeout(url, opciones, ms) {
+  // El error conserva servicio y si de verdad no hay internet;
+  // un bloqueo de Brave/red no se disfraza de «sin internet».
+  function fetchConTimeout(url, opciones, ms, servicio) {
     opciones = opciones || {};
+    servicio = servicio || servicioDesdeUrl(url);
     var control = typeof AbortController !== 'undefined'
       ? new AbortController() : null;
     var temporizador = null;
@@ -140,13 +166,9 @@
     }).catch(function (error) {
       clearTimeout(temporizador);
       if (error && error.name === 'AbortError') {
-        var eTimeout = new Error('timeout');
-        eTimeout.codigo = 'timeout';
-        throw eTimeout;
+        throw crearErrorServicio('timeout', servicio);
       }
-      var eRed = new Error('red');
-      eRed.codigo = 'red';
-      throw eRed;
+      throw crearErrorServicio('red', servicio);
     });
   }
 
@@ -851,11 +873,11 @@
       return paso();
     }
 
-    fetchConTimeout(link, {}, 60000).then(function (respuesta) {
+    fetchConTimeout(link, {}, 60000, 'la lista').then(function (respuesta) {
       if (!respuesta.ok) {
-        var eHttp = new Error('HTTP ' + respuesta.status);
-        eHttp.codigo = 'http';
-        throw eHttp;
+        throw crearErrorServicio(
+          respuesta.status >= 500 ? 'servidor' : 'http',
+          'la lista', respuesta.status);
       }
       return leerConTope(respuesta);
     }).then(function (texto) {
@@ -873,9 +895,8 @@
       aviso('aviso-importar',
         error.codigo === 'muy-grande'
           ? 'Esa lista pesa más de 100 MB y no parece una lista de películas. Revisa el link.'
-          : error.codigo === 'timeout'
-            ? 'La lista tardó demasiado en bajar. Súbela como archivo o pega su texto.'
-            : 'No pude descargar esa lista. Súbela como archivo o pega su texto.', 'error');
+          : A.detalleErrorReal(error, 'la lista').mensaje +
+            ' Súbela como archivo o pega su texto.', 'error');
     }).then(function () {
       importando = false;
       bloquearImportar(false);
@@ -1330,9 +1351,7 @@
   function pedirTmdb(ruta, parametros) {
     var clave = claveTmdb();
     if (!clave) {
-      var sinClave = new Error('sin-clave');
-      sinClave.codigo = 'sin-clave';
-      return Promise.reject(sinClave);
+      return Promise.reject(crearErrorServicio('sin-clave', 'TMDb'));
     }
     var cabeceras = { accept: 'application/json' };
     if (clave.indexOf('eyJ') === 0) {
@@ -1342,24 +1361,25 @@
     }
     return fetchConTimeout(
       'https://api.themoviedb.org/3/' + ruta + '?' + parametros.toString(),
-      { headers: cabeceras }, 15000
+      { headers: cabeceras }, 15000, 'TMDb'
     ).then(function (respuesta) {
       if (respuesta.status === 401) {
-        var e401 = new Error('clave-mala'); e401.codigo = 'clave-mala'; throw e401;
+        throw crearErrorServicio('clave-mala', 'TMDb', respuesta.status);
       }
       if (respuesta.status === 429) {
-        var e429 = new Error('limite'); e429.codigo = 'limite';
+        var e429 = crearErrorServicio('limite', 'TMDb', respuesta.status);
         var espera = parseInt(respuesta.headers.get('retry-after') || '5', 10);
         e429.esperaMs = Math.min(Math.max(espera || 5, 1), 30) * 1000;
         throw e429;
       }
       if (!respuesta.ok) {
-        var eHttp = new Error('TMDb respondió ' + respuesta.status);
-        eHttp.codigo = respuesta.status >= 500 ? 'servidor' : 'http';
-        throw eHttp;
+        throw crearErrorServicio(
+          respuesta.status >= 500 ? 'servidor' : 'http',
+          'TMDb', respuesta.status);
       }
       return respuesta.json().catch(function () {
-        var eJson = new Error('red'); eJson.codigo = 'red'; throw eJson;
+        throw crearErrorServicio(
+          'respuesta-invalida', 'TMDb', respuesta.status);
       });
     });
   }
@@ -1647,7 +1667,10 @@
     cancelarTendencias = true;
     clearTimeout(temporizadorReintentoAuto);
     temporizadorReintentoAuto = null;
+    reintentoAutoVenceEn = 0;
     reintentosAuto = 0;
+    ultimoErrorAuto = null;
+    ultimoErrorAutoCodigo = '';
     if (trabajoTmdb) {
       trabajoTmdb.detenido = true;
       trabajoTmdb.pausado = false;
@@ -1693,19 +1716,96 @@
   // y publicación solas si el interruptor está encendido.
   var reintentosAuto = 0;
   var temporizadorReintentoAuto = null;
-
+  var reintentoAutoVenceEn = 0;
+  var ultimoErrorAuto = null;
   var ultimoErrorAutoCodigo = '';
-  function programarReintentoAuto() {
-    if (!autoTendenciaActiva() || ultimoErrorAutoCodigo === 'clave-mala') return;
-    if (temporizadorReintentoAuto || reintentosAuto >= 5) return;
+  var ultimoMotivoAutoNoArranca = '';
+
+  function registrarErrorAuto(error, servicio) {
+    ultimoErrorAuto = A.detalleErrorReal(error, servicio);
+    ultimoErrorAutoCodigo = ultimoErrorAuto.codigo;
+    return ultimoErrorAuto;
+  }
+
+  function limpiarErrorAuto() {
+    ultimoErrorAuto = null;
+    ultimoErrorAutoCodigo = '';
+    reintentosAuto = 0;
+    reintentoAutoVenceEn = 0;
+    clearTimeout(temporizadorReintentoAuto);
+    temporizadorReintentoAuto = null;
+  }
+
+  function textoEsperaReintento(ms) {
+    if (ms < 60000) return 'en ' + Math.round(ms / 1000) + ' segundos';
+    if (ms === 60000) return 'en 1 minuto';
+    return 'en ' + Math.round(ms / 60000) + ' minutos';
+  }
+
+  function ejecutarReintentoAuto(forzar) {
+    if (!autoTendenciaActiva()) {
+      limpiarErrorAuto();
+      return false;
+    }
+    if (!forzar && reintentoAutoVenceEn &&
+        Date.now() < reintentoAutoVenceEn) return false;
+    clearTimeout(temporizadorReintentoAuto);
+    temporizadorReintentoAuto = null;
+    reintentoAutoVenceEn = 0;
+    if (secuenciaEnCurso || trabajoTmdb || trabajoTendencias ||
+        publicando || importando) {
+      // No se pierde el reintento por estar ocupado: vuelve a
+      // mirar en 5 segundos, sin gastar un intento.
+      temporizadorReintentoAuto = setTimeout(function () {
+        temporizadorReintentoAuto = null;
+        ejecutarReintentoAuto(false);
+      }, 5000);
+      reintentoAutoVenceEn = Date.now() + 5000;
+      return false;
+    }
+    avisoAutomatico('Reintentando ahora…', 'info');
+    var arranco = intentarAutoTendenciaAlAbrir();
+    if (!arranco &&
+        ['ya-semana', 'sin-clave', 'sin-catalogo', 'apagado',
+          'otra-pestana']
+          .indexOf(ultimoMotivoAutoNoArranca) !== -1) {
+      // Ya no hay nada que reintentar; el aviso de la decisión
+      // reemplaza al error viejo para que no quede pegado.
+      reintentosAuto = 0;
+      ultimoErrorAuto = null;
+      ultimoErrorAutoCodigo = '';
+    }
+    return arranco;
+  }
+
+  /*
+   * Reintento real: solo si el error puede pasar solo. Nunca se
+   * rinde a los 5 intentos dejando «en un minuto» para siempre:
+   * espera 15 s, 30 s, 1, 2 y luego cada 5 minutos mientras el
+   * panel siga abierto. Si no es reintentable, dice el error real
+   * y qué tocar, sin prometer un reintento que no va a pasar.
+   */
+  function programarReintentoAuto(error, servicio) {
+    if (error) registrarErrorAuto(error, servicio);
+    if (!autoTendenciaActiva()) return false;
+    if (ultimoErrorAuto && !ultimoErrorAuto.reintentable) {
+      avisoAutomatico(ultimoErrorAuto.mensaje, 'error');
+      return false;
+    }
+    if (temporizadorReintentoAuto) return true;
+    var espera = A.esperaReintentoAutoMs(reintentosAuto);
     reintentosAuto++;
-    avisoAutomatico('Falló internet. Reintento solo en un minuto.', 'error');
+    reintentoAutoVenceEn = Date.now() + espera;
+    var base = ultimoErrorAuto
+      ? ultimoErrorAuto.mensaje
+      : 'El trabajo automático no terminó.';
+    avisoAutomatico(base + ' Reintento solo ' +
+      textoEsperaReintento(espera) + '.', 'error');
     temporizadorReintentoAuto = setTimeout(function () {
       temporizadorReintentoAuto = null;
-      // Al volver internet no se repite la semana ya hecha:
-      // la decisión revisa semana y pendientes.
-      if (autoTendenciaActiva()) intentarAutoTendenciaAlAbrir();
-    }, 60000);
+      ejecutarReintentoAuto(false);
+    }, espera);
+    return true;
   }
 
   function iniciarTrabajoTmdbAsync(modo) {
@@ -1714,7 +1814,11 @@
       var arranco = iniciarTrabajoTmdb(modo, true, function (ok) {
         resolve(!!ok);
       });
-      if (!arranco) resolve(false);
+      if (!arranco) {
+        registrarErrorAuto(crearErrorServicio(
+          claveTmdb() ? 'trabajando' : 'sin-clave', 'TMDb'));
+        resolve(false);
+      }
     });
   }
 
@@ -1729,9 +1833,25 @@
   var secuenciaEnCurso = false;
   function arrancarTmdbAutomatico() {
     if (secuenciaEnCurso || trabajoTmdb || trabajoTendencias ||
-        publicando || importando) return false;
-    if (!claveTmdb() || !estado.fichas.length) return false;
-    if (!autoTendenciaActiva() || otraPestanaGuardo) return false;
+        publicando || importando) {
+      ultimoMotivoAutoNoArranca = 'ocupado';
+      return false;
+    }
+    if (!claveTmdb() || !estado.fichas.length) {
+      ultimoMotivoAutoNoArranca = !claveTmdb()
+        ? 'sin-clave' : 'sin-catalogo';
+      return false;
+    }
+    if (!autoTendenciaActiva()) {
+      ultimoMotivoAutoNoArranca = 'apagado';
+      return false;
+    }
+    if (otraPestanaGuardo) {
+      ultimoMotivoAutoNoArranca = 'otra-pestana';
+      registrarErrorAuto(crearErrorServicio('otra-pestana', 'el panel'));
+      avisoAutomatico(ultimoErrorAuto.mensaje, 'error');
+      return false;
+    }
     secuenciaEnCurso = true;
     cancelarTendencias = false;
     var vueltas = 0;
@@ -1800,6 +1920,9 @@
           vueltas++;
           return vuelta();
         }
+        if (!ok && (catalogoCambioDuranteTrabajo || reiniciarPorCambio)) {
+          registrarErrorAuto(crearErrorServicio('cambio', 'el panel'));
+        }
         return ok;
       });
     }
@@ -1807,14 +1930,15 @@
     vuelta().then(function (ok) {
       secuenciaEnCurso = false;
       if (ok) {
-        reintentosAuto = 0;
-        ultimoErrorAutoCodigo = '';
+        limpiarErrorAuto();
       } else if (autoTendenciaActiva()) {
+        // El paso que falló ya registró su error real; aquí solo
+        // se programa (o se muestra por qué no se reintenta).
         programarReintentoAuto();
       }
-    }).catch(function () {
+    }).catch(function (error) {
       secuenciaEnCurso = false;
-      if (autoTendenciaActiva()) programarReintentoAuto();
+      if (autoTendenciaActiva()) programarReintentoAuto(error);
     });
     return true;
   }
@@ -1857,6 +1981,8 @@
       modo: modo, cola: cola, indice: 0, completadas: 0, pausado: false,
       reintentar: reintentar, automatico: !!automatico,
       encontradas: 0, sinCoincidencia: 0, errores: 0,
+      erroresReintentables: 0, ultimoError: null,
+      ultimoErrorReintentable: null,
       conFondoSinTexto: 0, fondosRefrescados: 0,
       conLogo: 0, conTrailer: 0, sinLogo: 0, sinTrailer: 0,
       esperaLimiteHasta: 0, detenido: false, terminado: false,
@@ -1934,7 +2060,8 @@
           return pedirConReintento(hacerPedido, intento + 1);
         }
         if (A.debeReintentar(error.codigo, intento)) {
-          pintarProgresoTmdb('Falló internet, reintentando solo…');
+          pintarProgresoTmdb(A.detalleErrorReal(error, 'TMDb').mensaje +
+            ' Reintentando solo…');
           return dormir(A.esperaReintentoMs(intento)).then(function () {
             return pedirConReintento(hacerPedido, intento + 1);
           });
@@ -2024,13 +2151,37 @@
       }).catch(function (error) {
         if (error.codigo === 'clave-mala') {
           trabajo.detenido = true;
+          trabajo.ultimoError = error;
           autoPublicarAlTerminarTmdb = false;
-          terminar('TMDb rechazó la clave. Revísala en la sección 4.', 'error');
+          terminar(A.detalleErrorReal(error, 'TMDb').mensaje, 'error');
           if (alTerminar) alTerminar(false);
           return null;
         }
         if (error.codigo === 'detenido') return null;
+        if (error.codigo === 'http' && error.estado === 404) {
+          // Esa ficha ya no está en TMDb: queda con su portada
+          // m3u y no bloquea al resto reintentando para siempre.
+          if (trabajo.modo === 'logo-trailer') {
+            ficha._completarRevisadoEn = Date.now();
+            ficha._tmdbCompletoRevisado = true;
+            ficha._tmdbRevisado = true;
+            contarLogoTrailer(ficha);
+            trabajo.encontradas++;
+          } else {
+            aplicarDatosTmdb(ficha, null);
+            trabajo.sinCoincidencia++;
+          }
+          trabajo.completadas++;
+          guardarCadaTanto();
+          pintarProgresoTmdb();
+          return dormir(100);
+        }
         trabajo.errores++;
+        if (A.esErrorReintentable(error.codigo)) {
+          trabajo.erroresReintentables++;
+          trabajo.ultimoErrorReintentable = error;
+        }
+        trabajo.ultimoError = error;
         trabajo.completadas++;
         pintarProgresoTmdb();
         return dormir(100);
@@ -2052,13 +2203,28 @@
       }
       pintarProgresoTmdb('terminado');
       if (trabajo.errores > 0) {
-        // Con errores no se sigue ni se publica a medias.
-        terminar('Falló internet en algunas fichas. No publiqué a medias.', 'error');
-        if (automatico) programarReintentoAuto();
+        // Con errores no se sigue ni se publica a medias. El
+        // aviso dice el error real de la última ficha, no
+        // «internet» por defecto.
+        var detalleTrabajo = A.detalleErrorReal(
+          trabajo.ultimoError, 'TMDb');
+        terminar(detalleTrabajo.mensaje + ' Pasó en ' +
+          trabajo.errores + ' ficha(s). No publiqué a medias.', 'error');
+        if (automatico) {
+          // Si además hubo un error que sí puede pasar solo,
+          // ese manda para reintentar; si no, no se promete.
+          if (trabajo.erroresReintentables > 0 &&
+              !detalleTrabajo.reintentable) {
+            programarReintentoAuto(
+              trabajo.ultimoErrorReintentable, 'TMDb');
+          } else {
+            programarReintentoAuto(trabajo.ultimoError, 'TMDb');
+          }
+        }
         if (alTerminar) alTerminar(false);
         return;
       }
-      reintentosAuto = 0;
+      limpiarErrorAuto();
       terminar('TMDb terminó.', 'ok');
       if (alTerminar) { alTerminar(true); return; }
       if (autoTendenciaActiva() && !tendenciasHechasEstaSemana()) {
@@ -2102,8 +2268,12 @@
    * el catálogo completo se publica solo; tendencias cada semana.
    */
   function intentarAutoTendenciaAlAbrir() {
+    ultimoMotivoAutoNoArranca = '';
     if (secuenciaEnCurso || trabajoTmdb || trabajoTendencias ||
-        publicando || importando) return false;
+        publicando || importando) {
+      ultimoMotivoAutoNoArranca = 'ocupado';
+      return false;
+    }
     var ultimaSemana = null;
     try {
       ultimaSemana = localStorage.getItem(CLAVES.ultimaSemanaAuto) ||
@@ -2122,6 +2292,7 @@
       semanaActual: semanaActual()
     });
     if (!decision.hacer) {
+      ultimoMotivoAutoNoArranca = decision.motivo || '';
       var mensajes = {
         'apagado': 'Automático apagado (sección 4).',
         'sin-clave': 'Guarda tu clave TMDb una vez en la sección 4.',
@@ -2206,10 +2377,15 @@
   function actualizarDestacadasTendencia(opciones) {
     opciones = opciones || {};
     if (trabajoTendencias || trabajoTmdb || importando) {
+      if (opciones.automatico) {
+        registrarErrorAuto(crearErrorServicio('trabajando', 'TMDb'));
+      }
       return Promise.resolve(false);
     }
     if (!claveTmdb()) {
-      if (!opciones.automatico) {
+      if (opciones.automatico) {
+        registrarErrorAuto(crearErrorServicio('sin-clave', 'TMDb'));
+      } else {
         aviso('aviso-tmdb', 'Pega tu clave TMDb y toca «Guardar clave».', 'error');
         mostrarSeccion('tmdb');
         $('clave-tmdb').focus();
@@ -2217,12 +2393,17 @@
       return Promise.resolve(false);
     }
     if (!estado.fichas.length) {
-      if (!opciones.automatico) {
+      if (opciones.automatico) {
+        registrarErrorAuto(crearErrorServicio('sin-catalogo', 'TMDb'));
+      } else {
         aviso('aviso-tmdb', 'Todavía no hay fichas. Importa tu lista en la sección 1.', 'info');
       }
       return Promise.resolve(false);
     }
     if (!adquirirBloqueo('tendencias')) {
+      if (opciones.automatico) {
+        registrarErrorAuto(crearErrorServicio('trabajando', 'TMDb'));
+      }
       avisoAutomatico('Otra pestaña del panel está trabajando. Espera.', 'error');
       return Promise.resolve(false);
     }
@@ -2235,6 +2416,7 @@
       aviso('aviso-tmdb', 'Buscando lo más visto esta semana…', 'info');
     }
     var erroresTransitorios = 0;
+    var ultimoErrorTransitorio = null;
     return pedirTendenciasTmdb().then(function (tendencias) {
       var seleccion = A.seleccionarCandidatasTendencia(
         estado.fichas, tendencias, { semana: semanaActual() });
@@ -2264,9 +2446,9 @@
           if (error.codigo === 'clave-mala' || error.codigo === 'cancelado') {
             throw error;
           }
-          if (['red', 'timeout', 'servidor', 'limite']
-              .indexOf(error.codigo) !== -1) {
+          if (A.esErrorReintentable(error.codigo)) {
             erroresTransitorios++;
+            ultimoErrorTransitorio = error;
           }
           // Error definitivo de una ficha: queda el respaldo.
         }).then(trabajador);
@@ -2285,9 +2467,10 @@
       }
       if (erroresTransitorios > 0) {
         // Sin completar las destacadas no se marca la semana ni
-        // se publica: se reintenta solo.
-        ultimoErrorAutoCodigo = 'red';
-        avisoAutomatico('Falló internet completando destacadas. Reintento solo.', 'error');
+        // se publica: se reintenta solo, con el error real.
+        registrarErrorAuto(ultimoErrorTransitorio, 'TMDb');
+        avisoAutomatico(ultimoErrorAuto.mensaje +
+          ' Pasó completando las destacadas.', 'error');
         return false;
       }
       var r = A.aplicarTendenciasTMDb(
@@ -2324,12 +2507,11 @@
       renderTodo();
       return guardarEstado().then(function () { return true; });
     }).catch(function (error) {
-      ultimoErrorAutoCodigo = error.codigo || '';
-      var mensajeError = error.codigo === 'clave-mala'
-        ? 'TMDb rechazó la clave. Revísala en la sección 4.'
-        : error.codigo === 'cancelado'
-          ? 'Automático apagado. No se publicó nada.'
-          : 'Falló internet. Tus destacadas quedaron como estaban.';
+      var detalle = opciones.automatico
+        ? registrarErrorAuto(error, 'TMDb')
+        : A.detalleErrorReal(error, 'TMDb');
+      var mensajeError = detalle.mensaje +
+        ' Tus destacadas quedaron como estaban.';
       if (opciones.automatico) avisoAutomatico(mensajeError, 'error');
       else aviso('aviso-tmdb', mensajeError, 'error');
       return false;
@@ -2380,9 +2562,8 @@
       aviso('aviso-editor', 'Toca el resultado correcto para aplicar su portada, fondo sin nombre, logo, tráiler y datos.', 'info');
     }).catch(function (error) {
       aviso('aviso-editor',
-        error.codigo === 'clave-mala'
-          ? 'TMDb rechazó la clave. Revisa la clave en la sección 4.'
-          : 'No pude buscar en TMDb (revisa tu internet) e intenta de nuevo.', 'error');
+        A.detalleErrorReal(error, 'TMDb').mensaje +
+        ' Intenta de nuevo.', 'error');
     }).then(function () {
       boton.disabled = false;
       boton.innerHTML = icono('buscar') + 'Buscar';
@@ -2744,19 +2925,28 @@
       method: 'POST',
       headers: { 'apikey': datos.anon, 'Content-Type': 'application/json' },
       body: JSON.stringify({ email: email, password: clave })
-    }, 20000).then(function (respuesta) {
+    }, 20000, 'Supabase').then(function (respuesta) {
       if (!respuesta.ok) {
-        var e = new Error('sesion'); e.codigo = 'sesion'; throw e;
+        throw crearErrorServicio(
+          respuesta.status >= 500 ? 'servidor' : 'sesion',
+          'Supabase', respuesta.status);
       }
-      return respuesta.json();
+      return respuesta.json().catch(function () {
+        throw crearErrorServicio(
+          'respuesta-invalida', 'Supabase', respuesta.status);
+      });
     }).then(function (sesion) {
       $('supabase-clave').value = '';
       guardarSesion(sesion, email);
       aviso('aviso-publicar',
         'Sesión iniciada. Ya publicas con tu cuenta; la app sigue leyendo sola.', 'ok');
-    }).catch(function () {
-      aviso('aviso-publicar',
-        'No pude iniciar sesión. Revisa correo y contraseña, o crea tu usuario en Supabase (pasos en el README).', 'error');
+    }).catch(function (error) {
+      var mensaje = error.codigo === 'sesion'
+        ? 'Supabase rechazó el correo o la contraseña (error ' +
+          (error.estado || '') + '). Revisa ambos o crea tu usuario ' +
+          'en Supabase (pasos en el README).'
+        : A.detalleErrorReal(error, 'Supabase').mensaje;
+      aviso('aviso-publicar', mensaje, 'error');
     }).then(function () { boton.disabled = false; });
   }
 
@@ -2778,9 +2968,8 @@
     var sesion = sesionSupabase();
     if (!sesion) {
       if (authRequerida()) {
-        var eSin = new Error('sin-sesion');
-        eSin.codigo = 'sin-sesion';
-        return Promise.reject(eSin);
+        return Promise.reject(
+          crearErrorServicio('sin-sesion', 'Supabase'));
       }
       return Promise.resolve(datos.anon);
     }
@@ -2788,26 +2977,36 @@
     if (!sesion.refreshToken) {
       sessionStorage.removeItem(CLAVES.sesionSupabase);
       pintarEstadoSesion();
-      var eVencida = new Error('sin-sesion');
-      eVencida.codigo = 'sin-sesion';
-      return Promise.reject(eVencida);
+      return Promise.reject(
+        crearErrorServicio('sin-sesion', 'Supabase'));
     }
     return fetchConTimeout(datos.url + '/auth/v1/token?grant_type=refresh_token', {
       method: 'POST',
       headers: { 'apikey': datos.anon, 'Content-Type': 'application/json' },
       body: JSON.stringify({ refresh_token: sesion.refreshToken })
-    }, 20000).then(function (respuesta) {
-      if (!respuesta.ok) throw new Error('refresh');
-      return respuesta.json();
+    }, 20000, 'Supabase').then(function (respuesta) {
+      if (!respuesta.ok) {
+        throw crearErrorServicio(
+          respuesta.status >= 500 ? 'servidor' : 'sesion',
+          'Supabase', respuesta.status);
+      }
+      return respuesta.json().catch(function () {
+        throw crearErrorServicio(
+          'respuesta-invalida', 'Supabase', respuesta.status);
+      });
     }).then(function (nueva) {
       guardarSesion(nueva, sesion.email);
       return nueva.access_token;
-    }).catch(function () {
-      sessionStorage.removeItem(CLAVES.sesionSupabase);
-      pintarEstadoSesion();
-      var e = new Error('sin-sesion');
-      e.codigo = 'sin-sesion';
-      throw e;
+    }).catch(function (error) {
+      if (error.codigo === 'sesion') {
+        sessionStorage.removeItem(CLAVES.sesionSupabase);
+        pintarEstadoSesion();
+        throw crearErrorServicio(
+          'sin-sesion', 'Supabase', error.estado);
+      }
+      // Red/timeout/servidor: la sesión no se borra y el error
+      // real sube para reintentar solo.
+      throw error;
     });
   }
 
@@ -2868,7 +3067,11 @@
     var valida = A.validarConexionSupabase(datos.url, datos.anon);
     if (!valida.ok) {
       var faltaConexion = mensajeConexionInvalida(valida.motivo);
-      if (opciones.automatico) avisoAutomatico(faltaConexion, 'error');
+      if (opciones.automatico) {
+        registrarErrorAuto(
+          crearErrorServicio('conexion-invalida', 'Supabase'));
+        avisoAutomatico(faltaConexion, 'error');
+      }
       aviso('aviso-publicar', faltaConexion, 'error');
       return Promise.resolve(false);
     }
@@ -2897,11 +3100,18 @@
         cantidad: catalogo.fichas.length,
         yaPublicado: decision.yaPublicado
       });
-      if (opciones.automatico) avisoAutomatico(mensaje, 'info');
+      if (opciones.automatico) {
+        registrarErrorAuto(
+          crearErrorServicio(decision.motivo, 'Supabase'));
+        avisoAutomatico(mensaje, 'info');
+      }
       aviso('aviso-publicar', mensaje, 'error');
       return Promise.resolve(false);
     }
     if (!adquirirBloqueo('publicar')) {
+      if (opciones.automatico) {
+        registrarErrorAuto(crearErrorServicio('trabajando', 'Supabase'));
+      }
       avisoAutomatico('Otra pestaña del panel está trabajando. Espera.', 'error');
       return Promise.resolve(false);
     }
@@ -2920,9 +3130,7 @@
         estado.fichas.length !== cantidadInicio || otraPestanaGuardo;
     }
     function errorCambio() {
-      var e = new Error('cambio');
-      e.codigo = 'cambio';
-      return e;
+      return crearErrorServicio('cambio', 'Supabase');
     }
     // Lee lo publicado ahora (anon solo lee): sirve para no pisar
     // el catálogo grande con uno chico y para verificar al final.
@@ -2932,14 +3140,19 @@
         { headers: {
             'apikey': datos.anon,
             'Authorization': 'Bearer ' + datos.anon
-        } }, 60000
+        } }, 60000, 'Supabase'
       ).then(function (respuesta) {
         if (!respuesta.ok) {
-          var e = new Error('lectura');
-          e.codigo = 'lectura';
-          throw e;
+          throw crearErrorServicio(
+            respuesta.status >= 500 ? 'servidor'
+              : (respuesta.status === 401 || respuesta.status === 403)
+                ? 'sin-permiso' : 'lectura',
+            'Supabase', respuesta.status);
         }
-        return respuesta.json();
+        return respuesta.json().catch(function () {
+          throw crearErrorServicio(
+            'respuesta-invalida', 'Supabase', respuesta.status);
+        });
       }).then(function (filas) {
         return (filas && filas[0]) || null;
       });
@@ -2960,13 +3173,14 @@
           datos: catalogo,
           actualizado: catalogo.actualizado
         })
-      }, 120000).then(function (respuesta) {
+      }, 120000, 'Supabase').then(function (respuesta) {
         if (!respuesta.ok) {
           return respuesta.text().then(function (detalle) {
-            var eHttp = new Error('Supabase respondió ' + respuesta.status);
-            eHttp.codigo = respuesta.status >= 500 ? 'servidor'
-              : (respuesta.status === 401 || respuesta.status === 403)
-                ? 'sin-permiso' : 'http';
+            var eHttp = crearErrorServicio(
+              respuesta.status >= 500 ? 'servidor'
+                : (respuesta.status === 401 || respuesta.status === 403)
+                  ? 'sin-permiso' : 'http',
+              'Supabase', respuesta.status);
             eHttp.detalle = detalle.slice(0, 200);
             throw eHttp;
           });
@@ -2974,7 +3188,9 @@
         return respuesta;
       }).catch(function (error) {
         if (A.debeReintentar(error.codigo, intento)) {
-          aviso('aviso-publicar', 'Falló internet, reintentando solo…', 'info');
+          aviso('aviso-publicar',
+            A.detalleErrorReal(error, 'Supabase').mensaje +
+            ' Reintentando solo…', 'info');
           return dormir(A.esperaReintentoMs(intento)).then(function () {
             return subir(token, intento + 1);
           });
@@ -3003,9 +3219,7 @@
             leido.actualizado !== catalogo.actualizado ||
             idsLeidos.join('|') !== idsEsperados.join('|') ||
             versionesLeidas !== versionesEsperadas) {
-          var e = new Error('verificacion');
-          e.codigo = 'verificacion';
-          throw e;
+          throw crearErrorServicio('verificacion', 'Supabase');
         }
         return true;
       });
@@ -3024,8 +3238,7 @@
           catalogoCambio: cambioMientrasPublica()
         });
         if (!decisionViva.puede) {
-          var e = new Error(decisionViva.motivo);
-          e.codigo = decisionViva.motivo;
+          var e = crearErrorServicio(decisionViva.motivo, 'Supabase');
           e.yaPublicado = decisionViva.yaPublicado;
           throw e;
         }
@@ -3047,28 +3260,20 @@
       if (opciones.automatico) avisoAutomatico(mensaje, 'ok');
       return true;
     }).catch(function (error) {
-      var mensaje;
-      if (error.codigo === 'sin-permiso') {
+      if (error.codigo === 'sin-permiso' && !sesionSupabase()) {
         // Supabase ya cerró la puerta a anon: desde ahora el
         // panel exige sesión antes de intentar publicar.
-        if (!sesionSupabase()) marcarAuthRequerida();
-        mensaje = 'Supabase no dejó publicar. Inicia sesión con tu cuenta en la sección 6.';
-      } else if (error.codigo === 'sin-sesion') {
-        mensaje = mensajeNoPublica('sin-sesion');
-      } else if (error.codigo === 'cambio') {
-        mensaje = 'El catálogo cambió mientras publicaba. ' +
-          'Publica otra vez para que salga completo.';
-      } else if (error.codigo === 'menor-que-publicado') {
-        mensaje = mensajeNoPublica('menor-que-publicado', {
-          cantidad: catalogo.fichas.length,
-          yaPublicado: error.yaPublicado
-        });
-      } else if (error.codigo === 'verificacion' ||
-                 error.codigo === 'lectura') {
-        mensaje = 'No pude verificar lo publicado. Revisa tu internet y publica otra vez.';
-      } else {
-        mensaje = 'No se pudo publicar. Revisa tu internet e inténtalo otra vez.';
+        marcarAuthRequerida();
       }
+      var detalle = opciones.automatico
+        ? registrarErrorAuto(error, 'Supabase')
+        : A.detalleErrorReal(error, 'Supabase');
+      var mensaje = error.codigo === 'menor-que-publicado'
+        ? mensajeNoPublica('menor-que-publicado', {
+            cantidad: catalogo.fichas.length,
+            yaPublicado: error.yaPublicado
+          })
+        : detalle.mensaje;
       aviso('aviso-publicar', mensaje, 'error');
       if (opciones.automatico) avisoAutomatico(mensaje, 'error');
       return false;
@@ -3294,8 +3499,29 @@
   }
 
   window.addEventListener('online', function () {
-    // Al volver internet: solo si falta algo o toca semana nueva.
-    if (autoTendenciaActiva()) intentarAutoTendenciaAlAbrir();
+    // Al volver internet, el reintento pendiente sale ya, sin
+    // esperar a que venza el temporizador.
+    if (!autoTendenciaActiva()) return;
+    if (temporizadorReintentoAuto || reintentoAutoVenceEn) {
+      ejecutarReintentoAuto(true);
+    } else {
+      intentarAutoTendenciaAlAbrir();
+    }
+  });
+
+  // Brave puede pausar temporizadores en segundo plano: al
+  // volver a la pestaña, si el reintento ya venció sale ahora.
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && reintentoAutoVenceEn &&
+        Date.now() >= reintentoAutoVenceEn) {
+      ejecutarReintentoAuto(false);
+    }
+  });
+  window.addEventListener('focus', function () {
+    if (reintentoAutoVenceEn &&
+        Date.now() >= reintentoAutoVenceEn) {
+      ejecutarReintentoAuto(false);
+    }
   });
 
   /* ---------------- Inicio ---------------- */
