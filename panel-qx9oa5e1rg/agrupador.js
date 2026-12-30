@@ -1373,6 +1373,30 @@
         }
       });
     });
+    // Si ninguna (o pocas) coinciden en tendencia, igual quedan
+    // 3+3: las más recientes con logo y fondo, rotando por semana
+    // entre las mejores para que nunca queden siempre las mismas.
+    r.respaldo = 0;
+    var semana = Math.floor(Date.now() / (7 * 24 * 60 * 60 * 1000));
+    ['pelicula', 'serie'].forEach(function (tipo) {
+      var ya = tipo === 'serie' ? r.series : r.peliculas;
+      if (ya >= 3) return;
+      var bolsa = (fichas || []).filter(function (f) {
+        return (f.tipo === 'serie' ? 'serie' : 'pelicula') === tipo
+          && f.tendencia == null && elegibleDestacadaTendencia(f);
+      }).sort(function (a, b) {
+        return ((b.anio || 0) - (a.anio || 0))
+          || String(a.titulo).localeCompare(String(b.titulo));
+      }).slice(0, 12);
+      if (!bolsa.length) return;
+      var desde = (semana * 3) % bolsa.length;
+      var rotada = bolsa.slice(desde).concat(bolsa.slice(0, desde));
+      rotada.slice(0, 3 - ya).forEach(function (f, i) {
+        f.tendencia = 50 + ya + i + 1;
+        r.destacadas++; r.respaldo++;
+        if (tipo === 'serie') r.series++; else r.peliculas++;
+      });
+    });
     (fichas || []).forEach(function (ficha) {
       if (ficha._tendenciaAntes && ficha.tendencia == null) r.quitadas++;
       delete ficha._tendenciaAntes;
