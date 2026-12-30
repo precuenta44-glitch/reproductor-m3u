@@ -625,3 +625,33 @@ details.opcional-peligro>summary{color:#ff9a9a}
   details.opcional>*:not(summary){margin:0 10px 12px}
   details.opcional>summary{padding:14px}
 }
+
+/* ===== v24: todo a la medida en celular, sin cortes a los lados =====
+   Causa: columnas 1fr con contenido nowrap (número+etiqueta en línea y
+   botones de pasos) no podían encoger y desbordaban la barra fija. */
+html,body{overflow-x:clip}
+img{max-width:100%}
+.barra-fija,.resumen-general,.pasos{min-width:0;max-width:100%}
+.resumen-general{grid-template-columns:repeat(4,minmax(0,1fr))}
+.dato{min-width:0}
+.pasos{grid-template-columns:repeat(6,minmax(0,1fr))}
+.pasos button{min-width:0;flex:none}
+@media (max-width:680px){
+  .contenedor{padding-inline:12px}
+  .barra-fija{padding:8px}
+  .barra-fija .resumen-general{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+  .barra-fija .dato{flex-direction:column;justify-content:center;gap:2px;padding:8px 2px;text-align:center}
+  .barra-fija .dato strong{display:block;margin:0;font-size:clamp(.92rem,4.4vw,1.08rem);white-space:nowrap}
+  .barra-fija .dato small{display:block;font-size:.68rem;line-height:1.15;white-space:normal;overflow-wrap:break-word}
+  .pasos{grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;padding:6px;border-radius:20px}
+  .pasos button{gap:5px;padding:7px 3px;font-size:.86rem;white-space:nowrap}
+  .pasos button span{width:21px;height:21px;flex:0 0 21px;font-size:.76rem}
+  .marca{gap:11px}
+  .avatar-e{width:46px;height:46px;flex:0 0 46px}
+}
+@media (max-width:360px){
+  .pasos button{font-size:.8rem;gap:4px}
+  .pasos button span{width:19px;height:19px;flex-basis:19px}
+  .barra-fija .dato small{font-size:.62rem}
+}
+.dato>span{min-width:0}
