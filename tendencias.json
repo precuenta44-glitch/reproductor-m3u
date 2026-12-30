@@ -14,7 +14,8 @@
    "tmdb_id": 1003596,
    "logo": "https://lumiere-a.akamaihd.net/v1/images/image_a1b71939.png?region=0,0,1200,383",
    "fondo": "https://image.tmdb.org/t/p/w1280/5YxM1V8KkYkciV7Mc864J0yi1tv.jpg",
-   "fondoSinTexto": true
+   "fondoSinTexto": true,
+   "logoRespaldo": "https://upload.wikimedia.org/wikipedia/commons/c/c4/Avengers_Doomsday_logo.png"
   },
   {
    "puesto": 2,
