@@ -1189,20 +1189,43 @@
         destino.anio = nueva.anio;
       }
       if (nueva._tipoExplicito) destino._tipoExplicito = true;
-      if (!destino.portada && nueva.portada) {
+      // TMDb por defecto; m3u oculto de respaldo.
+      if (nueva.portada && !esImagenTMDb(nueva.portada) &&
+          !nueva._portadaManual) destino._portadaM3u = nueva.portada;
+      if (destino.portada && !esImagenTMDb(destino.portada) &&
+          !destino._portadaManual) destino._portadaM3u = destino.portada;
+      if (esImagenTMDb(nueva.portada) && !destino._portadaManual) {
+        destino.portada = nueva.portada;
+      } else if (!destino.portada && nueva.portada) {
         destino.portada = nueva.portada;
         if (nueva._portadaManual) destino._portadaManual = true;
       }
-      if (!destino.fondo && nueva.fondo) {
+      if (nueva._portadaM3u) destino._portadaM3u = nueva._portadaM3u;
+      if (nueva.fondo && !esImagenTMDb(nueva.fondo) &&
+          !nueva._fondoManual) destino._fondoM3u = nueva.fondo;
+      if (destino.fondo && !esImagenTMDb(destino.fondo) &&
+          !destino._fondoManual) destino._fondoM3u = destino.fondo;
+      if (esImagenTMDb(nueva.fondo) && !destino._fondoManual) {
+        destino.fondo = nueva.fondo;
+      } else if (!destino.fondo && nueva.fondo) {
         destino.fondo = nueva.fondo;
         if (nueva._fondoManual) destino._fondoManual = true;
-        if (nueva._fondoSinTextoTmdb) destino._fondoSinTextoTmdb = true;
-        if (nueva._sinFondoSinTextoTmdb) destino._sinFondoSinTextoTmdb = true;
       }
-      if (!destino.logo && nueva.logo) {
+      if (nueva._fondoM3u) destino._fondoM3u = nueva._fondoM3u;
+      if (nueva._fondoSinTextoTmdb) destino._fondoSinTextoTmdb = true;
+      if (nueva._sinFondoSinTextoTmdb) destino._sinFondoSinTextoTmdb = true;
+      if (esImagenTMDb(nueva.logo) && !destino._logoManual) {
+        destino.logo = nueva.logo;
+      } else if (!destino.logo && nueva.logo) {
         destino.logo = nueva.logo;
         if (nueva._logoManual) destino._logoManual = true;
       }
+      // Marcas de ya revisado: no repetir completados al reimportar.
+      ['_tmdbRevisado','_tmdbCompletoRevisado','_completarRevisadoEn',
+       '_sinCoincidencia','_sinCoincidenciaEn','_sinLogoTmdb',
+       '_sinTrailerTmdb'].forEach(function (k) {
+        if (nueva[k] && !destino[k]) destino[k] = nueva[k];
+      });
       if (!destino.trailer && nueva.trailer) {
         destino.trailer = nueva.trailer;
         if (nueva._trailerManual) destino._trailerManual = true;
@@ -1357,6 +1380,45 @@
     return total;
   }
 
+  function esImagenTMDb(url) {
+    return /^https?:\/\/image\.tmdb\.org\//i.test(url || '');
+  }
+  // TMDb manda por defecto: la imagen m3u queda oculta de respaldo
+  // y solo se publica si TMDb no tiene esa película/serie.
+  function imagenVisibleTMDb(ficha, campo, respaldo) {
+    if (ficha['_' + campo + 'Manual'] && ficha[campo]) return ficha[campo];
+    if (esImagenTMDb(ficha[campo])) return ficha[campo];
+    if (esImagenTMDb(ficha[respaldo])) return ficha[respaldo];
+    return ficha[campo] || ficha[respaldo] || '';
+  }
+  function guardarRespaldoM3u(ficha, campo, respaldo, nuevaTMDb) {
+    if (ficha[campo] && !esImagenTMDb(ficha[campo]) &&
+        !ficha['_' + campo + 'Manual']) ficha[respaldo] = ficha[campo];
+    if (nuevaTMDb) ficha[campo] = nuevaTMDb;
+  }
+  // Solo faltantes/nuevos: lo ya revisado en TMDb no se repite
+  // cada vez que se abre el panel. Reintentar es manual.
+  function pendienteTMDb(ficha, modo, reintentar) {
+    if (!ficha) return false;
+    if (reintentar) return modo === 'logo-trailer' ? !!ficha.tmdb_id : true;
+    if (modo === 'logo-trailer') {
+      if (!ficha.tmdb_id || ficha._completarRevisadoEn ||
+          ficha._tmdbCompletoRevisado) return false;
+      var faltaPortadaTMDb = !ficha._portadaManual &&
+        !esImagenTMDb(ficha.portada);
+      var faltaFondo = !ficha._fondoManual && !ficha._fondoSinTextoTmdb &&
+        !ficha._sinFondoSinTextoTmdb;
+      return faltaPortadaTMDb || faltaFondo ||
+        (!ficha.logo && !ficha._sinLogoTmdb) ||
+        (!ficha.trailer && !ficha._sinTrailerTmdb);
+    }
+    if (ficha.tmdb_id) {
+      // Ya detectada: solo una pasada si su portada sigue siendo m3u.
+      return !ficha._tmdbRevisado && !ficha._portadaManual &&
+        !esImagenTMDb(ficha.portada);
+    }
+    return !ficha._sinCoincidencia && !ficha._tmdbRevisado;
+  }
   function resumen(fichas) {
     var r = {
       fichas: fichas.length,
@@ -1415,8 +1477,8 @@
       tipo: f.tipo === 'serie' ? 'serie' : 'pelicula',
       titulo: f.titulo || '',
       anio: f.anio || null,
-      portada: f.portada || '',
-      fondo: f.fondo || '',
+      portada: imagenVisibleTMDb(f, 'portada', '_portadaM3u'),
+      fondo: imagenVisibleTMDb(f, 'fondo', '_fondoM3u'),
       logo: f.logo || '',
       trailer: f.trailer || '',
       sinopsis: f.sinopsis || '',
@@ -2608,6 +2670,16 @@
       _logoManual: !!f._logoManual || !!sanitizarUrl(f.logo),
       _trailerManual: !!f._trailerManual || !!normalizarTrailerYoutube(f.trailer || ''),
       _fondoSinTextoTmdb: !!(f._fondoSinTextoTmdb || f.fondoSinTexto),
+      _portadaM3u: sanitizarUrl(f._portadaM3u || f.portadaM3u),
+      _fondoM3u: sanitizarUrl(f._fondoM3u || f.fondoM3u),
+      _tmdbRevisado: !!f._tmdbRevisado,
+      _tmdbCompletoRevisado: !!f._tmdbCompletoRevisado,
+      _completarRevisadoEn: Number(f._completarRevisadoEn) || null,
+      _sinCoincidencia: !!f._sinCoincidencia,
+      _sinCoincidenciaEn: Number(f._sinCoincidenciaEn) || null,
+      _sinLogoTmdb: !!f._sinLogoTmdb,
+      _sinTrailerTmdb: !!f._sinTrailerTmdb,
+      _sinFondoSinTextoTmdb: !!f._sinFondoSinTextoTmdb,
       versiones: tipo === 'serie' ? [] : versiones(versionesDesdeJson(f)),
       temporadas: tipo === 'serie' ? temporadas : []
     };
@@ -3210,9 +3282,7 @@
         typeof entrada.guardado !== 'number') {
       return false; // formato viejo: se refresca una vez
     }
-    var limite = entrada.datos ? CACHE_TMDB_MS.conDatos
-      : CACHE_TMDB_MS.sinDatos;
-    return (ahora || Date.now()) - entrada.guardado < limite;
+    return true; // ya revisado no se repite; reintentar es manual
   }
 
   /* ------------------------------------------------------------------ */
@@ -3285,6 +3355,10 @@
     pareceTextoJson: pareceTextoJson,
     parsearJsonCatalogo: parsearJsonCatalogo,
     cacheTmdbVigente: cacheTmdbVigente,
+    esImagenTMDb: esImagenTMDb,
+    imagenVisibleTMDb: imagenVisibleTMDb,
+    guardarRespaldoM3u: guardarRespaldoM3u,
+    pendienteTMDb: pendienteTMDb,
     similitudTitulos: similitudTitulos
   };
 

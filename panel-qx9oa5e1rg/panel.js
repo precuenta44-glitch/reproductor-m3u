@@ -18,7 +18,8 @@
     fichas: [],
     listas: [] // { id, nombre, fecha, entradas }
   };
-  var mostradas = 50;
+  var mostradas = 30;
+  var seccionActual = 'importar';
   var editorId = null;
   var importando = false;
   var indiceFichas = new Map(); // id -> ficha, para no recorrer miles
@@ -268,6 +269,7 @@
 
   function mostrarSeccion(nombre, desplazar) {
     if (SECCIONES.indexOf(nombre) === -1) nombre = 'importar';
+    seccionActual = nombre;
     SECCIONES.forEach(function (n) {
       var seccion = document.querySelector('[data-panel="' + n + '"]');
       if (seccion) {
@@ -281,6 +283,7 @@
       boton.setAttribute('aria-current', activo ? 'step' : 'false');
     });
     try { localStorage.setItem(CLAVES.seccion, nombre); } catch (e) { /* sin guardar */ }
+    if (typeof renderTodo === 'function') renderTodo();
     if (desplazar !== false) {
       var barra = document.querySelector('.barra-fija');
       if (barra) barra.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -561,11 +564,28 @@
     renderTodo();
   }
 
+  var renderPendiente = false;
   function renderTodo() {
+    // Catálogo grande: coalescer repintados y pintar solo lo visible.
+    // Antes cada tanda TMDb repintaba resumen+fichas+listas+manuales
+    // recorriendo miles de fichas y congelaba el celular.
+    if (renderPendiente) return;
+    renderPendiente = true;
+    var pintar = function () {
+      renderPendiente = false;
+      renderResumen();
+      if (seccionActual === 'fichas') renderFichas();
+      if (seccionActual === 'listas') renderListas();
+      if (seccionActual === 'tmdb') renderManuales();
+    };
+    if (window.requestIdleCallback) requestIdleCallback(pintar, { timeout: 300 });
+    else setTimeout(pintar, 16);
+  }
+  function renderTodoAhora() {
     renderResumen();
-    renderFichas();
-    renderListas();
-    renderManuales();
+    if (seccionActual === 'fichas') renderFichas();
+    if (seccionActual === 'listas') renderListas();
+    if (seccionActual === 'tmdb') renderManuales();
   }
 
   function buscarFicha(id) {
@@ -667,7 +687,7 @@
             entradas: cantidadEntradas
           });
           $('nombre-lista').value = '';
-          mostradas = 50;
+          mostradas = 30;
           renderTodo();
           marcarCambioCatalogo();
           pintarProgresoImportar('Guardando tu catálogo en este navegador…', 1, 1);
@@ -1284,11 +1304,11 @@
     var claves = Object.keys(cache).filter(function (clave) {
       return A.cacheTmdbVigente(cache[clave], ahora, false);
     });
-    if (claves.length > 6000) {
+    if (claves.length > 2500) {
       claves.sort(function (a, b) {
         return (cache[b].guardado || 0) - (cache[a].guardado || 0);
       });
-      claves = claves.slice(0, 6000);
+      claves = claves.slice(0, 2500);
     }
     var podada = {};
     claves.forEach(function (clave) { podada[clave] = cache[clave]; });
@@ -1447,14 +1467,13 @@
     var fondoRefrescado = false;
     // Portada: solo se rellena si falta o se normaliza a w500 si es
     // la misma imagen. Una portada distinta/manual no se toca.
-    if (datos.portada && !ficha._portadaManual &&
-        (!ficha.portada || mismaImagenTmdb(ficha.portada, datos.portada))) {
-      ficha.portada = datos.portada;
+    if (datos.portada && !ficha._portadaManual) {
+      A.guardarRespaldoM3u(ficha, 'portada', '_portadaM3u', datos.portada);
     }
     if (!ficha._fondoManual && (!ficha.fondo || esImagenTmdb(ficha.fondo))) {
       if (datos.fondoSinTexto && datos.fondo) {
         fondoRefrescado = ficha.fondo !== datos.fondo;
-        ficha.fondo = datos.fondo;
+        A.guardarRespaldoM3u(ficha, 'fondo', '_fondoM3u', datos.fondo);
         ficha._fondoSinTextoTmdb = true;
         ficha._sinFondoSinTextoTmdb = false;
       } else if (typeof datos.fondoSinTexto === 'boolean') {
@@ -1476,17 +1495,18 @@
       if (datos.trailer || !ficha.trailer) ficha.trailer = datos.trailer || '';
       ficha._sinTrailerTmdb = !ficha.trailer;
     }
-    if (ficha._sinLogoTmdb || ficha._sinTrailerTmdb ||
-        ficha._sinFondoSinTextoTmdb) {
-      ficha._completarRevisadoEn = Date.now(); // vence a los 30 días
-    }
+    // Revisado una vez: no se repite al abrir. Solo reintentar manual.
+    ficha._completarRevisadoEn = Date.now();
+    ficha._tmdbCompletoRevisado = true;
+    ficha._tmdbRevisado = true;
     return fondoRefrescado;
   }
 
   function aplicarDatosTmdb(ficha, datos) {
     if (!datos) {
       ficha._sinCoincidencia = true;
-      ficha._sinCoincidenciaEn = Date.now(); // vence a los 14 días
+      ficha._sinCoincidenciaEn = Date.now();
+      ficha._tmdbRevisado = true; // sin TMDb: queda su portada m3u
       return false;
     }
     if (datos.tipo && datos.tipo !== ficha.tipo) {
@@ -1495,10 +1515,10 @@
       return false;
     }
     ficha.tmdb_id = datos.tmdb_id;
-    if (datos.portada && !ficha._portadaManual) ficha.portada = datos.portada;
+    if (datos.portada && !ficha._portadaManual) A.guardarRespaldoM3u(ficha, 'portada', '_portadaM3u', datos.portada);
     if (datos.fondo && !ficha._fondoManual &&
         (!ficha.fondo || esImagenTmdb(ficha.fondo))) {
-      ficha.fondo = datos.fondo;
+      A.guardarRespaldoM3u(ficha, 'fondo', '_fondoM3u', datos.fondo);
     }
     if (!ficha._fondoManual && typeof datos.fondoSinTexto === 'boolean' &&
         (!ficha.fondo || esImagenTmdb(ficha.fondo))) {
@@ -1511,6 +1531,7 @@
     if (!ficha.anio && datos.anio) ficha.anio = datos.anio;
     ficha._sinCoincidencia = false;
     delete ficha._sinCoincidenciaEn;
+    ficha._tmdbRevisado = true;
     return true;
   }
 
@@ -1519,8 +1540,13 @@
   // TMDb. Ante un 429 todos esperan y se reintenta la misma ficha.
   var CONCURRENCIA_TMDB = 3;
 
+  var ultimoProgresoTmdb = 0;
   function pintarProgresoTmdb(textoExtra) {
     if (!trabajoTmdb) return;
+    var ahoraP = Date.now();
+    var esFinal = trabajoTmdb.completadas >= trabajoTmdb.cola.length;
+    if (!textoExtra && !esFinal && ahoraP - ultimoProgresoTmdb < 300) return;
+    ultimoProgresoTmdb = ahoraP;
     var total = trabajoTmdb.cola.length;
     var hechas = trabajoTmdb.completadas;
     var porcentaje = total ? Math.round((hechas / total) * 100) : 100;
@@ -1654,21 +1680,10 @@
   }
 
   function colaPendienteTmdb(modo, reintentar) {
-    if (modo === 'logo-trailer') {
-      // Botón de completar: además de logo/tráiler que falten, entra
-      // toda ficha ya identificada cuyo fondo todavía no se confirmó
-      // sin texto (por ejemplo, fondos viejos con el nombre escrito).
-      return estado.fichas.filter(function (f) {
-        var vencido = marcaVencida(f, '_completarRevisadoEn', 30);
-        return f.tmdb_id && (
-          fondoPendienteTmdb(f, reintentar || vencido) ||
-          (!f.logo && (reintentar || vencido || !f._sinLogoTmdb)) ||
-          (!f.trailer && (reintentar || vencido || !f._sinTrailerTmdb)));
-      });
-    }
+    // Solo faltantes/nuevos. Lo completado no se repite al abrir;
+    // «reintentar» manual es la única forma de revisar de nuevo.
     return estado.fichas.filter(function (f) {
-      return !f.tmdb_id && (reintentar || !f._sinCoincidencia ||
-        marcaVencida(f, '_sinCoincidenciaEn', 14));
+      return A.pendienteTMDb(f, modo, reintentar);
     });
   }
 
@@ -1872,12 +1887,18 @@
       if (ficha.trailer) trabajo.conTrailer++; else trabajo.sinTrailer++;
     }
 
+    var ultimoGuardadoTmdb = Date.now();
     function guardarCadaTanto() {
-      if (trabajo.completadas % 50 === 0) {
-        guardarCacheTmdb(cache);
-        guardarEstado();
-        renderTodo();
-      }
+      // Guardar 11 mil fichas + caché cada 50 congelaba: ahora cada
+      // 250 fichas o 20 s, lo que llegue último. Al terminar/pausar
+      // siempre se guarda completo.
+      if (trabajo.completadas % 250 !== 0) return;
+      if (Date.now() - ultimoGuardadoTmdb < 20000 &&
+          trabajo.completadas < trabajo.cola.length) return;
+      ultimoGuardadoTmdb = Date.now();
+      guardarCacheTmdb(cache);
+      guardarEstado();
+      renderTodo();
     }
 
     // Espera si está pausado o si TMDb pidió bajar el ritmo (429).
@@ -2570,7 +2591,7 @@
         entradas: entradas
       }];
       cerrarEditor();
-      mostradas = 50;
+      mostradas = 30;
       reconstruirIndice();
       renderTodo();
       marcarCambioCatalogo();
@@ -3078,18 +3099,18 @@
         // filtra en cada tecla.
         clearTimeout(temporizadorBuscador);
         temporizadorBuscador = setTimeout(function () {
-          mostradas = 50;
+          mostradas = 30;
           renderFichas();
         }, 180);
       });
       $(id).addEventListener('change', function () {
         clearTimeout(temporizadorBuscador);
-        mostradas = 50;
+        mostradas = 30;
         renderFichas();
       });
     });
     $('btn-ver-mas').addEventListener('click', function () {
-      mostradas += 50;
+      mostradas += 30;
       renderFichas();
     });
 
@@ -3306,6 +3327,14 @@
           return f.tipo;
         }).join(',');
         estado.fichas = A.fusionarFichas(guardado.fichas, []);
+        estado.fichas.forEach(function (f) {
+          if (f.tmdb_id && A.esImagenTMDb(f.portada)) {
+            f._tmdbRevisado = true;
+            if (!f._completarRevisadoEn) f._completarRevisadoEn = Date.now();
+            f._tmdbCompletoRevisado = true;
+          }
+          if (f._sinCoincidencia) f._tmdbRevisado = true;
+        });
         estado.listas = Array.isArray(guardado.listas) ? guardado.listas : [];
         reconstruirIndice();
         var despues = estado.fichas.length + '|' + estado.fichas.map(function (f) {
