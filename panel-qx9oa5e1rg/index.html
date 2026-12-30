@@ -6,7 +6,7 @@
 <title>Razer Max — Panel de mi catálogo</title>
 <meta name="description" content="Panel privado de Razer Max para importar, ordenar y publicar el catálogo.">
 <meta name="theme-color" content="#000000">
-<link rel="stylesheet" href="styles.css?v=16">
+<link rel="stylesheet" href="styles.css?v=17">
 </head>
 <body>
 
@@ -41,7 +41,7 @@
 <header class="cabecera">
   <div class="contenedor">
     <div class="marca">
-      <img class="logo-r" src="logo.png?v=16" alt="" aria-hidden="true">
+      <img class="logo-r" src="logo.png?v=17" alt="" aria-hidden="true">
       <div class="marca-texto">
         <h1>RAZER MAX</h1>
         <p class="marca-sub">Panel de mi catálogo</p>
@@ -78,7 +78,7 @@
       <span class="numero">1</span>
       <div>
         <h2>Importar tu lista</h2>
-        <p class="ayuda">Elige una forma. Si tu clave TMDb ya está guardada, portadas, fondos sin nombre, logos y tráilers arrancan solos.</p>
+        <p class="ayuda">Elige una forma. Con tu clave TMDb guardada, las destacadas van primero y el resto se completa solo.</p>
       </div>
       <svg class="icono-seccion" aria-hidden="true"><use href="#i-subir"/></svg>
     </div>
@@ -291,7 +291,7 @@
       <span class="numero">4</span>
       <div>
         <h2>Portadas, fondos, logos y tráilers</h2>
-        <p class="ayuda">Guarda tu clave una vez: TMDb trabaja solo, y al abrir el panel todo se completa, las destacadas en tendencia se renuevan cada semana y el catálogo se publica solo.</p>
+        <p class="ayuda">Guarda tu clave una vez. Al abrir el panel: destacadas de la semana primero, publicación completa en minutos y el resto en segundo plano.</p>
       </div>
       <svg class="icono-seccion" aria-hidden="true"><use href="#i-brillo"/></svg>
     </div>
@@ -308,14 +308,14 @@
       <p id="estado-clave" class="conteo"></p>
       <label class="campo-check">
         <input type="checkbox" id="auto-tendencia" checked>
-        <span>Actualizar todo solo al abrir el panel (destacadas cada semana)</span>
+        <span>Automático al abrir: destacadas primero, cada semana</span>
       </label>
-      <p class="ayuda">Con tu clave guardada y tu catálogo cargado, al abrir el panel se completa lo que falte, quedan destacadas 3 películas y 3 series en tendencia con su logo y portada, y el catálogo completo se publica solo. Apágalo si prefieres hacerlo a mano.</p>
+      <p class="ayuda">Primero se cruzan las tendencias con tu catálogo, se completan solo las 3 películas y 3 series destacadas y se publica todo. Después se completa el resto solo. Si una película nueva llega al puesto 1, la próxima semana queda primera. Apágalo y se detiene.</p>
     </div>
 
     <div class="bloque bloque-accion">
       <h3>Completar el catálogo</h3>
-      <p class="ayuda">Portada de TMDb, fondo sin nombre con el logo encima, y tráiler. Las destacadas salen de lo más visto en TMDb esta semana, solo si tienen logo y fondo sin nombre. Por tandas, sin pisar lo manual.</p>
+      <p class="ayuda">Portada, fondo sin nombre, logo y tráiler, sin pisar lo manual. Las destacadas son 3 películas y 3 series en tendencia, en orden de puesto.</p>
       <label class="campo-check">
         <input type="checkbox" id="tmdb-reintentar">
         <span>Reintentar lo que TMDb no tenía</span>
@@ -403,6 +403,27 @@
         <span>Guarda este link en privado. Tu clave TMDb nunca sale de este navegador.</span>
       </p>
 
+      <div class="bloque bloque-seguridad">
+        <h3>Publicar solo tú</h3>
+        <p class="ayuda">Inicia sesión con tu cuenta de Supabase y publicas con tu cuenta. La app sigue leyendo sola. Sin sesión se publica en modo compatible, como antes.</p>
+        <p id="estado-sesion" class="conteo" aria-live="polite"></p>
+        <div class="grilla-campos">
+          <label class="campo">
+            <span>Correo de tu cuenta Supabase</span>
+            <input type="email" id="supabase-email" placeholder="tu@correo.com" autocomplete="username">
+          </label>
+          <label class="campo">
+            <span>Contraseña</span>
+            <input type="password" id="supabase-clave" placeholder="Tu contraseña" autocomplete="current-password">
+          </label>
+        </div>
+        <div class="fila-botones">
+          <button type="button" class="boton" id="btn-iniciar-sesion">Iniciar sesión</button>
+          <button type="button" class="boton discreto" id="btn-cerrar-sesion" hidden>Cerrar sesión</button>
+        </div>
+        <p class="ayuda">Tu contraseña no se guarda. Cuando quieras cerrar la publicación a solo tu cuenta, sigue los pasos del README (supabase-seguro.sql).</p>
+      </div>
+
       <div id="datos-app" class="datos-app" hidden>
         <h3>Datos de la conexión</h3>
         <label class="campo">
@@ -417,10 +438,13 @@
       <div class="bloque-cabecera">
         <div>
           <h3>Respaldo</h3>
-          <p class="ayuda">Descarga o importa tu catalogo.json.</p>
+          <p class="ayuda">Descarga catalogo.json o tendencias.json de la semana, o importa un respaldo.</p>
         </div>
         <button type="button" class="boton" id="btn-descargar">
           <svg class="icono" aria-hidden="true"><use href="#i-descargar"/></svg>Descargar
+        </button>
+        <button type="button" class="boton" id="btn-descargar-tendencias">
+          <svg class="icono" aria-hidden="true"><use href="#i-estrella"/></svg>tendencias.json
         </button>
       </div>
       <div class="respaldo-importar">
@@ -440,8 +464,8 @@
   </footer>
 </main>
 
-<script src="agrupador.js?v=16"></script>
-<script src="config.js?v=16"></script>
-<script src="panel.js?v=16"></script>
+<script src="agrupador.js?v=17"></script>
+<script src="config.js?v=17"></script>
+<script src="panel.js?v=17"></script>
 </body>
 </html>

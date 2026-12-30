@@ -37,8 +37,111 @@
     seccion: 'panel-m3u.seccion',
     autoTendencia: 'panel-m3u.auto-tendencia',
     ultimaAutoTendencia: 'panel-m3u.ultima-auto-tendencia',
-    ultimaSemanaAuto: 'panel-m3u.ultima-semana-auto'
+    ultimaSemanaAuto: 'panel-m3u.ultima-semana-auto',
+    ultimoPublicado: 'panel-m3u.ultimo-publicado',
+    versionEstado: 'panel-m3u.version-estado',
+    bloqueoActivo: 'panel-m3u.bloqueo-activo',
+    sesionSupabase: 'panel-m3u.sesion-supabase'
   };
+
+  // Dos pestañas abiertas no se pisan: cada guardado avisa a las
+  // demás (storage) y la que quedó vieja deja de guardar/publicar
+  // hasta recargar. El trabajo largo (TMDb/publicar/importar)
+  // toma un bloqueo con latido que vence solo si la pestaña muere.
+  var pestanaId = 'tab-' + Date.now().toString(36) + '-' +
+    Math.random().toString(36).slice(2, 8);
+  var otraPestanaGuardo = false;
+  var catalogoCambioDuranteTrabajo = false;
+  var bloqueoPropio = null;
+  var conteoBloqueo = 0;
+  var latidoBloqueo = null;
+
+  function marcarCambioCatalogo() {
+    if (typeof trabajoTmdb !== 'undefined' && trabajoTmdb ||
+        typeof trabajoTendencias !== 'undefined' && trabajoTendencias ||
+        typeof secuenciaEnCurso !== 'undefined' && secuenciaEnCurso ||
+        typeof publicando !== 'undefined' && publicando) {
+      catalogoCambioDuranteTrabajo = true;
+    }
+  }
+
+  function adquirirBloqueo(accion) {
+    try {
+      var actual = JSON.parse(localStorage.getItem(CLAVES.bloqueoActivo) || 'null');
+      if (actual && actual.tab !== pestanaId &&
+          Date.now() - actual.ts < 20000) {
+        return false;
+      }
+      bloqueoPropio = accion;
+      conteoBloqueo++;
+      localStorage.setItem(CLAVES.bloqueoActivo, JSON.stringify({
+        tab: pestanaId, accion: accion, ts: Date.now()
+      }));
+      clearInterval(latidoBloqueo);
+      latidoBloqueo = setInterval(function () {
+        if (!bloqueoPropio) return;
+        try {
+          localStorage.setItem(CLAVES.bloqueoActivo, JSON.stringify({
+            tab: pestanaId, accion: bloqueoPropio, ts: Date.now()
+          }));
+        } catch (e) { /* sin guardar */ }
+      }, 5000);
+      return true;
+    } catch (e) {
+      conteoBloqueo++;
+      return true; // sin localStorage no se bloquea el trabajo
+    }
+  }
+
+  function soltarBloqueo() {
+    conteoBloqueo = Math.max(0, conteoBloqueo - 1);
+    if (conteoBloqueo > 0) return; // queda un trabajo de esta pestaña
+    bloqueoPropio = null;
+    clearInterval(latidoBloqueo);
+    try {
+      var actual = JSON.parse(localStorage.getItem(CLAVES.bloqueoActivo) || 'null');
+      if (actual && actual.tab === pestanaId) {
+        localStorage.removeItem(CLAVES.bloqueoActivo);
+      }
+    } catch (e) { /* sin guardar */ }
+  }
+
+  window.addEventListener('storage', function (evento) {
+    if (evento.key !== CLAVES.versionEstado || !evento.newValue) return;
+    try {
+      var datos = JSON.parse(evento.newValue);
+      if (datos.tab === pestanaId || otraPestanaGuardo) return;
+      otraPestanaGuardo = true;
+      avisoAutomatico(
+        'Otra pestaña del panel guardó cambios. Recarga esta pestaña para no pisarlos.', 'error');
+    } catch (e) { /* aviso sin formato: se ignora */ }
+  });
+
+  // Fetch con tiempo límite: nada se queda esperando para siempre.
+  function fetchConTimeout(url, opciones, ms) {
+    opciones = opciones || {};
+    var control = typeof AbortController !== 'undefined'
+      ? new AbortController() : null;
+    var temporizador = null;
+    if (control) {
+      opciones.signal = control.signal;
+      temporizador = setTimeout(function () { control.abort(); }, ms || 20000);
+    }
+    return fetch(url, opciones).then(function (respuesta) {
+      clearTimeout(temporizador);
+      return respuesta;
+    }).catch(function (error) {
+      clearTimeout(temporizador);
+      if (error && error.name === 'AbortError') {
+        var eTimeout = new Error('timeout');
+        eTimeout.codigo = 'timeout';
+        throw eTimeout;
+      }
+      var eRed = new Error('red');
+      eRed.codigo = 'red';
+      throw eRed;
+    });
+  }
 
   function $(id) { return document.getElementById(id); }
 
@@ -115,12 +218,22 @@
   // portadas), se coalesce en un solo guardado final con lo último.
   // Devuelve Promise<true|false>, nunca rechaza.
   function guardarEstado() {
+    if (otraPestanaGuardo) {
+      $('estado-guardado').innerHTML = icono('alerta') +
+        '<span>Otra pestaña guardó cambios. Recarga esta para seguir.</span>';
+      return Promise.resolve(false);
+    }
     if (guardando) {
       guardadoPendiente = true;
       return guardando;
     }
     guardando = idbGuardar({ fichas: estado.fichas, listas: estado.listas })
       .then(function () {
+        try {
+          localStorage.setItem(CLAVES.versionEstado, JSON.stringify({
+            tab: pestanaId, ts: Date.now(), fichas: estado.fichas.length
+          }));
+        } catch (e) { /* sin guardar */ }
         var hora = new Date().toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' });
         $('estado-guardado').innerHTML =
           icono('check') + '<span>Guardado en este navegador · ' + hora + '</span>';
@@ -357,6 +470,16 @@
   // golpe y con una lista grande el navegador congelaba/mata la pestaña.
   function procesarTextoLista(texto, nombreSugerido) {
     if (importando) return Promise.resolve(false);
+    if (otraPestanaGuardo) {
+      aviso('aviso-importar',
+        'Otra pestaña guardó cambios. Recarga esta pestaña antes de importar.', 'error');
+      return Promise.resolve(false);
+    }
+    if (!adquirirBloqueo('importar')) {
+      aviso('aviso-importar',
+        'Otra pestaña del panel está trabajando. Espera a que termine.', 'error');
+      return Promise.resolve(false);
+    }
     importando = true;
     bloquearImportar(true);
     aviso('aviso-importar', '');
@@ -373,14 +496,16 @@
     }
 
     return Promise.resolve().then(function () {
-      if (A.pareceBinario(texto)) {
-        aviso('aviso-importar',
-          'Ese archivo no parece una lista. Sube el .m3u, .m3u8 o .m3u8.cac original, o pega su link.', 'error');
-        return false;
-      }
-      if (A.esManifiestoHLS(texto)) {
-        aviso('aviso-importar',
-          'Eso es una sola película en pedacitos, no la lista completa. Sube la lista con títulos o pega su link.', 'error');
+      var validacion = A.validarTextoLista(texto);
+      if (!validacion.ok) {
+        var mensajes = {
+          'binario': 'Ese archivo no parece una lista. Sube el .m3u, .m3u8 o .m3u8.cac original, o pega su link.',
+          'manifiesto': 'Eso es una sola película en pedacitos, no la lista completa. Sube la lista con títulos o pega su link.',
+          'muy-grande': 'Esa lista pesa demasiado (más de 100 MB). Revisa que sea la lista correcta.',
+          'vacio': 'No llegó texto de la lista. Inténtalo otra vez.'
+        };
+        aviso('aviso-importar', mensajes[validacion.motivo] ||
+          'Eso no parece una lista M3U con títulos y links. Pega la lista completa, no texto suelto.', 'error');
         return false;
       }
       pintarProgresoImportar('Leyendo tu lista…', 0, 1);
@@ -420,10 +545,12 @@
             return guardarEstado();
           })
           .then(function (guardado) {
-            // TMDb junto con la lista: si la clave ya está guardada,
-            // portadas/fondos/logo/tráiler arrancan solos apenas se agrupa.
+            // Si TMDb ya trabajaba, no se publica incompleto: queda
+            // marcado y al terminar se completa y publica completo.
+            var yaTrabajaba = !!(trabajoTmdb || trabajoTendencias || publicando || secuenciaEnCurso);
+            if (yaTrabajaba) catalogoCambioDuranteTrabajo = true;
             cantidadAutoAlEmpezar = estado.fichas.length;
-            var tmdbAutomatico = guardado && (!!trabajoTmdb || arrancarTmdbAutomatico());
+            var tmdbAutomatico = guardado && (yaTrabajaba || arrancarTmdbAutomatico());
             var total = A.resumen(estado.fichas);
             aviso('aviso-importar',
               'Lista importada: ' + resumenNuevas.peliculas.toLocaleString('es-PE') +
@@ -449,6 +576,7 @@
       return false;
     }).then(function (ok) {
       importando = false;
+      soltarBloqueo();
       bloquearImportar(false);
       ocultarProgresoImportar();
       entradas = null;
@@ -457,6 +585,8 @@
     });
   }
 
+  var TOPE_LISTA_BYTES = 100 * 1024 * 1024;
+
   function importarDesdeLink() {
     if (importando) return;
     var link = $('link-lista').value.trim();
@@ -464,17 +594,63 @@
       aviso('aviso-importar', 'Pega un link que empiece con http:// o https://', 'error');
       return;
     }
+    importando = true; // bloquea también archivo/texto mientras descarga
+    bloquearImportar(true);
     var boton = $('btn-importar-link');
-    boton.disabled = true;
     boton.textContent = 'Descargando la lista…';
     aviso('aviso-importar', 'Descargando tu lista, espera un momento…', 'info');
     pintarProgresoImportar('Descargando tu lista…', 0, 1);
 
-    fetch(link).then(function (respuesta) {
-      if (!respuesta.ok) throw new Error('HTTP ' + respuesta.status);
-      return respuesta.text();
+    function leerConTope(respuesta) {
+      var declarado = parseInt(
+        respuesta.headers.get('content-length') || '0', 10);
+      if (declarado > TOPE_LISTA_BYTES) {
+        var eGrande = new Error('muy-grande');
+        eGrande.codigo = 'muy-grande';
+        throw eGrande;
+      }
+      if (!respuesta.body || !respuesta.body.getReader) {
+        return respuesta.text().then(function (texto) {
+          if (texto.length > TOPE_LISTA_BYTES) {
+            var e = new Error('muy-grande'); e.codigo = 'muy-grande'; throw e;
+          }
+          return texto;
+        });
+      }
+      var lector = respuesta.body.getReader();
+      var decodificador = new TextDecoder();
+      var partes = [];
+      var total = 0;
+      function paso() {
+        return lector.read().then(function (resultado) {
+          if (resultado.done) {
+            partes.push(decodificador.decode());
+            return partes.join('');
+          }
+          total += resultado.value.length;
+          if (total > TOPE_LISTA_BYTES) {
+            lector.cancel();
+            var e = new Error('muy-grande'); e.codigo = 'muy-grande'; throw e;
+          }
+          partes.push(decodificador.decode(resultado.value, { stream: true }));
+          pintarProgresoImportar('Descargando tu lista…', total,
+            declarado || total);
+          return paso();
+        });
+      }
+      return paso();
+    }
+
+    fetchConTimeout(link, {}, 60000).then(function (respuesta) {
+      if (!respuesta.ok) {
+        var eHttp = new Error('HTTP ' + respuesta.status);
+        eHttp.codigo = 'http';
+        throw eHttp;
+      }
+      return leerConTope(respuesta);
     }).then(function (texto) {
-      if (!A.pareceListaM3U(texto)) {
+      importando = false; // procesarTextoLista toma el bloqueo
+      if (!A.validarTextoLista(texto).ok) {
         ocultarProgresoImportar();
         aviso('aviso-importar',
           'Ese link no devolvió una lista M3U (parece una página web). ' +
@@ -482,12 +658,17 @@
         return null;
       }
       return procesarTextoLista(texto, 'Lista de ' + (A.hostnameDe(link) || 'link'));
-    }).catch(function () {
+    }).catch(function (error) {
       ocultarProgresoImportar();
       aviso('aviso-importar',
-        'No pude descargar esa lista. Súbela como archivo o pega su texto.', 'error');
+        error.codigo === 'muy-grande'
+          ? 'Esa lista pesa más de 100 MB y no parece una lista de películas. Revisa el link.'
+          : error.codigo === 'timeout'
+            ? 'La lista tardó demasiado en bajar. Súbela como archivo o pega su texto.'
+            : 'No pude descargar esa lista. Súbela como archivo o pega su texto.', 'error');
     }).then(function () {
-      boton.disabled = false;
+      importando = false;
+      bloquearImportar(false);
       boton.textContent = 'Importar link';
     });
   }
@@ -509,23 +690,26 @@
       aviso('aviso-importar', 'Primero elige el archivo de tu lista (.m3u, .m3u8 o .m3u8.cac).', 'error');
       return;
     }
-    if (archivo.size > 150 * 1024 * 1024) {
+    if (archivo.size > TOPE_LISTA_BYTES) {
       aviso('aviso-importar',
-        'Ese archivo pesa más de 150 MB y no parece una lista de películas. ' +
+        'Ese archivo pesa más de 100 MB y no parece una lista de películas. ' +
         'Revisa que elegiste el archivo correcto (.m3u, .m3u8 o .m3u8.cac).', 'error');
       return;
     }
+    importando = true;
+    bloquearImportar(true);
     var boton = $('btn-importar-archivo');
-    boton.disabled = true;
     boton.textContent = 'Leyendo el archivo…';
     pintarProgresoImportar('Leyendo tu archivo…', 0, 1);
     leerArchivo(archivo).then(function (texto) {
+      importando = false;
       return procesarTextoLista(texto, nombreLimpio(archivo.name));
     }).catch(function () {
       ocultarProgresoImportar();
       aviso('aviso-importar', 'No pude leer ese archivo. Inténtalo otra vez o pega el texto.', 'error');
     }).then(function () {
-      boton.disabled = false;
+      importando = false;
+      bloquearImportar(false);
       boton.textContent = 'Importar archivo';
     });
   }
@@ -533,6 +717,10 @@
   function importarDesdeTexto() {
     if (importando) return;
     var texto = $('texto-lista').value;
+    if (texto.length > TOPE_LISTA_BYTES) {
+      aviso('aviso-importar', 'Ese texto es demasiado grande. Sube la lista como archivo.', 'error');
+      return;
+    }
     if (!texto.trim()) {
       aviso('aviso-importar', 'Pega primero el texto completo de tu lista.', 'error');
       return;
@@ -672,17 +860,51 @@
   function guardarFichaEditor() {
     var ficha = buscarFicha(editorId);
     if (!ficha) return;
+    // 1) Leer y validar TODO antes de tocar la ficha: si algo
+    // está mal, no se guarda ni la mitad.
     var tituloNuevo = $('editor-titulo').value.trim();
     if (!tituloNuevo) {
       aviso('aviso-editor', 'El título no puede quedar vacío.', 'error');
       return;
     }
+    var anioTexto = $('editor-anio').value.trim();
+    var anioNuevo = anioTexto ? parseInt(anioTexto, 10) : null;
+    if (anioTexto && (!anioNuevo || anioNuevo < 1900 || anioNuevo > 2039)) {
+      aviso('aviso-editor', 'El año debe estar entre 1900 y 2039, o déjalo vacío.', 'error');
+      return;
+    }
     var tipoNuevo = $('editor-tipo').value;
+    var portadaNueva = $('editor-portada').value.trim();
+    var fondoNuevo = $('editor-fondo').value.trim();
+    var logoNuevo = $('editor-logo').value.trim();
+    var camposUrl = [
+      [portadaNueva, 'portada'], [fondoNuevo, 'fondo'], [logoNuevo, 'logo']
+    ];
+    for (var i = 0; i < camposUrl.length; i++) {
+      if (camposUrl[i][0] && !A.sanitizarUrl(camposUrl[i][0])) {
+        aviso('aviso-editor',
+          'El link de ' + camposUrl[i][1] + ' debe empezar con http:// o https://', 'error');
+        return;
+      }
+    }
+    var trailerTexto = $('editor-trailer').value.trim();
+    var trailerNuevo = trailerTexto ? A.normalizarTrailerYoutube(trailerTexto) : '';
+    if (trailerTexto && !trailerNuevo) {
+      aviso('aviso-editor',
+        'Ese link de tráiler no se reconoce como YouTube. Pega un link tipo https://www.youtube.com/watch?v=… o déjalo vacío.', 'error');
+      return;
+    }
     if (tipoNuevo !== ficha.tipo) {
       var mensaje = tipoNuevo === 'serie'
         ? 'Vas a pasar esta película a serie: sus versiones quedan como Temporada 1, Episodio 1. ¿Seguir?'
         : 'Vas a pasar esta serie a película: todas las versiones de sus episodios quedan juntas como versiones de la película. ¿Seguir?';
       if (!window.confirm(mensaje)) return;
+    }
+    // 2) Foto de respaldo: si el guardado falla, se revierte todo.
+    var respaldo = JSON.parse(JSON.stringify(ficha));
+    var indice = estado.fichas.indexOf(ficha);
+    // 3) Aplicar todo junto.
+    if (tipoNuevo !== ficha.tipo) {
       if (tipoNuevo === 'serie') {
         ficha.temporadas = [{
           numero: 1,
@@ -705,44 +927,16 @@
       }
       ficha.tipo = tipoNuevo;
       ficha._tipoManual = true;
-      // Cambió de tipo: el tmdb_id era del endpoint anterior
-      // (movie contra tv). Se suelta para rebuscar en el correcto,
-      // conservando portada/fondo/logo/tráiler.
       ficha.tmdb_id = null;
       ficha._sinCoincidencia = false;
     }
-
-    var anioTexto = $('editor-anio').value.trim();
-    var anioNuevo = anioTexto ? parseInt(anioTexto, 10) : null;
     if (tituloNuevo !== ficha.titulo || anioNuevo !== ficha.anio) {
-      ficha._sinCoincidencia = false; // cambió: vale reintentar en TMDb
+      ficha._sinCoincidencia = false;
     }
     ficha.titulo = tituloNuevo;
     ficha.anio = anioNuevo;
     ficha.categoria = $('editor-categoria').value.trim() ||
       (ficha.tipo === 'serie' ? 'Series' : 'Películas');
-    var portadaNueva = $('editor-portada').value.trim();
-    if (portadaNueva && !/^https?:\/\//i.test(portadaNueva)) {
-      aviso('aviso-editor', 'El link de la portada debe empezar con http:// o https://', 'error');
-      return;
-    }
-    var fondoNuevo = $('editor-fondo').value.trim();
-    if (fondoNuevo && !/^https?:\/\//i.test(fondoNuevo)) {
-      aviso('aviso-editor', 'El link del fondo debe empezar con http:// o https://', 'error');
-      return;
-    }
-    var logoNuevo = $('editor-logo').value.trim();
-    if (logoNuevo && !/^https?:\/\//i.test(logoNuevo)) {
-      aviso('aviso-editor', 'El link del logo debe empezar con http:// o https://', 'error');
-      return;
-    }
-    var trailerTexto = $('editor-trailer').value.trim();
-    var trailerNuevo = trailerTexto ? A.normalizarTrailerYoutube(trailerTexto) : '';
-    if (trailerTexto && !trailerNuevo) {
-      aviso('aviso-editor',
-        'Ese link de tráiler no se reconoce como YouTube. Pega un link tipo https://www.youtube.com/watch?v=… o déjalo vacío.', 'error');
-      return;
-    }
     if (portadaNueva !== (ficha.portada || '')) {
       ficha.portada = portadaNueva;
       ficha._portadaManual = !!portadaNueva;
@@ -750,8 +944,6 @@
     if (fondoNuevo !== (ficha.fondo || '')) {
       ficha.fondo = fondoNuevo;
       ficha._fondoManual = !!fondoNuevo;
-      // Fondo puesto a mano: TMDb no lo refresca. Si lo borra, vuelve
-      // a quedar pendiente para el botón de completar.
       ficha._fondoSinTextoTmdb = false;
       ficha._sinFondoSinTextoTmdb = false;
     }
@@ -766,16 +958,34 @@
       ficha._sinTrailerTmdb = false;
     }
     $('editor-trailer').value = ficha.trailer || '';
-    ficha.sinopsis = $('editor-sinopsis').value.trim();
+    var sinopsisNueva = $('editor-sinopsis').value.trim();
+    if (sinopsisNueva !== (ficha.sinopsis || '')) {
+      // Sinopsis puesta a mano: TMDb no la pisa nunca más.
+      ficha.sinopsis = sinopsisNueva;
+      ficha._sinopsisManual = true;
+    }
     ficha._destacadaManual = $('editor-destacada').checked;
     A.recalcularDestacada(ficha);
+    marcarCambioCatalogo();
 
-    guardarEstado();
-    renderTodo();
-    pintarPortadaEditor(ficha.portada);
-    pintarLogoEditor(ficha.logo);
-    renderVersionesEditor(ficha);
-    aviso('aviso-editor', 'Cambios guardados.', 'ok');
+    var boton = $('btn-guardar-ficha');
+    boton.disabled = true;
+    guardarEstado().then(function (guardado) {
+      boton.disabled = false;
+      if (!guardado) {
+        if (indice >= 0) estado.fichas[indice] = respaldo;
+        reconstruirIndice();
+        aviso('aviso-editor',
+          'No se pudo guardar. No se cambió nada; revisa el espacio o recarga si otra pestaña guardó.', 'error');
+        renderTodo();
+        return;
+      }
+      renderTodo();
+      pintarPortadaEditor(ficha.portada);
+      pintarLogoEditor(ficha.logo);
+      renderVersionesEditor(ficha);
+      aviso('aviso-editor', 'Cambios guardados.', 'ok');
+    });
   }
 
   function eliminarVersionEditor(boton) {
@@ -812,6 +1022,7 @@
     if (!ficha) return;
     if (!window.confirm('¿Eliminar la ficha «' + ficha.titulo + '» con todas sus versiones?')) return;
     estado.fichas = estado.fichas.filter(function (f) { return f.id !== id; });
+    marcarCambioCatalogo();
     indiceFichas.delete(id);
     if (editorId === id) cerrarEditor();
     guardarEstado();
@@ -832,17 +1043,39 @@
 
   function leerCacheTmdb() {
     try {
-      return JSON.parse(localStorage.getItem(CLAVES.cacheTmdb) || '{}');
+      var cache = JSON.parse(localStorage.getItem(CLAVES.cacheTmdb) || '{}');
+      return (cache && typeof cache === 'object' && !Array.isArray(cache))
+        ? cache : {};
     } catch (e) {
       return {};
     }
   }
 
   function guardarCacheTmdb(cache) {
+    // Poda: fuera vencidas y tope de entradas (las más nuevas quedan).
+    var ahora = Date.now();
+    var claves = Object.keys(cache).filter(function (clave) {
+      return A.cacheTmdbVigente(cache[clave], ahora, false);
+    });
+    if (claves.length > 6000) {
+      claves.sort(function (a, b) {
+        return (cache[b].guardado || 0) - (cache[a].guardado || 0);
+      });
+      claves = claves.slice(0, 6000);
+    }
+    var podada = {};
+    claves.forEach(function (clave) { podada[clave] = cache[clave]; });
     try {
-      localStorage.setItem(CLAVES.cacheTmdb, JSON.stringify(cache));
+      localStorage.setItem(CLAVES.cacheTmdb, JSON.stringify(podada));
     } catch (e) {
-      // Si el navegador se llena, se sigue sin caché: no se pierde el catálogo.
+      // Si el navegador se llena, se guarda la mitad más nueva.
+      try {
+        var mitad = {};
+        claves.slice(0, Math.floor(claves.length / 2)).forEach(function (c) {
+          mitad[c] = cache[c];
+        });
+        localStorage.setItem(CLAVES.cacheTmdb, JSON.stringify(mitad));
+      } catch (e2) { /* se sigue sin caché: no se pierde el catálogo */ }
     }
   }
 
@@ -860,23 +1093,27 @@
     } else {
       parametros.set('api_key', clave); // clave API v3
     }
-    return fetch('https://api.themoviedb.org/3/' + ruta + '?' + parametros.toString(), {
-      headers: cabeceras
-    }).catch(function () {
-      var eRed = new Error('red'); eRed.codigo = 'red'; throw eRed;
-    }).then(function (respuesta) {
+    return fetchConTimeout(
+      'https://api.themoviedb.org/3/' + ruta + '?' + parametros.toString(),
+      { headers: cabeceras }, 15000
+    ).then(function (respuesta) {
       if (respuesta.status === 401) {
         var e401 = new Error('clave-mala'); e401.codigo = 'clave-mala'; throw e401;
       }
       if (respuesta.status === 429) {
-        var e429 = new Error('limite'); e429.codigo = 'limite'; throw e429;
+        var e429 = new Error('limite'); e429.codigo = 'limite';
+        var espera = parseInt(respuesta.headers.get('retry-after') || '5', 10);
+        e429.esperaMs = Math.min(Math.max(espera || 5, 1), 30) * 1000;
+        throw e429;
       }
       if (!respuesta.ok) {
         var eHttp = new Error('TMDb respondió ' + respuesta.status);
         eHttp.codigo = respuesta.status >= 500 ? 'servidor' : 'http';
         throw eHttp;
       }
-      return respuesta.json();
+      return respuesta.json().catch(function () {
+        var eJson = new Error('red'); eJson.codigo = 'red'; throw eJson;
+      });
     });
   }
 
@@ -1012,12 +1249,17 @@
       if (datos.trailer || !ficha.trailer) ficha.trailer = datos.trailer || '';
       ficha._sinTrailerTmdb = !ficha.trailer;
     }
+    if (ficha._sinLogoTmdb || ficha._sinTrailerTmdb ||
+        ficha._sinFondoSinTextoTmdb) {
+      ficha._completarRevisadoEn = Date.now(); // vence a los 30 días
+    }
     return fondoRefrescado;
   }
 
   function aplicarDatosTmdb(ficha, datos) {
     if (!datos) {
       ficha._sinCoincidencia = true;
+      ficha._sinCoincidenciaEn = Date.now(); // vence a los 14 días
       return false;
     }
     if (datos.tipo && datos.tipo !== ficha.tipo) {
@@ -1037,10 +1279,11 @@
       ficha._sinFondoSinTextoTmdb = !datos.fondoSinTexto;
     }
     aplicarCompletarTmdb(ficha, datos);
-    if (datos.sinopsis) ficha.sinopsis = datos.sinopsis;
+    if (datos.sinopsis && !ficha._sinopsisManual) ficha.sinopsis = datos.sinopsis;
     if (datos.generos && datos.generos.length) ficha.generos = datos.generos;
     if (!ficha.anio && datos.anio) ficha.anio = datos.anio;
     ficha._sinCoincidencia = false;
+    delete ficha._sinCoincidenciaEn;
     return true;
   }
 
@@ -1072,7 +1315,7 @@
     var mini = $('tmdb-mini');
     if (mini) {
       mini.hidden = false;
-      $('tmdb-mini-texto').textContent = 'Buscando portadas… ' + hechas.toLocaleString('es-PE') + ' de ' + total.toLocaleString('es-PE') + '. No hagas nada, espera.' + (trabajoTmdb.pausado ? ' (pausado)' : '');
+      $('tmdb-mini-texto').textContent = 'Completando en segundo plano: ' + hechas.toLocaleString('es-PE') + ' de ' + total.toLocaleString('es-PE') + '.' + (trabajoTmdb.pausado ? ' (pausado)' : '');
       $('tmdb-mini-relleno').style.width = porcentaje + '%';
       $('btn-tmdb-pausa-mini').textContent = trabajoTmdb.pausado ? 'Reanudar' : 'Pausar';
     }
@@ -1131,14 +1374,56 @@
     return true;
   }
 
+  function semanaActual() { return A.claveSemana(hoyLocal()); }
+  function tendenciasHechasEstaSemana() {
+    try {
+      return localStorage.getItem(CLAVES.ultimaSemanaAuto) === semanaActual();
+    } catch (e) { return false; }
+  }
+  function marcarTendenciasSemana() {
+    try {
+      localStorage.setItem(CLAVES.ultimaAutoTendencia, hoyLocal());
+      localStorage.setItem(CLAVES.ultimaSemanaAuto, semanaActual());
+    } catch (e) { /* sin guardar */ }
+  }
+
+  // Apagar el automático a mitad detiene el trabajo en curso y
+  // cancela reintentos: no publica ni sigue solo.
+  var cancelarTendencias = false;
+  function detenerAutomatico() {
+    cancelarTendencias = true;
+    clearTimeout(temporizadorReintentoAuto);
+    temporizadorReintentoAuto = null;
+    reintentosAuto = 0;
+    if (trabajoTmdb) {
+      trabajoTmdb.detenido = true;
+      trabajoTmdb.pausado = false;
+    }
+  }
+
   function buscarPortadas() {
+    if (secuenciaEnCurso) {
+      aviso('aviso-tmdb', 'El automático está trabajando. Espera a que termine.', 'info');
+      return;
+    }
     if (reanudarTmdbSiPausado()) return;
     iniciarTrabajoTmdb('portadas', false);
   }
 
   function buscarLogoTrailer() {
+    if (secuenciaEnCurso) {
+      aviso('aviso-tmdb', 'El automático está trabajando. Espera a que termine.', 'info');
+      return;
+    }
     if (reanudarTmdbSiPausado()) return;
     iniciarTrabajoTmdb('logo-trailer', false);
+  }
+
+  function marcaVencida(ficha, campo, dias) {
+    var cuando = ficha[campo];
+    // Sin fecha (marcas viejas) ya venció: se reintenta una vez
+    // y queda fechada.
+    return !cuando || Date.now() - cuando > dias * 86400000;
   }
 
   function colaPendienteTmdb(modo, reintentar) {
@@ -1147,14 +1432,16 @@
       // toda ficha ya identificada cuyo fondo todavía no se confirmó
       // sin texto (por ejemplo, fondos viejos con el nombre escrito).
       return estado.fichas.filter(function (f) {
+        var vencido = marcaVencida(f, '_completarRevisadoEn', 30);
         return f.tmdb_id && (
-          fondoPendienteTmdb(f, reintentar) ||
-          (!f.logo && (reintentar || !f._sinLogoTmdb)) ||
-          (!f.trailer && (reintentar || !f._sinTrailerTmdb)));
+          fondoPendienteTmdb(f, reintentar || vencido) ||
+          (!f.logo && (reintentar || vencido || !f._sinLogoTmdb)) ||
+          (!f.trailer && (reintentar || vencido || !f._sinTrailerTmdb)));
       });
     }
     return estado.fichas.filter(function (f) {
-      return !f.tmdb_id && (reintentar || !f._sinCoincidencia);
+      return !f.tmdb_id && (reintentar || !f._sinCoincidencia ||
+        marcaVencida(f, '_sinCoincidenciaEn', 14));
     });
   }
 
@@ -1165,45 +1452,128 @@
   var reintentosAuto = 0;
   var temporizadorReintentoAuto = null;
 
+  var ultimoErrorAutoCodigo = '';
   function programarReintentoAuto() {
+    if (!autoTendenciaActiva() || ultimoErrorAutoCodigo === 'clave-mala') return;
     if (temporizadorReintentoAuto || reintentosAuto >= 5) return;
     reintentosAuto++;
     avisoAutomatico('Falló internet. Reintento solo en un minuto.', 'error');
     temporizadorReintentoAuto = setTimeout(function () {
       temporizadorReintentoAuto = null;
-      intentarAutoTendenciaAlAbrir(true);
+      // Al volver internet no se repite la semana ya hecha:
+      // la decisión revisa semana y pendientes.
+      if (autoTendenciaActiva()) intentarAutoTendenciaAlAbrir();
     }, 60000);
   }
 
-  // Todo solo y en orden: portadas que falten, luego fondo/logo/
-  // tráiler que falten, luego 3+3 en tendencia y publicar completo.
-  function arrancarTmdbAutomatico() {
-    if (trabajoTmdb || trabajoTendencias || !claveTmdb() || !estado.fichas.length) return false;
-    if (!autoTendenciaActiva()) return false;
-    cantidadAutoAlEmpezar = estado.fichas.length;
-    autoPublicarAlTerminarTmdb = true;
-    var plan = A.planAutomatico({
-      pendientesPortadas: colaPendienteTmdb('portadas', false).length,
-      pendientesCompletar: colaPendienteTmdb('logo-trailer', false).length
+  function iniciarTrabajoTmdbAsync(modo) {
+    if (!colaPendienteTmdb(modo, false).length) return Promise.resolve(true);
+    return new Promise(function (resolve) {
+      var arranco = iniciarTrabajoTmdb(modo, true, function (ok) {
+        resolve(!!ok);
+      });
+      if (!arranco) resolve(false);
     });
-    function paso(indice) {
-      if (indice >= plan.length) return;
-      var nombre = plan[indice];
-      if (nombre === 'portadas' || nombre === 'completar') {
-        var modo = nombre === 'portadas' ? 'portadas' : 'logo-trailer';
-        if (!colaPendienteTmdb(modo, false).length) { paso(indice + 1); return; }
-        avisoAutomatico(nombre === 'portadas'
-          ? 'Buscando portadas solas. No hagas nada, espera.'
-          : 'Completando fondos, logos y tráilers solos. Espera.', 'info');
-        iniciarTrabajoTmdb(modo, true, function (ok) {
-          if (ok) paso(indice + 1);
+  }
+
+  /*
+   * VÍA RÁPIDA al abrir (prioridad de Erick): primero tendencias
+   * de la semana, completar SOLO las 6 destacadas y publicar el
+   * catálogo COMPLETO en minutos. Después el resto (portadas,
+   * fondos, logos, tráilers de las 11 mil) sigue en segundo
+   * plano y republica completo al terminar. Si las tendencias
+   * de esta semana ya se publicaron, no se repiten.
+   */
+  var secuenciaEnCurso = false;
+  function arrancarTmdbAutomatico() {
+    if (secuenciaEnCurso || trabajoTmdb || trabajoTendencias ||
+        publicando || importando) return false;
+    if (!claveTmdb() || !estado.fichas.length) return false;
+    if (!autoTendenciaActiva() || otraPestanaGuardo) return false;
+    secuenciaEnCurso = true;
+    cancelarTendencias = false;
+    var vueltas = 0;
+    var reiniciarPorCambio = false;
+
+    function ejecutarPlan(plan) {
+      var tendenciasListas = false;
+      var cadena = Promise.resolve(true);
+      plan.forEach(function (paso) {
+        cadena = cadena.then(function (ok) {
+          if (!ok || !autoTendenciaActiva()) return false;
+          if (paso === 'tendencias-rapidas') {
+            avisoAutomatico(
+              'Destacadas primero: buscando lo más visto esta semana…', 'info');
+            return actualizarDestacadasTendencia(
+              { automatico: true, publicar: false }).then(function (listo) {
+                tendenciasListas = !!listo;
+                return listo;
+              });
+          }
+          if (paso === 'publicar' || paso === 'publicar-final') {
+            if (catalogoCambioDuranteTrabajo) {
+              // Entró una lista nueva: se rehace con el catálogo
+              // nuevo, sin publicar el de antes ni marcar la semana.
+              reiniciarPorCambio = true;
+              return false;
+            }
+            return publicarSupabase({ automatico: true, interno: true })
+              .then(function (publicado) {
+                if (publicado && tendenciasListas) {
+                  marcarTendenciasSemana();
+                  tendenciasListas = false;
+                }
+                if (publicado && paso === 'publicar-final') {
+                  avisoAutomatico('Catálogo completo publicado en tu app.', 'ok');
+                }
+                return publicado;
+              });
+          }
+          var modo = paso === 'portadas' ? 'portadas' : 'logo-trailer';
+          avisoAutomatico(paso === 'portadas'
+            ? 'Destacadas listas. Completando el resto de portadas en segundo plano…'
+            : 'Completando fondos, logos y tráilers del resto en segundo plano…',
+            'info');
+          return iniciarTrabajoTmdbAsync(modo);
         });
-        return;
-      }
-      // tendencias + publicar (publicar va dentro, completo o nada)
-      actualizarDestacadasTendencia({ automatico: true, publicar: true });
+      });
+      return cadena;
     }
-    paso(0);
+
+    function vuelta() {
+      cantidadAutoAlEmpezar = estado.fichas.length;
+      catalogoCambioDuranteTrabajo = false;
+      var plan = A.planAutomatico({
+        pendientesPortadas: colaPendienteTmdb('portadas', false).length,
+        pendientesCompletar: colaPendienteTmdb('logo-trailer', false).length,
+        tendenciasHechas: tendenciasHechasEstaSemana()
+      });
+      if (!plan.length) return Promise.resolve(true);
+      return ejecutarPlan(plan).then(function (ok) {
+        // Importó/editó mientras trabajaba: se completa lo nuevo
+        // y se publica completo (sin repetir tendencias ya marcadas).
+        if ((ok && catalogoCambioDuranteTrabajo || reiniciarPorCambio) &&
+            vueltas < 2 && autoTendenciaActiva()) {
+          reiniciarPorCambio = false;
+          vueltas++;
+          return vuelta();
+        }
+        return ok;
+      });
+    }
+
+    vuelta().then(function (ok) {
+      secuenciaEnCurso = false;
+      if (ok) {
+        reintentosAuto = 0;
+        ultimoErrorAutoCodigo = '';
+      } else if (autoTendenciaActiva()) {
+        programarReintentoAuto();
+      }
+    }).catch(function () {
+      secuenciaEnCurso = false;
+      if (autoTendenciaActiva()) programarReintentoAuto();
+    });
     return true;
   }
 
@@ -1234,8 +1604,16 @@
       return false;
     }
 
+    if (!adquirirBloqueo('tmdb')) {
+      if (!automatico) {
+        aviso('aviso-tmdb',
+          'Otra pestaña del panel está trabajando. Espera a que termine.', 'error');
+      }
+      return false;
+    }
     var trabajo = {
       modo: modo, cola: cola, indice: 0, completadas: 0, pausado: false,
+      reintentar: reintentar, automatico: !!automatico,
       encontradas: 0, sinCoincidencia: 0, errores: 0,
       conFondoSinTexto: 0, fondosRefrescados: 0,
       conLogo: 0, conTrailer: 0, sinLogo: 0, sinTrailer: 0,
@@ -1257,6 +1635,7 @@
       renderTodo();
       aviso('aviso-tmdb', mensaje, tipo);
       if (trabajoTmdb === trabajo) trabajoTmdb = null;
+      soltarBloqueo();
       botonesTmdbLibres();
     }
 
@@ -1298,10 +1677,13 @@
         }
         return hacerPedido();
       }).catch(function (error) {
-        if (error.codigo === 'limite') {
-          trabajo.esperaLimiteHasta = Date.now() + 5000;
+        if (error.codigo === 'limite' && intento < 3) {
+          // Todos los hilos esperan lo mismo (esperaLimiteHasta):
+          // el 429 no multiplica pedidos.
+          trabajo.esperaLimiteHasta = Math.max(trabajo.esperaLimiteHasta,
+            Date.now() + (error.esperaMs || 5000));
           pintarProgresoTmdb('TMDb pidió esperar un poco…');
-          return pedirConReintento(hacerPedido, intento);
+          return pedirConReintento(hacerPedido, intento + 1);
         }
         if (A.debeReintentar(error.codigo, intento)) {
           pintarProgresoTmdb('Falló internet, reintentando solo…');
@@ -1315,17 +1697,20 @@
 
     function datosDeFicha(ficha) {
       var claveCache = A.claveCacheTMDb(ficha.tipo, ficha.titulo, ficha.anio);
-      var enCache = Object.prototype.hasOwnProperty.call(cache, claveCache);
-      if (enCache && (!cache[claveCache] ||
-          (cache[claveCache].logo !== undefined &&
-           cache[claveCache].trailer !== undefined &&
-           cache[claveCache].fondoSinTexto !== undefined))) {
-        return Promise.resolve(cache[claveCache]); // sin gastar pedidos
+      var entrada = cache[claveCache];
+      var reintentar = !!trabajo.reintentar;
+      // Caché vigente y sin reintentar: sin gastar pedidos. Con
+      // «reintentar» o caché vencida se busca DE VERDAD otra vez.
+      if (A.cacheTmdbVigente(entrada, Date.now(), reintentar)) {
+        var datosCache = entrada.datos;
+        if (!datosCache || (datosCache.logo !== undefined &&
+            datosCache.trailer !== undefined &&
+            datosCache.fondoSinTexto !== undefined)) {
+          return Promise.resolve(datosCache);
+        }
       }
-      // Títulos repetidos comparten el mismo pedido en curso.
       if (trabajo.promesasCache[claveCache]) return trabajo.promesasCache[claveCache];
       var promesa = pedirConReintento(function () {
-        if (enCache) return enriquecerDatosTmdb(ficha, cache[claveCache]);
         return pedirResultadosTmdb(ficha).then(function (resultados) {
           var elegido = A.elegirMejorTMDb(resultados, ficha.titulo, ficha.anio);
           var datos = elegido ? A.datosDesdeTMDb(elegido) : null;
@@ -1336,7 +1721,7 @@
             : null;
         });
       }).then(function (datos) {
-        cache[claveCache] = datos;
+        cache[claveCache] = { datos: datos, guardado: Date.now() };
         delete trabajo.promesasCache[claveCache];
         return datos;
       }).catch(function (error) {
@@ -1357,7 +1742,12 @@
           trabajo.encontradas++;
           contarLogoTrailer(ficha);
           var claveCache = A.claveCacheTMDb(ficha.tipo, ficha.titulo, ficha.anio);
-          if (cache[claveCache]) cache[claveCache] = fusionarDatosTmdb(cache[claveCache], datos);
+          if (cache[claveCache] && cache[claveCache].datos) {
+            cache[claveCache] = {
+              datos: fusionarDatosTmdb(cache[claveCache].datos, datos),
+              guardado: Date.now()
+            };
+          }
         });
       }
       return datosDeFicha(ficha).then(function (datos) {
@@ -1406,11 +1796,16 @@
       hilos.push(trabajador());
     }
     Promise.all(hilos).then(function () {
-      if (trabajo.detenido || trabajo.terminado) return;
+      if (trabajo.terminado) return;
+      if (trabajo.detenido) {
+        terminar('Trabajo detenido. No se publicó nada a medias.', 'info');
+        if (alTerminar) alTerminar(false);
+        return;
+      }
       pintarProgresoTmdb('terminado');
       if (trabajo.errores > 0) {
         // Con errores no se sigue ni se publica a medias.
-        terminar('Algunas fichas fallaron por internet. No publiqué a medias.', 'error');
+        terminar('Falló internet en algunas fichas. No publiqué a medias.', 'error');
         if (automatico) programarReintentoAuto();
         if (alTerminar) alTerminar(false);
         return;
@@ -1418,7 +1813,9 @@
       reintentosAuto = 0;
       terminar('TMDb terminó.', 'ok');
       if (alTerminar) { alTerminar(true); return; }
-      actualizarDestacadasTendencia({ automatico: true, publicar: false });
+      if (autoTendenciaActiva() && !tendenciasHechasEstaSemana()) {
+        actualizarDestacadasTendencia({ automatico: true, publicar: false });
+      }
     });
     return true;
   }
@@ -1456,8 +1853,9 @@
    * tendencia (logo + portada/fondo sin nombre) se actualizan y
    * el catálogo completo se publica solo; tendencias cada semana.
    */
-  function intentarAutoTendenciaAlAbrir(forzado) {
-    if (trabajoTmdb || trabajoTendencias || publicando) return false;
+  function intentarAutoTendenciaAlAbrir() {
+    if (secuenciaEnCurso || trabajoTmdb || trabajoTendencias ||
+        publicando || importando) return false;
     var ultimaSemana = null;
     try {
       ultimaSemana = localStorage.getItem(CLAVES.ultimaSemanaAuto) ||
@@ -1467,16 +1865,14 @@
       ? colaPendienteTmdb('portadas', false).length +
         colaPendienteTmdb('logo-trailer', false).length
       : 0;
-    var decision = forzado
-      ? { hacer: autoTendenciaActiva() && !!claveTmdb() && !!estado.fichas.length, motivo: 'reintento' }
-      : A.decisionAutoTendencia({
-          activa: autoTendenciaActiva(),
-          tieneClave: !!claveTmdb(),
-          cantidadFichas: estado.fichas.length,
-          pendientes: pendientes,
-          ultimaSemana: ultimaSemana,
-          semanaActual: A.claveSemana(hoyLocal())
-        });
+    var decision = A.decisionAutoTendencia({
+      activa: autoTendenciaActiva(),
+      tieneClave: !!claveTmdb(),
+      cantidadFichas: estado.fichas.length,
+      pendientes: pendientes,
+      ultimaSemana: ultimaSemana,
+      semanaActual: semanaActual()
+    });
     if (!decision.hacer) {
       var mensajes = {
         'apagado': 'Automático apagado (sección 4).',
@@ -1487,18 +1883,21 @@
       if (mensajes[decision.motivo]) avisoAutomatico(mensajes[decision.motivo], 'info');
       return false;
     }
-    avisoAutomatico('Actualizando todo solo. No hagas nada, espera.', 'info');
+    avisoAutomatico('Actualizando solo: destacadas primero.', 'info');
     return arrancarTmdbAutomatico();
   }
 
-  // trending de la semana, 3 páginas por tipo (60 películas y 60
-  // series): más chance de que algo de su catálogo esté adentro.
-  // El puesto es el lugar en su tipo; la app ordena por ese número.
+  // Reintentos con tope (3) y espera: ante 429 se respeta el
+  // tiempo que pide TMDb, sin multiplicar pedidos.
   function conReintentos(hacer, intento) {
     intento = intento || 0;
     return hacer().catch(function (error) {
+      if (cancelarTendencias) throw error;
       if (A.debeReintentar(error.codigo, intento)) {
-        return dormir(A.esperaReintentoMs(intento)).then(function () {
+        var espera = error.codigo === 'limite'
+          ? (error.esperaMs || 5000)
+          : A.esperaReintentoMs(intento);
+        return dormir(espera).then(function () {
           return conReintentos(hacer, intento + 1);
         });
       }
@@ -1506,52 +1905,61 @@
     });
   }
 
+  // trending de la semana, 3 páginas por tipo, en fila (no todas
+  // a la vez: así un 429 no se multiplica). El puesto manda el
+  // orden: puesto 1 primero en destacadas.
   function pedirTendenciasTmdb() {
-    function pagina(ruta, numero) {
-      return conReintentos(function () { return pedirTmdb(ruta, new URLSearchParams({
-        language: 'es-ES', page: String(numero)
-      })); }).then(function (datos) { return datos.results || []; })
-        .catch(function (error) {
-          if (error.codigo === 'limite') {
-            return dormir(5000).then(function () { return pagina(ruta, numero); });
-          }
-          throw error;
+    var pedidos = [];
+    [['trending/movie/week', 'pelicula'], ['trending/tv/week', 'serie']]
+      .forEach(function (par) {
+        [1, 2, 3].forEach(function (numero) {
+          pedidos.push({ ruta: par[0], tipo: par[1], numero: numero });
         });
-    }
-    function tipo(ruta) {
-      return Promise.all([1, 2, 3].map(function (n) { return pagina(ruta, n); }))
-        .then(function (paginas) {
-          var salida = [];
-          paginas.forEach(function (resultados, i) {
-            resultados.forEach(function (r, j) {
-              if (r && r.id != null) {
-                salida.push({ id: r.id, puesto: i * 20 + j + 1,
-                  titulo: r.title || r.name || '',
-                  tituloOriginal: r.original_title || r.original_name || '',
-                  anio: A.anioDeResultado ? A.anioDeResultado(r)
-                    : (parseInt(String(r.release_date || r.first_air_date || '').slice(0, 4), 10) || null) });
-              }
-            });
-          });
-          return salida;
-        });
-    }
-    return Promise.all([tipo('trending/movie/week'), tipo('trending/tv/week')])
-      .then(function (ambas) {
-        return { pelicula: ambas[0], serie: ambas[1] };
       });
+    var salida = { pelicula: [], serie: [] };
+    var cadena = Promise.resolve();
+    pedidos.forEach(function (pedido) {
+      cadena = cadena.then(function () {
+        if (cancelarTendencias) {
+          var e = new Error('cancelado'); e.codigo = 'cancelado'; throw e;
+        }
+        return conReintentos(function () {
+          return pedirTmdb(pedido.ruta, new URLSearchParams({
+            language: 'es-ES', page: String(pedido.numero)
+          }));
+        }).then(function (datos) {
+          (datos.results || []).forEach(function (r, j) {
+            if (r && r.id != null) {
+              salida[pedido.tipo].push({
+                id: r.id,
+                puesto: (pedido.numero - 1) * 20 + j + 1,
+                titulo: r.title || r.name || '',
+                tituloOriginal: r.original_title || r.original_name || '',
+                anio: A.anioDeResultado(r)
+              });
+            }
+          });
+        });
+      });
+    });
+    return cadena.then(function () { return salida; });
   }
 
   /*
-   * Cruza lo más visto en TMDb con su catálogo por tmdb_id.
-   * A las que están en tendencia les completa fondo sin nombre y
-   * logo si les falta; solo esas quedan destacadas automáticas.
-   * Las que salieron de tendencia pierden la marca; la manual no
-   * se toca. Corre solo tras buscar fondo/logo y con su botón.
+   * VÍA RÁPIDA de destacadas: cruza tendencias con el catálogo,
+   * elige 3 películas + 3 series reproducibles de mejor puesto,
+   * completa SOLO esas 6 (logo, fondo sin nombre, tráiler,
+   * portada) y las deja destacadas en orden de puesto. Si una
+   * película nueva llega al puesto 1 y está en el catálogo, al
+   * renovar la semana queda primera. Sin cruce suficiente,
+   * respaldo 3+3 con logo/fondo rotando por semana, con aviso
+   * honesto. Publicar va aparte (catálogo completo o nada).
    */
   function actualizarDestacadasTendencia(opciones) {
     opciones = opciones || {};
-    if (trabajoTendencias || trabajoTmdb) return Promise.resolve(false);
+    if (trabajoTendencias || trabajoTmdb || importando) {
+      return Promise.resolve(false);
+    }
     if (!claveTmdb()) {
       if (!opciones.automatico) {
         aviso('aviso-tmdb', 'Pega tu clave TMDb y toca «Guardar clave».', 'error');
@@ -1566,122 +1974,116 @@
       }
       return Promise.resolve(false);
     }
+    if (!adquirirBloqueo('tendencias')) {
+      avisoAutomatico('Otra pestaña del panel está trabajando. Espera.', 'error');
+      return Promise.resolve(false);
+    }
     trabajoTendencias = true;
+    cancelarTendencias = false;
     var boton = $('btn-tmdb-tendencias');
     boton.disabled = true;
     boton.textContent = 'Buscando lo más visto en TMDb…';
     if (!opciones.automatico) {
-      aviso('aviso-tmdb', 'Buscando lo más visto en TMDb y cruzándolo con tu catálogo…', 'info');
+      aviso('aviso-tmdb', 'Buscando lo más visto esta semana…', 'info');
     }
-    var errores = 0;
+    var erroresTransitorios = 0;
     return pedirTendenciasTmdb().then(function (tendencias) {
-      var ids = { pelicula: new Set(), serie: new Set() };
-      ['pelicula', 'serie'].forEach(function (tipo) {
-        tendencias[tipo].forEach(function (t) { ids[tipo].add(Number(t.id)); });
-      });
-      var tendenciaPorTitulo = { pelicula: new Map(), serie: new Map() };
-      ['pelicula', 'serie'].forEach(function (tipo) {
-        tendencias[tipo].forEach(function (t) {
-          [t.titulo, t.tituloOriginal].forEach(function (tit) {
-            var clave = A.claveTitulo(tit);
-            if (clave && !tendenciaPorTitulo[tipo].has(clave)) {
-              tendenciaPorTitulo[tipo].set(clave, t);
-            }
-          });
+      var seleccion = A.seleccionarCandidatasTendencia(
+        estado.fichas, tendencias, { semana: semanaActual() });
+      var porCompletar = seleccion.pelicula.concat(seleccion.serie)
+        .filter(function (c) {
+          var f = c.ficha;
+          // Solo se pide detalle si falta algo de la destacada.
+          return !(f.logo && f.fondo && f._fondoSinTextoTmdb &&
+            f.trailer && f.portada && f.tmdb_id != null);
         });
-      });
-      var porCompletar = [];
-      estado.fichas.forEach(function (f) {
-        var tipo = f.tipo === 'serie' ? 'serie' : 'pelicula';
-        var idTendencia = null;
-        if (f.tmdb_id != null && ids[tipo].has(Number(f.tmdb_id))) {
-          idTendencia = Number(f.tmdb_id);
-        } else if (f.tmdb_id == null) {
-          var t = tendenciaPorTitulo[tipo].get(A.claveTitulo(f.titulo));
-          if (t && (!t.anio || !f.anio || Number(t.anio) === Number(f.anio))) {
-            idTendencia = Number(t.id);
-          }
-        }
-        if (idTendencia != null && !A.elegibleDestacadaTendencia(f)) {
-          porCompletar.push({ ficha: f, idTendencia: idTendencia });
-        }
-      });
       var indice = 0;
       function trabajador() {
-        if (indice >= porCompletar.length) return Promise.resolve();
+        if (indice >= porCompletar.length || cancelarTendencias) {
+          return Promise.resolve();
+        }
         var item = porCompletar[indice++];
         var ficha = item.ficha;
-        return conReintentos(function () { return pedirDetalleTmdb(ficha.tipo, item.idTendencia); })
-          .then(function (datos) {
-            if (ficha.tmdb_id == null) aplicarDatosTmdb(ficha, datos);
-            else aplicarCompletarTmdb(ficha, datos);
-          })
-          .catch(function (error) {
-            if (error.codigo === 'clave-mala') throw error;
-            if (error.codigo === 'limite') {
-              return dormir(5000).then(function () {
-                indice--; return trabajador();
-              });
-            }
-            errores++;
-          })
-          .then(trabajador);
+        var idDetalle = item.idTendencia != null
+          ? item.idTendencia : ficha.tmdb_id;
+        if (idDetalle == null) return trabajador();
+        return conReintentos(function () {
+          return pedirDetalleTmdb(ficha.tipo, idDetalle);
+        }).then(function (datos) {
+          if (ficha.tmdb_id == null) aplicarDatosTmdb(ficha, datos);
+          else aplicarCompletarTmdb(ficha, datos);
+        }).catch(function (error) {
+          if (error.codigo === 'clave-mala' || error.codigo === 'cancelado') {
+            throw error;
+          }
+          if (['red', 'timeout', 'servidor', 'limite']
+              .indexOf(error.codigo) !== -1) {
+            erroresTransitorios++;
+          }
+          // Error definitivo de una ficha: queda el respaldo.
+        }).then(trabajador);
       }
       var hilos = [];
       for (var i = 0; i < Math.min(CONCURRENCIA_TMDB, porCompletar.length); i++) {
         hilos.push(trabajador());
       }
-      return Promise.all(hilos).then(function () { return tendencias; });
-    }).then(function (tendencias) {
-      var r = A.aplicarTendenciasTMDb(estado.fichas, tendencias);
-      guardarEstado();
-      renderTodo();
-      var mensaje;
-      if (!r.coincidencias) {
-        mensaje = 'Hoy ninguna de tu catálogo está en tendencia. Destacadas como estaban.';
-      } else if (!r.destacadas) {
-        mensaje = r.coincidencias + ' en tendencia, aún sin logo. Se completa solo.';
-      } else {
-        mensaje = 'Destacadas en tendencia: ' + r.destacadas +
-          ' (' + r.peliculas + ' películas · ' + r.series + ' series), con logo y portada.';
-      }
-      aviso('aviso-tmdb', mensaje, r.destacadas ? 'ok' : 'info');
-      if (errores > 0 && opciones.publicar) {
-        avisoAutomatico('Falló internet. No publiqué a medias; reintento solo.', 'error');
-        programarReintentoAuto();
+      return Promise.all(hilos).then(function () {
+        return { tendencias: tendencias, seleccion: seleccion };
+      });
+    }).then(function (resultado) {
+      if (cancelarTendencias) {
+        avisoAutomatico('Automático apagado. No se publicó nada.', 'info');
         return false;
       }
-      if (!opciones.publicar) {
-        if (opciones.automatico) aviso('aviso-automatico', mensaje, r.destacadas ? 'ok' : 'info');
-        return true;
+      if (erroresTransitorios > 0) {
+        // Sin completar las destacadas no se marca la semana ni
+        // se publica: se reintenta solo.
+        ultimoErrorAutoCodigo = 'red';
+        avisoAutomatico('Falló internet completando destacadas. Reintento solo.', 'error');
+        return false;
       }
-      // Arranque automático: publicar solo y marcar el día solo si
-      // la publicación salió bien (si falla, reintenta al reabrir).
-      return publicarSupabase({ automatico: true, mensajePrevio: mensaje })
-        .then(function (publicado) {
-          if (publicado) {
-            reintentosAuto = 0;
-            try {
-              localStorage.setItem(CLAVES.ultimaAutoTendencia, hoyLocal());
-              localStorage.setItem(CLAVES.ultimaSemanaAuto, A.claveSemana(hoyLocal()));
-            } catch (e) { /* sin guardar */ }
-          } else {
-            programarReintentoAuto();
-          }
-          return publicado;
-        });
+      var r = A.aplicarTendenciasTMDb(
+        estado.fichas, resultado.tendencias, { semana: semanaActual() });
+      var primera = r.titulos.filter(function (t) {
+        return !t.respaldo && t.puesto === 1;
+      })[0];
+      var mensaje;
+      if (!r.coincidencias) {
+        mensaje = 'Ninguna de tu catálogo está en tendencia esta semana. ' +
+          'Quedaron ' + r.destacadas + ' destacadas de respaldo con logo y fondo.';
+      } else if (r.tendenciaReal && r.respaldo) {
+        mensaje = 'Destacadas listas: ' + r.tendenciaReal +
+          ' en tendencia' + (primera ? ' (puesto 1: ' + primera.titulo + ')' : '') +
+          ' y ' + r.respaldo + ' de respaldo.';
+      } else if (r.tendenciaReal) {
+        mensaje = 'Destacadas en tendencia listas: ' + r.destacadas +
+          ' (' + r.peliculas + ' películas · ' + r.series + ' series)' +
+          (primera ? '. Puesto 1: ' + primera.titulo + '.' : '.');
+      } else {
+        mensaje = 'Las de tendencia aún no tienen logo o fondo sin nombre. ' +
+          'Quedaron ' + r.destacadas + ' de respaldo.';
+      }
+      if (r.destacadas < 6) {
+        mensaje += ' Solo ' + r.destacadas +
+          ' destacadas: faltan logo/fondo en el catálogo.';
+      }
+      aviso('aviso-tmdb', mensaje, r.destacadas ? 'ok' : 'info');
+      if (opciones.automatico) aviso('aviso-automatico', mensaje, 'ok');
+      renderTodo();
+      return guardarEstado().then(function () { return true; });
     }).catch(function (error) {
+      ultimoErrorAutoCodigo = error.codigo || '';
       var mensajeError = error.codigo === 'clave-mala'
-        ? 'TMDb rechazó la clave. Revisa que la pegaste completa, sin espacios, y vuelve a guardarla.'
-        : 'Falló internet. Tus destacadas quedaron como estaban; reintento solo.';
-      if (opciones.publicar) {
-        avisoAutomatico(mensajeError, 'error');
-        if (error.codigo !== 'clave-mala') programarReintentoAuto();
-      }
+        ? 'TMDb rechazó la clave. Revísala en la sección 4.'
+        : error.codigo === 'cancelado'
+          ? 'Automático apagado. No se publicó nada.'
+          : 'Falló internet. Tus destacadas quedaron como estaban.';
+      if (opciones.automatico) avisoAutomatico(mensajeError, 'error');
       else aviso('aviso-tmdb', mensajeError, 'error');
       return false;
     }).then(function (ok) {
       trabajoTendencias = false;
+      soltarBloqueo();
       boton.disabled = false;
       boton.textContent = 'Actualizar destacadas con lo más visto en TMDb';
       return ok;
@@ -1810,6 +2212,7 @@
     reconstruirIndice();
 
     estado.listas = estado.listas.filter(function (l) { return l.id !== id; });
+    marcarCambioCatalogo();
     if (editorId && !buscarFicha(editorId)) cerrarEditor();
     guardarEstado();
     renderTodo();
@@ -1827,6 +2230,7 @@
       'Lo publicado en Supabase no se toca.')) return;
     estado.fichas = [];
     estado.listas = [];
+    marcarCambioCatalogo();
     indiceFichas = new Map();
     cerrarEditor();
     guardarEstado();
@@ -1836,103 +2240,94 @@
 
   /* ---------------- 6. Publicar ---------------- */
 
+  function descargarJson(nombre, datos) {
+    var blob = new Blob([JSON.stringify(datos, null, 2)],
+      { type: 'application/json' });
+    var enlace = document.createElement('a');
+    enlace.href = URL.createObjectURL(blob);
+    enlace.download = nombre;
+    document.body.appendChild(enlace);
+    enlace.click();
+    enlace.remove();
+    setTimeout(function () { URL.revokeObjectURL(enlace.href); }, 4000);
+  }
+
   function descargarCatalogo() {
     if (!estado.fichas.length) {
       aviso('aviso-publicar', 'Todavía no hay fichas para descargar. Importa tu lista en la sección 1.', 'error');
       return;
     }
-    aviso('aviso-publicar', 'Armando el archivo catalogo.json…', 'info');
     var catalogo = A.crearCatalogo(estado.fichas);
-    if (catalogo.fichas.length !== estado.fichas.length) {
-      publicando = false;
-      avisoAutomatico('No publiqué: salía incompleto. Tu app queda como estaba.', 'error');
-      return Promise.resolve(false);
+    if (!catalogo.fichas.length) {
+      aviso('aviso-publicar',
+        'Ninguna ficha tiene link reproducible. No descargué un catálogo vacío.', 'error');
+      return;
     }
-    var blob = new Blob([JSON.stringify(catalogo, null, 2)], { type: 'application/json' });
-    var enlace = document.createElement('a');
-    enlace.href = URL.createObjectURL(blob);
-    enlace.download = 'catalogo.json';
-    document.body.appendChild(enlace);
-    enlace.click();
-    enlace.remove();
-    setTimeout(function () { URL.revokeObjectURL(enlace.href); }, 4000);
+    descargarJson('catalogo.json', catalogo);
+    var omitidas = estado.fichas.length - catalogo.fichas.length;
     aviso('aviso-publicar',
-      'catalogo.json descargado con ' + catalogo.fichas.length + ' fichas.', 'ok');
+      'catalogo.json descargado con ' + catalogo.fichas.length + ' fichas.' +
+      (omitidas ? ' ' + omitidas + ' sin link no salieron.' : ''), 'ok');
   }
 
-  function normalizarFichaImportada(f, origen) {
-    function versiones(lista) {
-      return (lista || []).map(function (v) {
-        return {
-          etiqueta: v.etiqueta || '', link: v.link || '',
-          calidad: v.calidad || '', idioma: v.idioma || '', origen: origen
-        };
-      });
+  // tendencias.json de la semana: para actualizar destacadas
+  // SIN abrir el panel (formato exacto en el README).
+  function descargarTendencias() {
+    var tendencias = A.crearTendenciasJson(
+      estado.fichas, semanaActual(), new Date());
+    if (!tendencias.peliculas.length && !tendencias.series.length) {
+      aviso('aviso-publicar',
+        'Todavía no hay destacadas. Actualiza las destacadas en la sección 4.', 'error');
+      return;
     }
-    var ficha = {
-      id: f.id || A.hashId(f.tipo === 'serie' ? 'serie' : 'pelicula', f.titulo || '', f.anio),
-      tipo: f.tipo === 'serie' ? 'serie' : 'pelicula',
-      titulo: f.titulo || 'Sin título',
-      anio: f.anio || null,
-      portada: f.portada || '',
-      fondo: f.fondo || '',
-      logo: f.logo || '',
-      trailer: A.normalizarTrailerYoutube(f.trailer || '') || f.trailer || '',
-      _tipoManual: !!f._tipoManual,
-      _portadaManual: !!f._portadaManual,
-      _fondoManual: !!f._fondoManual,
-      _logoManual: !!f._logoManual || !!f.logo,
-      _trailerManual: !!f._trailerManual || !!f.trailer,
-      sinopsis: f.sinopsis || '',
-      generos: Array.isArray(f.generos) ? f.generos : [],
-      categoria: f.categoria || '',
-      tmdb_id: f.tmdb_id || null,
-      destacada: !!f.destacada,
-      _destacadaManual: !!(f._destacadaManual || f.destacadaManual) ||
-        (!!f.destacada && f.tendencia == null),
-      tendencia: (typeof f.tendencia === 'number' && f.tendencia > 0)
-        ? f.tendencia : null,
-      _fondoSinTextoTmdb: !!(f._fondoSinTextoTmdb || f.fondoSinTexto),
-      versiones: versiones(f.versiones),
-      temporadas: (f.temporadas || []).map(function (t) {
-        return {
-          numero: t.numero,
-          episodios: (t.episodios || []).map(function (e) {
-            return { numero: e.numero, titulo: e.titulo || '', versiones: versiones(e.versiones) };
-          })
-        };
-      })
-    };
-    return A.recalcularDestacada(ficha);
+    descargarJson('tendencias.json', tendencias);
+    aviso('aviso-publicar',
+      'tendencias.json descargado: ' + tendencias.peliculas.length +
+      ' películas y ' + tendencias.series.length + ' series, en orden de puesto.', 'ok');
   }
 
   function importarCatalogo() {
+    if (importando || trabajoTmdb || trabajoTendencias || publicando) {
+      aviso('aviso-publicar',
+        'Espera a que termine el trabajo en curso para importar el respaldo.', 'error');
+      return;
+    }
     var archivo = $('archivo-catalogo').files[0];
     if (!archivo) {
       aviso('aviso-publicar', 'Primero elige el archivo catalogo.json.', 'error');
       return;
     }
+    if (archivo.size > TOPE_LISTA_BYTES) {
+      aviso('aviso-publicar', 'Ese archivo pesa más de 100 MB. No parece un catalogo.json.', 'error');
+      return;
+    }
+    importando = true;
+    bloquearImportar(true);
     leerArchivo(archivo).then(function (texto) {
       var datos;
       try {
         datos = JSON.parse(texto);
       } catch (e) {
         aviso('aviso-publicar', 'Ese archivo no es un catalogo.json válido.', 'error');
-        return;
+        return null;
       }
-      if (!datos || !Array.isArray(datos.fichas)) {
-        aviso('aviso-publicar', 'Ese archivo no trae la lista de fichas del catálogo.', 'error');
-        return;
+      // Sanitizado campo por campo: un catalogo.json manipulado
+      // no ejecuta código, no mete links raros ni roba claves
+      // (cualquier campo extra, como una clave, se ignora).
+      var origen = 'catalogo-' + Date.now().toString(36);
+      var validado = A.validarCatalogoImportado(datos, origen);
+      if (!validado.ok) {
+        aviso('aviso-publicar',
+          validado.motivo === 'muy-grande'
+            ? 'Ese catálogo trae demasiadas fichas. No lo importé.'
+            : 'Ese archivo no trae fichas válidas con link. No lo importé.', 'error');
+        return null;
       }
       if (estado.fichas.length && !window.confirm(
         'Importar este catalogo.json reemplaza el catálogo actual (' +
         estado.fichas.length + ' fichas) por el del archivo (' +
-        datos.fichas.length + ' fichas). ¿Seguir?')) return;
-
-      var origen = 'catalogo-' + Date.now().toString(36);
-      estado.fichas = A.fusionarFichas(datos.fichas.map(function (f) {
-        return normalizarFichaImportada(f, origen);
-      }), []);
+        validado.fichas.length + ' fichas válidas). ¿Seguir?')) return null;
+      estado.fichas = A.fusionarFichas(validado.fichas, []);
       var entradas = 0;
       estado.fichas.forEach(function (f) { entradas += A.contarVersiones(f); });
       estado.listas = [{
@@ -1945,14 +2340,21 @@
       mostradas = 50;
       reconstruirIndice();
       renderTodo();
-      guardarEstado().then(function (guardado) {
+      marcarCambioCatalogo();
+      return guardarEstado().then(function (guardado) {
         aviso('aviso-publicar',
-          'Catálogo importado: ' + estado.fichas.length.toLocaleString('es-PE') + ' fichas.' +
-          (guardado ? '' : ' No se pudo guardar en este navegador; publícalo o descarga el respaldo antes de cerrar.'),
+          'Catálogo importado: ' + estado.fichas.length.toLocaleString('es-PE') +
+          ' fichas.' +
+          (validado.omitidas
+            ? ' ' + validado.omitidas + ' fichas sin link válido no entraron.' : '') +
+          (guardado ? '' : ' No se pudo guardar aquí; publícalo o descarga el respaldo.'),
           guardado ? 'ok' : 'error');
       });
     }).catch(function () {
       aviso('aviso-publicar', 'No pude leer ese archivo.', 'error');
+    }).then(function () {
+      importando = false;
+      bloquearImportar(false);
     });
   }
 
@@ -1978,20 +2380,149 @@
       return;
     }
     $('datos-app').hidden = false;
-    $('datos-app-texto').value =
-      'URL del proyecto: ' + datos.url + '\n' +
-      'Clave anon (pública, va en la app): ' + datos.anon + '\n' +
-      'Tabla: catalogo · Fila: id = 1 · Campo: datos\n' +
-      'Lectura: GET ' + datos.url + '/rest/v1/catalogo?id=eq.1&select=datos\n' +
-      'Cabeceras: apikey: <clave anon> · Authorization: Bearer <clave anon>';
+    $('datos-app-texto').value = [
+      'URL del proyecto: ' + datos.url,
+      'Clave anon (pública, va en la app): ' + datos.anon,
+      'Tabla: catalogo · Fila: id = 1 · Campo: datos',
+      'Lectura: GET ' + datos.url + '/rest/v1/catalogo?id=eq.1&select=datos',
+      'Cabeceras: apikey: <clave anon> · Authorization: Bearer <clave anon>'
+    ].join('\n');
+  }
+
+  /*
+   * Seguridad de publicación (modo compatible):
+   * - Hoy cualquiera con la clave anon puede publicar. Por eso el
+   *   link del panel es privado.
+   * - Con sesión de Erick (Supabase Auth, sección 6) el panel
+   *   publica con SU cuenta y la app sigue leyendo con anon.
+   * - Cuando Erick corra supabase-seguro.sql (pasos en README),
+   *   anon solo lee y solo su cuenta publica. Hasta entonces
+   *   todo sigue funcionando como antes, con aviso claro.
+   * La contraseña no se guarda; la sesión vive en esta pestaña.
+   */
+  function sesionSupabase() {
+    try {
+      return JSON.parse(sessionStorage.getItem(CLAVES.sesionSupabase) || 'null');
+    } catch (e) { return null; }
+  }
+
+  function pintarEstadoSesion() {
+    var caja = $('estado-sesion');
+    if (!caja) return;
+    var sesion = sesionSupabase();
+    caja.textContent = sesion && sesion.email
+      ? 'Sesión iniciada como ' + sesion.email + '. Publicas con tu cuenta.'
+      : 'Sin sesión: publicas en modo compatible (anon). Inicia sesión para publicar solo tú.';
+    $('btn-cerrar-sesion').hidden = !sesion;
+    $('btn-iniciar-sesion').hidden = !!sesion;
+  }
+
+  function guardarSesion(datos, email) {
+    sessionStorage.setItem(CLAVES.sesionSupabase, JSON.stringify({
+      email: email || (datos.user && datos.user.email) || '',
+      accessToken: datos.access_token,
+      refreshToken: datos.refresh_token,
+      vence: Date.now() + (datos.expires_in || 3600) * 1000
+    }));
+    pintarEstadoSesion();
+  }
+
+  function iniciarSesionSupabase() {
+    var datos = datosSupabase();
+    var email = $('supabase-email').value.trim();
+    var clave = $('supabase-clave').value;
+    if (!datos.url || !datos.anon) {
+      aviso('aviso-publicar', 'Falta la conexión de Supabase.', 'error');
+      return;
+    }
+    if (!email || !clave) {
+      aviso('aviso-publicar', 'Escribe tu correo y tu contraseña de Supabase.', 'error');
+      return;
+    }
+    var boton = $('btn-iniciar-sesion');
+    boton.disabled = true;
+    fetchConTimeout(datos.url + '/auth/v1/token?grant_type=password', {
+      method: 'POST',
+      headers: { 'apikey': datos.anon, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: email, password: clave })
+    }, 20000).then(function (respuesta) {
+      if (!respuesta.ok) {
+        var e = new Error('sesion'); e.codigo = 'sesion'; throw e;
+      }
+      return respuesta.json();
+    }).then(function (sesion) {
+      $('supabase-clave').value = '';
+      guardarSesion(sesion, email);
+      aviso('aviso-publicar',
+        'Sesión iniciada. Ya publicas con tu cuenta; la app sigue leyendo sola.', 'ok');
+    }).catch(function () {
+      aviso('aviso-publicar',
+        'No pude iniciar sesión. Revisa correo y contraseña, o crea tu usuario en Supabase (pasos en el README).', 'error');
+    }).then(function () { boton.disabled = false; });
+  }
+
+  function cerrarSesionSupabase() {
+    sessionStorage.removeItem(CLAVES.sesionSupabase);
+    pintarEstadoSesion();
+    aviso('aviso-publicar', 'Sesión cerrada en esta pestaña.', 'info');
+  }
+
+  // Token para publicar: el de la sesión si hay (refrescado si
+  // venció); si no, anon en modo compatible.
+  function tokenPublicacion(datos) {
+    var sesion = sesionSupabase();
+    if (!sesion || !sesion.accessToken) return Promise.resolve(datos.anon);
+    if (sesion.vence && Date.now() < sesion.vence - 60000) {
+      return Promise.resolve(sesion.accessToken);
+    }
+    if (!sesion.refreshToken) return Promise.resolve(datos.anon);
+    return fetchConTimeout(datos.url + '/auth/v1/token?grant_type=refresh_token', {
+      method: 'POST',
+      headers: { 'apikey': datos.anon, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: sesion.refreshToken })
+    }, 20000).then(function (respuesta) {
+      if (!respuesta.ok) throw new Error('refresh');
+      return respuesta.json();
+    }).then(function (nueva) {
+      guardarSesion(nueva, sesion.email);
+      return nueva.access_token;
+    }).catch(function () {
+      sessionStorage.removeItem(CLAVES.sesionSupabase);
+      pintarEstadoSesion();
+      return datos.anon;
+    });
   }
 
   var publicando = false;
 
+  function ultimoPublicado() {
+    try {
+      return JSON.parse(localStorage.getItem(CLAVES.ultimoPublicado) || 'null');
+    } catch (e) { return null; }
+  }
+
+  /*
+   * Publicar completo o nada, verificando la subida:
+   * - no publica mientras importa/TMDb trabaja (salvo paso interno
+   *   de la vía rápida, ya con destacadas listas);
+   * - solo fichas reproducibles, conteo exacto;
+   * - un catálogo chico viejo (28 fichas) nunca pisa el grande;
+   * - tras subir, lee de vuelta y comprueba conteo y fecha;
+   * - nunca queda trabado: timeout y botones siempre se sueltan.
+   */
   function publicarSupabase(opciones) {
     opciones = (opciones && typeof opciones === 'object' && !opciones.type)
       ? opciones : {};
     if (publicando) return Promise.resolve(false);
+    if (otraPestanaGuardo) {
+      avisoAutomatico('Otra pestaña guardó cambios. Recarga esta antes de publicar.', 'error');
+      return Promise.resolve(false);
+    }
+    if ((trabajoTmdb || trabajoTendencias || importando) && !opciones.interno) {
+      aviso('aviso-publicar',
+        'Espera a que termine el trabajo en curso. No publico a medias.', 'info');
+      return Promise.resolve(false);
+    }
     var datos = datosSupabase();
     if (!/^https?:\/\//i.test(datos.url) || !datos.anon) {
       var faltaConexion = 'Faltan la URL o la clave anon de Supabase.';
@@ -1999,8 +2530,10 @@
       aviso('aviso-publicar', faltaConexion, 'error');
       return Promise.resolve(false);
     }
-    if (!estado.fichas.length) {
-      var sinFichas = 'Todavía no hay fichas para publicar. Importa tu lista en la sección 1.';
+    var catalogo = A.crearCatalogo(estado.fichas);
+    var reproducibles = estado.fichas.filter(A.esReproducible).length;
+    if (!catalogo.fichas.length || catalogo.fichas.length !== reproducibles) {
+      var sinFichas = 'No hay fichas con link para publicar. Importa tu lista en la sección 1.';
       if (opciones.automatico) avisoAutomatico(sinFichas, 'info');
       aviso('aviso-publicar', sinFichas, 'error');
       return Promise.resolve(false);
@@ -2014,51 +2547,64 @@
         importando: importando
       });
       if (!permiso.puede) {
-        cantidadAutoAlEmpezar = null;
-        avisoAutomatico(permiso.motivo === 'trabajando'
-          ? 'TMDb sigue trabajando. No publico a medias; al terminar se publica solo.'
-          : 'No publiqué: el catálogo cambió. Se publica completo al terminar TMDb.', 'info');
+        avisoAutomatico('No publiqué: el catálogo cambió o sigue trabajando.', 'info');
         return Promise.resolve(false);
       }
+    }
+    // Nunca pisar el catálogo grande con uno chico viejo.
+    var ultimo = ultimoPublicado();
+    if (ultimo && ultimo.cantidad >= 100 &&
+        catalogo.fichas.length < ultimo.cantidad * 0.5) {
+      if (opciones.automatico) {
+        avisoAutomatico(
+          'No publiqué: este catálogo es mucho más chico que el publicado (' +
+          catalogo.fichas.length + ' contra ' + ultimo.cantidad + ').', 'error');
+        return Promise.resolve(false);
+      }
+      if (!window.confirm(
+        'Ojo: vas a publicar ' + catalogo.fichas.length +
+        ' fichas y lo publicado tenía ' + ultimo.cantidad +
+        '. ¿Seguro que este catálogo chico reemplaza al grande?')) {
+        return Promise.resolve(false);
+      }
+    }
+    if (!adquirirBloqueo('publicar')) {
+      avisoAutomatico('Otra pestaña del panel está trabajando. Espera.', 'error');
+      return Promise.resolve(false);
     }
     publicando = true;
     try {
       localStorage.setItem(CLAVES.supabaseUrl, datos.url);
       localStorage.setItem(CLAVES.supabaseAnon, datos.anon);
     } catch (e) { /* sin guardar */ }
-
-    var catalogo = A.crearCatalogo(estado.fichas);
-    if (catalogo.fichas.length !== estado.fichas.length) {
-      avisoAutomatico('No publiqué: salía incompleto. Tu app queda como estaba.', 'error');
-      return Promise.resolve(false);
-    }
     var boton = $('btn-publicar');
     boton.disabled = true;
     boton.textContent = 'Publicando…';
-    aviso('aviso-publicar', 'Subiendo el catálogo a Supabase…', 'info');
+    aviso('aviso-publicar', 'Subiendo el catálogo completo…', 'info');
+    var omitidas = estado.fichas.length - catalogo.fichas.length;
 
-    function subir(intento) {
-      return fetch(datos.url + '/rest/v1/catalogo?on_conflict=id', {
-      method: 'POST',
-      headers: {
-        'apikey': datos.anon,
-        'Authorization': 'Bearer ' + datos.anon,
-        'Content-Type': 'application/json',
-        'Prefer': 'resolution=merge-duplicates,return=representation'
-      },
-      body: JSON.stringify({
-        id: 1,
-        datos: catalogo,
-        actualizado: catalogo.actualizado
-      })
-      }).catch(function () {
-        var eRed = new Error('red'); eRed.codigo = 'red'; throw eRed;
-      }).then(function (respuesta) {
+    function subir(token, intento) {
+      return fetchConTimeout(datos.url + '/rest/v1/catalogo?on_conflict=id', {
+        method: 'POST',
+        headers: {
+          'apikey': datos.anon,
+          'Authorization': 'Bearer ' + token,
+          'Content-Type': 'application/json',
+          'Prefer': 'resolution=merge-duplicates,return=minimal'
+        },
+        body: JSON.stringify({
+          id: 1,
+          datos: catalogo,
+          actualizado: catalogo.actualizado
+        })
+      }, 120000).then(function (respuesta) {
         if (!respuesta.ok) {
           return respuesta.text().then(function (detalle) {
-            var eHttp = new Error('Supabase respondió ' + respuesta.status + ': ' +
-              detalle.slice(0, 300));
-            eHttp.codigo = respuesta.status >= 500 ? 'servidor' : 'http';
+            var eHttp = new Error('Supabase respondió ' + respuesta.status);
+            eHttp.codigo = respuesta.status >= 500 ? 'servidor'
+              : (respuesta.status === 401 || respuesta.status === 403)
+                ? 'sin-permiso' : 'http';
+            eHttp.detalle = detalle.slice(0, 200);
             throw eHttp;
           });
         }
@@ -2067,35 +2613,71 @@
         if (A.debeReintentar(error.codigo, intento)) {
           aviso('aviso-publicar', 'Falló internet, reintentando solo…', 'info');
           return dormir(A.esperaReintentoMs(intento)).then(function () {
-            return subir(intento + 1);
+            return subir(token, intento + 1);
           });
         }
         throw error;
       });
     }
-    return subir(0).then(function () {
+
+    function verificar() {
+      return fetchConTimeout(
+        datos.url + '/rest/v1/catalogo?id=eq.1&select=actualizado,datos',
+        { headers: {
+            'apikey': datos.anon,
+            'Authorization': 'Bearer ' + datos.anon
+        } }, 60000
+      ).then(function (respuesta) {
+        if (!respuesta.ok) throw new Error('verificar');
+        return respuesta.json();
+      }).then(function (filas) {
+        var fila = filas && filas[0];
+        var cantidad = fila && fila.datos && Array.isArray(fila.datos.fichas)
+          ? fila.datos.fichas.length : -1;
+        if (cantidad !== catalogo.fichas.length ||
+            !fila.datos || fila.datos.actualizado !== catalogo.actualizado) {
+          var e = new Error('verificacion');
+          e.codigo = 'verificacion';
+          throw e;
+        }
+        return true;
+      });
+    }
+
+    return tokenPublicacion(datos).then(function (token) {
+      return subir(token, 0);
+    }).then(verificar).then(function () {
+      try {
+        localStorage.setItem(CLAVES.ultimoPublicado, JSON.stringify({
+          cantidad: catalogo.fichas.length,
+          fecha: catalogo.actualizado,
+          semana: semanaActual()
+        }));
+      } catch (e) { /* sin guardar */ }
       mostrarDatosApp();
-      var mensaje = 'Listo: catálogo completo publicado (' +
-        catalogo.fichas.length.toLocaleString('es-PE') + ' fichas). Tu app lo baja sola.';
+      var mensaje = 'Listo: catálogo completo publicado y verificado (' +
+        catalogo.fichas.length.toLocaleString('es-PE') + ' fichas). Tu app lo baja sola.' +
+        (omitidas ? ' ' + omitidas + ' sin link no salieron.' : '');
       aviso('aviso-publicar', mensaje, 'ok');
       if (opciones.automatico) avisoAutomatico(mensaje, 'ok');
       return true;
     }).catch(function (error) {
-      var mensaje = 'No se pudo publicar. Revisa tu internet e inténtalo otra vez.\nDetalle: ' + error.message;
+      var mensaje = error.codigo === 'sin-permiso'
+        ? 'Supabase no dejó publicar. Inicia sesión con tu cuenta en la sección 6.'
+        : error.codigo === 'verificacion'
+          ? 'Subió pero no pude verificarlo. Revisa tu internet y publica otra vez.'
+          : 'No se pudo publicar. Revisa tu internet e inténtalo otra vez.';
       aviso('aviso-publicar', mensaje, 'error');
-      if (opciones.automatico) {
-        avisoAutomatico('No pude publicar. Reintento solo en un minuto.', 'error');
-      }
+      if (opciones.automatico) avisoAutomatico(mensaje, 'error');
       return false;
     }).then(function (ok) {
       publicando = false;
+      soltarBloqueo();
       boton.disabled = false;
       boton.innerHTML = icono('publicar') + 'Publicar catálogo ahora';
       return ok;
     });
   }
-
-  /* ---------------- Eventos ---------------- */
 
   function conectarEventos() {
     document.querySelectorAll('.pasos button[data-seccion]').forEach(function (boton) {
@@ -2141,6 +2723,7 @@
         if (ficha) {
           ficha._destacadaManual = !ficha._destacadaManual;
           A.recalcularDestacada(ficha);
+          marcarCambioCatalogo();
           guardarEstado();
           renderTodo();
         }
@@ -2199,6 +2782,10 @@
     $('btn-tmdb-buscar').addEventListener('click', buscarPortadas);
     $('btn-tmdb-logo-trailer').addEventListener('click', buscarLogoTrailer);
     $('btn-tmdb-tendencias').addEventListener('click', function () {
+      if (secuenciaEnCurso) {
+        aviso('aviso-tmdb', 'El automático está trabajando. Espera a que termine.', 'info');
+        return;
+      }
       if (trabajoTmdb) {
         aviso('aviso-tmdb', 'Espera a que termine la búsqueda en curso y luego actualiza las destacadas.', 'info');
         return;
@@ -2214,7 +2801,8 @@
         intentarAutoTendenciaAlAbrir();
       } else {
         autoPublicarAlTerminarTmdb = false;
-        avisoAutomatico('Actualización automática apagada. Las destacadas y la publicación quedan a mano.', 'info');
+        detenerAutomatico(); // se apaga a mitad: para y no publica
+        avisoAutomatico('Automático apagado. Se detuvo lo que estaba haciendo.', 'info');
       }
     });
     $('btn-tmdb-pausa').addEventListener('click', alternarPausaTmdb);
@@ -2227,6 +2815,9 @@
     $('btn-borrar-todo').addEventListener('click', borrarTodo);
 
     $('btn-descargar').addEventListener('click', descargarCatalogo);
+    $('btn-descargar-tendencias').addEventListener('click', descargarTendencias);
+    $('btn-iniciar-sesion').addEventListener('click', iniciarSesionSupabase);
+    $('btn-cerrar-sesion').addEventListener('click', cerrarSesionSupabase);
     $('btn-importar-catalogo').addEventListener('click', importarCatalogo);
     $('btn-guardar-supabase').addEventListener('click', guardarDatosSupabase);
     $('btn-publicar').addEventListener('click', publicarSupabase);
@@ -2249,29 +2840,11 @@
   }
 
   window.addEventListener('online', function () {
-    if (autoTendenciaActiva()) intentarAutoTendenciaAlAbrir(true);
+    // Al volver internet: solo si falta algo o toca semana nueva.
+    if (autoTendenciaActiva()) intentarAutoTendenciaAlAbrir();
   });
 
   /* ---------------- Inicio ---------------- */
-
-  function cargarConfigOpcional() {
-    // Si existe un config.js junto al panel (ver config.ejemplo.js), se usa
-    // solo para prellenar Supabase cuando este navegador aún no tiene datos.
-    var script = document.createElement('script');
-    script.src = 'config.js';
-    script.onload = function () {
-      var config = window.CONFIG_PANEL || {};
-      if (config.supabaseUrl && !$('supabase-url').value) {
-        $('supabase-url').value = config.supabaseUrl;
-      }
-      if (config.supabaseAnonKey && !$('supabase-anon').value) {
-        $('supabase-anon').value = config.supabaseAnonKey;
-      }
-      mostrarDatosApp();
-    };
-    script.onerror = function () { /* sin config.js no pasa nada */ };
-    document.body.appendChild(script);
-  }
 
   function iniciar() {
     conectarEventos();
@@ -2291,8 +2864,8 @@
       || configPanel.supabaseAnonKey || '';
     pintarEstadoClave();
     pintarInterruptorAuto();
+    pintarEstadoSesion();
     mostrarDatosApp();
-    cargarConfigOpcional();
 
     idbLeer().then(function (guardado) {
       if (guardado && Array.isArray(guardado.fichas)) {

@@ -41,6 +41,43 @@
     return clave;
   }
 
+  // Clave de comparación TMDb/tendencias: además de claveTitulo,
+  // iguala formas de secuela («Duna 3» = «Duna: parte tres»,
+  // «Avengers Doomsday» = «Avengers: Doomsday») sin tocar la
+  // agrupación del catálogo.
+  var NUMEROS_PALABRA = {
+    uno: '1', una: '1', dos: '2', tres: '3', cuatro: '4', cinco: '5',
+    seis: '6', siete: '7', ocho: '8', nueve: '9', diez: '10',
+    one: '1', two: '2', three: '3', four: '4', five: '5',
+    ii: '2', iii: '3', iv: '4', v: '5', vi: '6', vii: '7', viii: '8'
+  };
+  function claveComparacion(titulo) {
+    var palabras = claveTitulo(titulo).split(' ').filter(Boolean)
+      .filter(function (w) {
+        return ['parte', 'part', 'capitulo', 'chapter', 'episodio',
+          'episode'].indexOf(w) === -1;
+      })
+      .map(function (w) { return NUMEROS_PALABRA[w] || w; });
+    return palabras.join(' ');
+  }
+
+  function esLinkReproducible(link) {
+    return /^https?:\/\/[^\s]+$/i.test(String(link || '').trim());
+  }
+  function esReproducible(ficha) {
+    if (!ficha) return false;
+    if ((ficha.versiones || []).some(function (v) {
+      return esLinkReproducible(v && v.link);
+    })) return true;
+    return (ficha.temporadas || []).some(function (t) {
+      return (t.episodios || []).some(function (e) {
+        return (e.versiones || []).some(function (v) {
+          return esLinkReproducible(v && v.link);
+        });
+      });
+    });
+  }
+
   // Cede el hilo para que el navegador pinte el progreso y no mate la pestaña.
   function cederHilo() {
     return new Promise(function (resolve) { setTimeout(resolve, 0); });
@@ -162,8 +199,9 @@
       episodioPrimero: true },
     // T1 E2 / T01E02 / T1 C2
     { regex: /\bT(\d{1,2})[\s._-]?(?:EP|E|C)(\d{1,3})\b/i },
-    // 1x02 (sin comerse resoluciones tipo 1920x1080)
-    { regex: /\b(\d{1,2})x(\d{1,3})\b/i },
+    // 1x02 (sin comerse resoluciones tipo 1920x1080 ni títulos
+    // como «4x4»: exige un título con letras antes del patrón)
+    { regex: /\b(\d{1,2})x(\d{1,3})\b/i, exigeTituloAntes: true },
     // Solo episodio, temporada 1 por defecto:
     // Nombre Capitulo 5 / Nombre Episodio 5 / Nombre Cap. 05 / Nombre EP05
     { regex: /\b(?:episodio|episode|capitulo|capítulo|cap|ep)\s*\.?\s*(\d{1,3})\b/i,
@@ -182,7 +220,7 @@
       var m = patron.regex.exec(texto);
       if (!m) continue;
       if (patron.exigeTituloAntes &&
-          !/[a-záéíóúñ0-9]/i.test(texto.slice(0, m.index))) continue;
+          !/[a-záéíóúñ]/i.test(texto.slice(0, m.index))) continue;
       if (patron.soloEpisodio) {
         return {
           temporada: 1,
@@ -330,10 +368,19 @@
   // en la ruta del link estilo Xtream (/series/... contra /movie/...).
   // Devuelve 'serie', 'pelicula' o null si no hay pista clara. Un grupo
   // mixto ("Películas y Series") no decide: manda el título.
-  function detectarTipoPorPistas(grupo, link, tipoLista) {
+  // Tipo EXPLÍCITO de la lista (atributo type/tvg-type): manda sobre
+  // la ruta del link (/series/), el grupo y hasta el patrón 1x02
+  // del título. Sin atributo claro devuelve null.
+  function detectarTipoExplicito(tipoLista) {
     var atributo = claveTitulo(tipoLista);
     if (/\b(series?|tv|shows?|telenovelas?)\b/.test(atributo)) return 'serie';
     if (/\b(peliculas?|movies?|films?|cine)\b/.test(atributo)) return 'pelicula';
+    return null;
+  }
+
+  function detectarTipoPorPistas(grupo, link, tipoLista) {
+    var explicito = detectarTipoExplicito(tipoLista);
+    if (explicito) return explicito;
 
     var ruta = '';
     try { ruta = new URL(link || '').pathname; } catch (e) { ruta = String(link || ''); }
@@ -576,6 +623,60 @@
   // Índices por ficha para no recorrer versiones/episodios en cada entrada.
   // Viven solo durante una agrupación/fusión (WeakMap local), así nunca
   // quedan viejos si después el editor borra versiones.
+  function numeroEntero(valor, defecto) {
+    var n = parseInt(valor, 10);
+    return isFinite(n) && n > 0 ? n : (defecto || 1);
+  }
+
+  // Junta temporadas/episodios duplicados (mismo número, aunque uno
+  // venga como texto «1» y otro como 1) sin perder versiones:
+  // antes el índice pisaba la primera temporada y sus episodios
+  // quedaban duplicados o fuera al publicar.
+  function consolidarTemporadas(ficha) {
+    var porTemporada = new Map();
+    (ficha.temporadas || []).forEach(function (temporada) {
+      var nT = numeroEntero(temporada && temporada.numero, 1);
+      var destinoT = porTemporada.get(nT);
+      if (!destinoT) {
+        destinoT = { numero: nT, episodios: [], _porEpisodio: new Map() };
+        porTemporada.set(nT, destinoT);
+      }
+      ((temporada && temporada.episodios) || []).forEach(function (episodio) {
+        var nE = numeroEntero(episodio && episodio.numero, 1);
+        var destinoE = destinoT._porEpisodio.get(nE);
+        if (!destinoE) {
+          destinoE = {
+            numero: nE,
+            titulo: (episodio && episodio.titulo) || ('Episodio ' + nE),
+            versiones: [], _links: new Set()
+          };
+          destinoT._porEpisodio.set(nE, destinoE);
+          destinoT.episodios.push(destinoE);
+        }
+        if ((!destinoE.titulo || /^Episodio \d+$/.test(destinoE.titulo)) &&
+            episodio && episodio.titulo &&
+            !/^Episodio \d+$/.test(episodio.titulo)) {
+          destinoE.titulo = episodio.titulo;
+        }
+        ((episodio && episodio.versiones) || []).forEach(function (v) {
+          if (v && v.link && !destinoE._links.has(v.link)) {
+            destinoE._links.add(v.link);
+            destinoE.versiones.push(v);
+          }
+        });
+      });
+    });
+    ficha.temporadas = Array.from(porTemporada.values())
+      .sort(function (a, b) { return a.numero - b.numero; })
+      .map(function (t) {
+        t.episodios.sort(function (a, b) { return a.numero - b.numero; });
+        t.episodios.forEach(function (e) { delete e._links; });
+        delete t._porEpisodio;
+        return t;
+      });
+    return ficha;
+  }
+
   function crearIndices() {
     var porFicha = new WeakMap();
     function indiceDe(ficha) {
@@ -588,12 +689,12 @@
         (ficha.temporadas || []).forEach(function (temporada) {
           var episodios = new Map();
           (temporada.episodios || []).forEach(function (episodio) {
-            episodios.set(episodio.numero, {
+            episodios.set(numeroEntero(episodio.numero, 1), {
               episodio: episodio,
               links: new Set((episodio.versiones || []).map(function (v) { return v.link; }))
             });
           });
-          indice.temporadas.set(temporada.numero, { temporada: temporada, episodios: episodios });
+          indice.temporadas.set(numeroEntero(temporada.numero, 1), { temporada: temporada, episodios: episodios });
         });
         porFicha.set(ficha, indice);
       }
@@ -607,7 +708,10 @@
         ficha.versiones.push(version);
         return true;
       },
+      reiniciar: function (ficha) { porFicha.delete(ficha); },
       obtenerEpisodio: function (ficha, nTemporada, nEpisodio, tituloEpisodio) {
+        nTemporada = numeroEntero(nTemporada, 1);
+        nEpisodio = numeroEntero(nEpisodio, 1);
         var indice = indiceDe(ficha);
         var entradaTemporada = indice.temporadas.get(nTemporada);
         if (!entradaTemporada) {
@@ -662,6 +766,7 @@
   }
 
   function ordenarYEtiquetarFicha(ficha) {
+    consolidarTemporadas(ficha);
     etiquetarVersiones(ficha.versiones || []);
     (ficha.temporadas || []).sort(function (x, y) { return x.numero - y.numero; });
     (ficha.temporadas || []).forEach(function (temporada) {
@@ -699,14 +804,21 @@
     var fichas = [];
     var indices = crearIndices();
 
-    function obtenerFicha(tipo, titulo, clave, anio, categoria, logo) {
-      var claveFicha = tipo + '|' + clave + '|' + (anio || '');
+    function obtenerFicha(tipo, titulo, clave, anio, categoria, logo, explicito) {
+      // Película: mismo nombre y distinto año = fichas separadas.
+      // Serie: las temporadas pueden traer años distintos y es la
+      // misma serie; no se parte por año (queda el año más viejo).
+      var claveFicha = tipo === 'serie'
+        ? tipo + '|' + clave
+        : tipo + '|' + clave + '|' + (anio || '');
       var ficha = fichasPorClave.get(claveFicha);
       if (!ficha) {
         ficha = nuevaFicha(tipo, titulo, anio, categoria, logo);
         fichasPorClave.set(claveFicha, ficha);
         fichas.push(ficha);
       }
+      if (anio && (!ficha.anio || anio < ficha.anio)) ficha.anio = anio;
+      if (explicito) ficha._tipoExplicito = true;
       if (!ficha.portada && logo) ficha.portada = logo;
       return ficha;
     }
@@ -716,15 +828,18 @@
         (entradas || []).forEach(function (entrada) {
           if (!entrada.link) return;
           var analisis = analizarTitulo(entrada.tituloOriginal);
+          var explicito = detectarTipoExplicito(entrada.tipoLista);
           var pista = detectarTipoPorPistas(
             entrada.grupo, entrada.link, entrada.tipoLista);
-          // El patrón de episodio en el título manda; si no hay, manda
-          // la pista de grupo/link/atributo. Sin pista: película.
-          var tipo = analisis.esSerie ? 'serie' : (pista || 'pelicula');
+          // El tipo EXPLÍCITO manda sobre todo (ruta /series/,
+          // grupo y patrón 1x02). Sin explícito, el patrón de
+          // episodio manda; si no hay, la pista. Sin pista: película.
+          var tipo = explicito || (analisis.esSerie ? 'serie' : (pista || 'pelicula'));
           analizados.push({
             entrada: entrada,
             analisis: analisis,
             tipo: tipo,
+            explicito: !!explicito,
             seriePorPista: tipo === 'serie' && !analisis.esSerie,
             clave: claveTitulo(analisis.titulo)
           });
@@ -740,7 +855,12 @@
           if (!item.seriePorPista) return;
           var partes = item.analisis.titulo.split(/\s+[-–—]\s+|\s*:\s+/);
           if (partes.length > 1 && partes[0].trim() && partes[1].trim()) {
-            item.analisis.tituloEpisodio = partes.slice(1).join(' - ').trim();
+            var sufijo = partes.slice(1).join(' - ').trim();
+            // «Nombre - 02»: el sufijo numérico ES el episodio,
+            // no depende del orden en que venga la lista.
+            var mSufijo = sufijo.match(/^(?:episodio|capitulo|cap|ep|e)?\s*\.?\s*(\d{1,3})$/i);
+            if (mSufijo) item.analisis.episodio = parseInt(mSufijo[1], 10);
+            item.analisis.tituloEpisodio = sufijo;
             item.analisis.titulo = partes[0].trim();
             item.clave = claveTitulo(item.analisis.titulo);
           }
@@ -800,12 +920,12 @@
           var entrada = item.entrada;
           var a = item.analisis;
           var anio = a.anio;
-          if (!anio) {
+          if (!anio && item.tipo !== 'serie') {
             var anios = aniosPorTitulo.get(item.tipo + '|' + item.clave);
             if (anios && anios.size === 1) anio = anios.values().next().value;
           }
           var categoria = limpiarCategoria(entrada.grupo, item.tipo);
-          var ficha = obtenerFicha(item.tipo, a.titulo, item.clave, anio, categoria, entrada.logo);
+          var ficha = obtenerFicha(item.tipo, a.titulo, item.clave, anio, categoria, entrada.logo, item.explicito);
           var version = nuevaVersion(a, entrada.link, origen);
           if (item.tipo === 'pelicula') {
             indices.agregarVersionPelicula(ficha, version);
@@ -908,7 +1028,11 @@
 
     function buscarCoincidencia(nueva, esExistente) {
       var candidatas = (indicePorTitulo.get(claveTitulo(nueva.titulo)) || [])
-        .filter(function (f) { return aniosCompatibles(f.anio, nueva.anio); });
+        .filter(function (f) {
+          // Serie con serie: el año puede cambiar por temporada.
+          if (f.tipo === 'serie' && nueva.tipo === 'serie') return true;
+          return aniosCompatibles(f.anio, nueva.anio);
+        });
       if (!candidatas.length) return null;
       // Preferencia: año exacto y mismo tipo; luego año exacto aunque
       // el tipo difiera (ficha mal clasificada); luego tipo igual.
@@ -923,13 +1047,19 @@
       // Al consolidar lo ya guardado no se juntan fichas de años
       // distintos ni una sin año con otra con año: eso ya estaba
       // separado en el catálogo y puede ser otra película.
-      if (esExistente && (mejor.anio || null) !== (nueva.anio || null)) {
-        return null;
+      if (esExistente && !(mejor.tipo === 'serie' && nueva.tipo === 'serie')) {
+        var ambosAnios = mejor.anio && nueva.anio;
+        // Años distintos presentes: son obras distintas.
+        if (ambosAnios && mejor.anio !== nueva.anio) return null;
+        // Mismo tipo y uno sin año: ya estaba separado, se respeta.
+        // Tipo distinto (duplicado película+serie): se consolida.
+        if (!ambosAnios && (mejor.anio || null) !== (nueva.anio || null) &&
+            mejor.tipo === nueva.tipo) return null;
       }
       // Sin año y con varios años distintos en juego no se adivina:
       // la ficha sin año queda aparte, como en la agrupación.
       var aniosDistintos = new Set(candidatas.map(function (f) { return f.anio || null; }));
-      if (!nueva.anio && aniosDistintos.size > 1 &&
+      if (!nueva.anio && nueva.tipo !== 'serie' && aniosDistintos.size > 1 &&
           (mejor.anio || null) !== null) return null;
       return mejor;
     }
@@ -941,10 +1071,17 @@
     function normalizarEstructura(ficha) {
       ficha.versiones = ficha.versiones || [];
       ficha.temporadas = ficha.temporadas || [];
+      consolidarTemporadas(ficha);
+      // Consolidar crea objetos nuevos: el índice viejo apuntaría
+      // a temporadas huérfanas y los episodios nuevos se perderían.
+      indices.reiniciar(ficha);
       if (ficha.tipo === 'serie') {
         if (ficha.versiones.length) {
           var sueltas = ficha.versiones;
           ficha.versiones = [];
+          // Índice nuevo: si el viejo ya conocía estos links,
+          // re-agregarlos devolvía «duplicado» y se PERDÍAN.
+          indices.reiniciar(ficha);
           sueltas.forEach(function (v) {
             var entrada = indices.obtenerEpisodio(ficha, 1, 1, 'Episodio 1');
             indices.agregarVersionEpisodio(entrada, v);
@@ -962,6 +1099,7 @@
           });
           ficha.temporadas = [];
           ficha.versiones = [];
+          indices.reiniciar(ficha); // idem: no perder versiones
           todas.forEach(function (v) {
             indices.agregarVersionPelicula(ficha, v);
           });
@@ -974,7 +1112,11 @@
     // evidencia clara: temporadas con episodios, o categoría que
     // dice Series. Se corrige salvo corrección manual de tipo.
     function repararFichaGuardada(ficha) {
-      if (!ficha || ficha._tipoManual) return ficha;
+      // Tipo manual o explícito de la lista: manda, no se repara.
+      if (!ficha || ficha._tipoManual || ficha._tipoExplicito) {
+        if (ficha) normalizarEstructura(ficha);
+        return ficha;
+      }
       var tieneEpisodios = (ficha.temporadas || []).some(function (t) {
         return (t.episodios || []).length > 0;
       });
@@ -1008,17 +1150,29 @@
       normalizarEstructura(ficha);
     }
 
+    var idsUsados = new Set();
     function fusionarUna(nueva, esExistente) {
       repararFichaGuardada(nueva);
       var destino = buscarCoincidencia(nueva, esExistente);
       if (!destino) {
         normalizarEstructura(nueva);
+        // ID repetido (importado manipulado o choque): se regenera
+        // para que una ficha no tape a la otra en el panel.
+        if (!nueva.id || idsUsados.has(nueva.id)) {
+          var baseId = hashId(nueva.tipo, nueva.titulo, nueva.anio);
+          var candidato = baseId;
+          var n = 2;
+          while (idsUsados.has(candidato)) candidato = baseId + '-' + (n++);
+          nueva.id = candidato;
+        }
+        idsUsados.add(nueva.id);
         resultado.push(nueva);
         registrar(nueva);
         return;
       }
       if (destino.tipo !== nueva.tipo) {
-        if (destino._tipoManual && !nueva._tipoManual) {
+        if ((destino._tipoManual || destino._tipoExplicito) &&
+            !nueva._tipoManual && !nueva._tipoExplicito) {
           // Corrección manual guardada: manda el tipo de destino y
           // lo nuevo se suma en esa estructura.
           normalizarEstructura(destino);
@@ -1026,9 +1180,14 @@
           // La clasificación nueva (o manual) corrige la guardada.
           cambiarTipo(destino, nueva.tipo);
           if (nueva._tipoManual) destino._tipoManual = true;
+          if (nueva._tipoExplicito) destino._tipoExplicito = true;
         }
       }
-      if (!destino.anio && nueva.anio) destino.anio = nueva.anio;
+      if (nueva.anio && (!destino.anio ||
+          (destino.tipo === 'serie' && nueva.anio < destino.anio))) {
+        destino.anio = nueva.anio;
+      }
+      if (nueva._tipoExplicito) destino._tipoExplicito = true;
       if (!destino.portada && nueva.portada) {
         destino.portada = nueva.portada;
         if (nueva._portadaManual) destino._portadaManual = true;
@@ -1047,7 +1206,14 @@
         destino.trailer = nueva.trailer;
         if (nueva._trailerManual) destino._trailerManual = true;
       }
-      if (!destino.sinopsis && nueva.sinopsis) destino.sinopsis = nueva.sinopsis;
+      // Sinopsis manual manda: no la pisa una importada/TMDb.
+      if (nueva._sinopsisManual && !destino._sinopsisManual) {
+        destino.sinopsis = nueva.sinopsis || '';
+        destino._sinopsisManual = true;
+      } else if (!destino.sinopsis && nueva.sinopsis &&
+          !destino._sinopsisManual) {
+        destino.sinopsis = nueva.sinopsis;
+      }
       if ((!destino.generos || !destino.generos.length) && nueva.generos && nueva.generos.length) {
         destino.generos = nueva.generos.slice();
       }
@@ -1134,6 +1300,7 @@
         for (var i = desde; i < hasta && i < nuevas.length; i++) fusionarUna(nuevas[i]);
       },
       terminar: function () {
+        resultado.forEach(function (ficha) { consolidarTemporadas(ficha); });
         listasSucias.forEach(function (lista) { etiquetarVersiones(lista); });
         fichasSucias.forEach(function (ficha) {
           (ficha.temporadas || []).sort(function (x, y) { return x.numero - y.numero; });
@@ -1267,11 +1434,36 @@
     };
   }
 
+  // Solo fichas reproducibles (link http/https): una ficha sin
+  // link no se publica como si se pudiera ver. Las versiones sin
+  // link válido y los episodios que queden vacíos tampoco salen.
   function crearCatalogo(fichas) {
+    var publicables = (fichas || []).filter(esReproducible)
+      .map(function (f) {
+        var copia = fichaPublicable(f);
+        copia.versiones = copia.versiones.filter(function (v) {
+          return esLinkReproducible(v.link);
+        });
+        copia.temporadas = copia.temporadas.map(function (t) {
+          return {
+            numero: numeroEntero(t.numero, 1),
+            episodios: t.episodios.map(function (e) {
+              return {
+                numero: numeroEntero(e.numero, 1),
+                titulo: e.titulo,
+                versiones: e.versiones.filter(function (v) {
+                  return esLinkReproducible(v.link);
+                })
+              };
+            }).filter(function (e) { return e.versiones.length; })
+          };
+        }).filter(function (t) { return t.episodios.length; });
+        return copia;
+      });
     return {
       version: 1,
       actualizado: new Date().toISOString(),
-      fichas: (fichas || []).map(fichaPublicable)
+      fichas: publicables
     };
   }
 
@@ -1298,113 +1490,263 @@
     return ficha;
   }
 
+  // Elegible para destacada automática: logo + fondo sin nombre
+  // Y reproducible (sin link no se destaca nada).
+  function elegibleDestacada(ficha) {
+    return elegibleDestacadaTendencia(ficha) && esReproducible(ficha);
+  }
+
+  function hashTexto(texto) {
+    var h = 0x811c9dc5;
+    var t = String(texto || '');
+    for (var i = 0; i < t.length; i++) {
+      h ^= t.charCodeAt(i);
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    return h >>> 0;
+  }
+
+  // Bolsa de respaldo 3+3: ya elegibles y reproducibles, más
+  // recientes primero, rotando según la semana (fijas esa semana,
+  // distintas la siguiente).
+  function bolsaRespaldo(fichas, tipo, semana, excluir) {
+    var bolsa = (fichas || []).filter(function (f) {
+      return (f.tipo === 'serie' ? 'serie' : 'pelicula') === tipo &&
+        elegibleDestacada(f) && !(excluir && excluir.has(f));
+    }).sort(function (a, b) {
+      return ((b.anio || 0) - (a.anio || 0)) ||
+        String(a.titulo).localeCompare(String(b.titulo));
+    }).slice(0, 12);
+    if (!bolsa.length) return bolsa;
+    var desde = (hashTexto(semana || claveSemana(new Date()) || '') * 3) %
+      bolsa.length;
+    return bolsa.slice(desde).concat(bolsa.slice(0, desde));
+  }
+
   /*
-   * aplicarTendenciasTMDb(fichas, tendencias)
-   * tendencias: { pelicula: [{id, puesto}|id, ...], serie: [...] }
-   * Cruza por tmdb_id y tipo. Marca tendencia=puesto solo si la
-   * ficha tiene logo y fondo sin nombre; las que salieron de
-   * tendencia pierden la marca automática. La manual no se toca.
+   * Cruce tendencias <-> catálogo (sin tocar las fichas):
+   * por tmdb_id y tipo, o por título normalizado de comparación
+   * («Duna 3» = «Duna: parte tres») con año compatible (±1).
+   * Si la ficha ya tiene otro tmdb_id, NO cruza por título.
+   * Devuelve candidatos reproducibles ordenados por puesto.
    */
-  function aplicarTendenciasTMDb(fichas, tendencias) {
-    var puestos = { pelicula: new Map(), serie: new Map() };
+  function cruzarTendencias(fichas, tendencias) {
+    var porId = { pelicula: new Map(), serie: new Map() };
     var porTitulo = { pelicula: new Map(), serie: new Map() };
     ['pelicula', 'serie'].forEach(function (tipo) {
       ((tendencias && tendencias[tipo]) || []).forEach(function (item, i) {
         var id = (item && typeof item === 'object') ? item.id : item;
         var puesto = (item && typeof item === 'object' && item.puesto)
           ? item.puesto : i + 1;
-        if (id != null && !puestos[tipo].has(Number(id))) {
-          puestos[tipo].set(Number(id), puesto);
+        var entrada = {
+          id: id != null ? Number(id) : null, puesto: puesto,
+          anio: (item && item.anio) || null
+        };
+        if (entrada.id != null && !porId[tipo].has(entrada.id)) {
+          porId[tipo].set(entrada.id, entrada);
         }
-        // Sin tmdb_id en la ficha, se cruza por título normalizado + año.
         if (item && typeof item === 'object') {
           [item.titulo, item.tituloOriginal].forEach(function (t) {
-            var clave = claveTitulo(t);
+            var clave = claveComparacion(t);
             if (clave && !porTitulo[tipo].has(clave)) {
-              porTitulo[tipo].set(clave, { puesto: puesto, anio: item.anio || null, id: id });
+              porTitulo[tipo].set(clave, entrada);
             }
           });
         }
       });
     });
-    var r = {
-      coincidencias: 0, destacadas: 0, peliculas: 0, series: 0,
-      sinLogoOFondo: 0, quitadas: 0, fueraDeTop: 0
-    };
-    // Primero se juntan las elegibles y solo quedan las 3 mejores
-    // películas y las 3 mejores series de la semana.
-    var elegibles = { pelicula: [], serie: [] };
+    var candidatos = { pelicula: [], serie: [] };
+    var coincidencias = 0;
     (fichas || []).forEach(function (ficha) {
       var tipo = ficha.tipo === 'serie' ? 'serie' : 'pelicula';
-      var puesto = ficha.tmdb_id != null
-        ? puestos[tipo].get(Number(ficha.tmdb_id)) : undefined;
-      if (puesto === undefined && ficha.tmdb_id == null) {
-        var porT = porTitulo[tipo].get(claveTitulo(ficha.titulo));
-        if (porT && (!porT.anio || !ficha.anio ||
-            Number(porT.anio) === Number(ficha.anio))) {
-          puesto = porT.puesto;
-          if (porT.id != null) ficha.tmdb_id = Number(porT.id);
-        }
-      }
-      var antes = ficha.tendencia != null;
-      if (puesto !== undefined) {
-        r.coincidencias++;
-        if (elegibleDestacadaTendencia(ficha)) {
-          elegibles[tipo].push({ ficha: ficha, puesto: puesto });
-          ficha.tendencia = null; // se marca abajo, solo el top 3
-        } else {
-          ficha.tendencia = null;
-          r.sinLogoOFondo++;
-        }
+      var entrada = null;
+      if (ficha.tmdb_id != null) {
+        entrada = porId[tipo].get(Number(ficha.tmdb_id)) || null;
       } else {
-        ficha.tendencia = null;
-      }
-      ficha._tendenciaAntes = antes;
-    });
-    ['pelicula', 'serie'].forEach(function (tipo) {
-      elegibles[tipo].sort(function (x, y) { return x.puesto - y.puesto; });
-      elegibles[tipo].forEach(function (item, i) {
-        if (i < 3) {
-          item.ficha.tendencia = item.puesto;
-          r.destacadas++;
-          if (tipo === 'serie') r.series++; else r.peliculas++;
-        } else {
-          r.fueraDeTop++;
+        var porT = porTitulo[tipo].get(claveComparacion(ficha.titulo));
+        if (porT && (!porT.anio || !ficha.anio ||
+            Math.abs(Number(porT.anio) - Number(ficha.anio)) <= 1)) {
+          entrada = porT;
         }
+      }
+      if (!entrada) return;
+      coincidencias++;
+      if (!esReproducible(ficha)) return;
+      candidatos[tipo].push({
+        ficha: ficha, puesto: entrada.puesto,
+        idTendencia: entrada.id, anioTendencia: entrada.anio,
+        respaldo: false
       });
     });
-    // Si ninguna (o pocas) coinciden en tendencia, igual quedan
-    // 3+3: las más recientes con logo y fondo, rotando por semana
-    // entre las mejores para que nunca queden siempre las mismas.
-    r.respaldo = 0;
-    var semana = Math.floor(Date.now() / (7 * 24 * 60 * 60 * 1000));
     ['pelicula', 'serie'].forEach(function (tipo) {
-      var ya = tipo === 'serie' ? r.series : r.peliculas;
-      if (ya >= 3) return;
-      var bolsa = (fichas || []).filter(function (f) {
-        return (f.tipo === 'serie' ? 'serie' : 'pelicula') === tipo
-          && f.tendencia == null && elegibleDestacadaTendencia(f);
-      }).sort(function (a, b) {
-        return ((b.anio || 0) - (a.anio || 0))
-          || String(a.titulo).localeCompare(String(b.titulo));
-      }).slice(0, 12);
-      if (!bolsa.length) return;
-      var desde = (semana * 3) % bolsa.length;
-      var rotada = bolsa.slice(desde).concat(bolsa.slice(0, desde));
-      rotada.slice(0, 3 - ya).forEach(function (f, i) {
-        f.tendencia = 50 + ya + i + 1;
-        r.destacadas++; r.respaldo++;
-        if (tipo === 'serie') r.series++; else r.peliculas++;
+      candidatos[tipo].sort(function (a, b) {
+        return (a.puesto - b.puesto) ||
+          ((elegibleDestacada(b.ficha) ? 1 : 0) -
+           (elegibleDestacada(a.ficha) ? 1 : 0)) ||
+          String(a.ficha.titulo).localeCompare(String(b.ficha.titulo));
       });
+    });
+    return { candidatos: candidatos, coincidencias: coincidencias };
+  }
+
+  /*
+   * VÍA RÁPIDA: elige SOLO las 3 películas + 3 series a completar
+   * (las de mejor puesto en tendencia que estén en el catálogo y
+   * sean reproducibles; si faltan, respaldo ya elegible rotando
+   * por semana). El panel completa solo esas 6 y publica el
+   * catálogo COMPLETO; el resto sigue en segundo plano.
+   * Sin duplicar: una ficha y un tmdb_id de tendencia, una vez.
+   */
+  function seleccionarCandidatasTendencia(fichas, tendencias, opciones) {
+    opciones = opciones || {};
+    var limite = opciones.limitePorTipo || 3;
+    var cruce = cruzarTendencias(fichas, tendencias);
+    var elegidas = { pelicula: [], serie: [] };
+    var fichasUsadas = new Set();
+    var idsUsados = { pelicula: new Set(), serie: new Set() };
+    ['pelicula', 'serie'].forEach(function (tipo) {
+      cruce.candidatos[tipo].forEach(function (c) {
+        if (elegidas[tipo].length >= limite) return;
+        if (fichasUsadas.has(c.ficha)) return;
+        if (c.idTendencia != null && idsUsados[tipo].has(c.idTendencia)) return;
+        fichasUsadas.add(c.ficha);
+        if (c.idTendencia != null) idsUsados[tipo].add(c.idTendencia);
+        elegidas[tipo].push(c);
+      });
+      if (elegidas[tipo].length < limite) {
+        bolsaRespaldo(fichas, tipo, opciones.semana, fichasUsadas)
+          .forEach(function (ficha) {
+            if (elegidas[tipo].length >= limite) return;
+            if (fichasUsadas.has(ficha)) return;
+            fichasUsadas.add(ficha);
+            elegidas[tipo].push({
+              ficha: ficha,
+              puesto: 50 + elegidas[tipo].length + 1,
+              idTendencia: ficha.tmdb_id != null ? Number(ficha.tmdb_id) : null,
+              respaldo: true
+            });
+          });
+      }
+    });
+    return {
+      pelicula: elegidas.pelicula,
+      serie: elegidas.serie,
+      coincidencias: cruce.coincidencias,
+      total: elegidas.pelicula.length + elegidas.serie.length
+    };
+  }
+
+  /*
+   * aplicarTendenciasTMDb(fichas, tendencias, opciones?)
+   * Marca tendencia=puesto solo en las 3+3 elegibles (logo, fondo
+   * sin nombre, reproducible), en orden de puesto: si una película
+   * nueva llega al puesto 1 y está en el catálogo, queda primera.
+   * Las que salieron pierden la marca; la manual no se toca.
+   * Si no cruzan 3+3, respaldo rotando por semana (opciones.semana).
+   */
+  function aplicarTendenciasTMDb(fichas, tendencias, opciones) {
+    opciones = opciones || {};
+    var cruce = cruzarTendencias(fichas, tendencias);
+    var r = {
+      coincidencias: cruce.coincidencias, destacadas: 0,
+      peliculas: 0, series: 0, sinLogoOFondo: 0, quitadas: 0,
+      fueraDeTop: 0, respaldo: 0, tendenciaReal: 0, titulos: []
+    };
+    var antes = new Map();
+    (fichas || []).forEach(function (f) {
+      antes.set(f, f.tendencia != null);
+      f.tendencia = null;
+    });
+    var fichasUsadas = new Set();
+    var idsUsados = { pelicula: new Set(), serie: new Set() };
+    ['pelicula', 'serie'].forEach(function (tipo) {
+      var puestas = 0;
+      cruce.candidatos[tipo].forEach(function (c) {
+        if (fichasUsadas.has(c.ficha)) return;
+        if (c.idTendencia != null && idsUsados[tipo].has(c.idTendencia)) {
+          r.fueraDeTop++;
+          return;
+        }
+        if (!elegibleDestacada(c.ficha)) { r.sinLogoOFondo++; return; }
+        if (puestas >= 3) { r.fueraDeTop++; return; }
+        fichasUsadas.add(c.ficha);
+        if (c.idTendencia != null) idsUsados[tipo].add(c.idTendencia);
+        if (c.ficha.tmdb_id == null && c.idTendencia != null) {
+          c.ficha.tmdb_id = c.idTendencia;
+        }
+        c.ficha.tendencia = c.puesto;
+        puestas++;
+        r.destacadas++; r.tendenciaReal++;
+        if (tipo === 'serie') r.series++; else r.peliculas++;
+        r.titulos.push({ titulo: c.ficha.titulo, tipo: tipo,
+          puesto: c.puesto, respaldo: false });
+      });
+      if (puestas < 3) {
+        bolsaRespaldo(fichas, tipo, opciones.semana, fichasUsadas)
+          .slice(0, 3 - puestas).forEach(function (ficha, i) {
+            fichasUsadas.add(ficha);
+            ficha.tendencia = 50 + puestas + i + 1;
+            r.destacadas++; r.respaldo++;
+            if (tipo === 'serie') r.series++; else r.peliculas++;
+            r.titulos.push({ titulo: ficha.titulo, tipo: tipo,
+              puesto: ficha.tendencia, respaldo: true });
+          });
+      }
+    });
+    r.titulos.sort(function (a, b) {
+      return (a.tipo === b.tipo ? a.puesto - b.puesto
+        : (a.tipo === 'pelicula' ? -1 : 1));
     });
     (fichas || []).forEach(function (ficha) {
-      if (ficha._tendenciaAntes && ficha.tendencia == null) r.quitadas++;
-      delete ficha._tendenciaAntes;
+      if (antes.get(ficha) && ficha.tendencia == null) r.quitadas++;
       recalcularDestacada(ficha);
     });
     return r;
   }
 
+  /*
+   * tendencias.json: destacadas de la semana SIN abrir el panel.
+   * Formato exacto documentado en README; la app lo lee y pone
+   * las destacadas en orden de puesto (puesto 1 primero).
+   */
+  function crearTendenciasJson(fichas, semana, fecha) {
+    function lista(tipo) {
+      var vistas = new Set();
+      return (fichas || [])
+        .filter(function (f) {
+          return (f.tipo === 'serie' ? 'serie' : 'pelicula') === tipo &&
+            f.tendencia != null && esReproducible(f);
+        })
+        .sort(function (a, b) { return a.tendencia - b.tendencia; })
+        .filter(function (f) {
+          var clave = f.tmdb_id != null ? 'id|' + f.tmdb_id
+            : 't|' + claveComparacion(f.titulo) + '|' + (f.anio || '');
+          if (vistas.has(clave)) return false;
+          vistas.add(clave);
+          return true;
+        })
+        .slice(0, 3)
+        .map(function (f) {
+          return {
+            puesto: f.tendencia,
+            titulo: f.titulo || '',
+            anio: f.anio || null,
+            tmdb_id: f.tmdb_id != null ? Number(f.tmdb_id) : null,
+            logo: f.logo || '',
+            fondo: f.fondo || '',
+            trailer: f.trailer || '',
+            portada: f.portada || '',
+            id: f.id || ''
+          };
+        });
+    }
+    return {
+      semana: semana || claveSemana(fecha || new Date()),
+      actualizado: (fecha instanceof Date ? fecha : new Date()).toISOString(),
+      peliculas: lista('pelicula'),
+      series: lista('serie')
+    };
+  }
 
   // Publicación automática: catálogo COMPLETO o nada. Nunca un
   // subconjunto, nunca mientras TMDb/importación siguen trabajando,
@@ -1462,13 +1804,27 @@
     return { hacer: true, motivo: 'toca' };
   }
 
-  // Orden del automático, siempre el mismo y sin saltarse pasos.
+  /*
+   * Orden del automático (VÍA RÁPIDA primero):
+   * 1) tendencias: cruzar, completar SOLO las 6 destacadas y
+   *    publicar el catálogo COMPLETO en minutos;
+   * 2) portadas y completar el resto en segundo plano;
+   * 3) publicar completo otra vez al terminar.
+   * Si las tendencias de esta semana ya se publicaron
+   * (tendenciasHechas), no se repiten: solo fondo + publicar.
+   */
   function planAutomatico(o) {
     o = o || {};
     var pasos = [];
+    if (!o.tendenciasHechas) pasos.push('tendencias-rapidas', 'publicar');
     if (o.pendientesPortadas > 0) pasos.push('portadas');
-    if (o.pendientesCompletar > 0 || o.pendientesPortadas > 0) pasos.push('completar');
-    pasos.push('tendencias', 'publicar');
+    if (o.pendientesCompletar > 0 || o.pendientesPortadas > 0) {
+      pasos.push('completar');
+    }
+    if (pasos.indexOf('portadas') !== -1 ||
+        pasos.indexOf('completar') !== -1) {
+      pasos.push('publicar-final');
+    }
     return pasos;
   }
 
@@ -1476,7 +1832,8 @@
   // (429) o servidor caído (5xx). Clave mala o 4xx no se reintentan.
   function debeReintentar(codigo, intento) {
     if (intento >= 3) return false;
-    return codigo === 'red' || codigo === 'limite' || codigo === 'servidor';
+    return codigo === 'red' || codigo === 'timeout' ||
+      codigo === 'limite' || codigo === 'servidor';
   }
   function esperaReintentoMs(intento) {
     return [2000, 5000, 10000][Math.min(intento, 2)] || 10000;
@@ -1512,16 +1869,30 @@
     return m ? parseInt(m[1], 10) : null;
   }
 
+  // Similitud por PALABRAS completas, no por pedazos de texto:
+  // «Up» ya no se parece a «Superman» (antes «up» estaba dentro
+  // de «superman» y puntuaba 80).
   function similitudTitulos(a, b) {
-    var ka = claveTitulo(a);
-    var kb = claveTitulo(b);
+    var ka = claveComparacion(a);
+    var kb = claveComparacion(b);
     if (!ka || !kb) return 0;
     if (ka === kb) return 100;
-    if (ka.indexOf(kb) !== -1 || kb.indexOf(ka) !== -1) return 80;
     var palabrasA = ka.split(' ');
     var palabrasB = kb.split(' ');
-    var comunes = palabrasA.filter(function (p) { return palabrasB.indexOf(p) !== -1; }).length;
-    return Math.round((comunes / Math.max(palabrasA.length, palabrasB.length)) * 70);
+    var setA = new Set(palabrasA);
+    var setB = new Set(palabrasB);
+    var comunes = palabrasA.filter(function (p) { return setB.has(p); }).length;
+    if (!comunes) return 0;
+    var union = new Set(palabrasA.concat(palabrasB)).size;
+    var jaccard = comunes / union;
+    // Un título dentro del otro («Duna» en «Duna 2») se parece,
+    // pero no es el mismo: puntaje medio, nunca de exacto.
+    var subconjunto = comunes === Math.min(setA.size, setB.size);
+    if (subconjunto) {
+      return Math.round(45 + 30 * (Math.min(setA.size, setB.size) /
+        Math.max(setA.size, setB.size)));
+    }
+    return Math.round(jaccard * 90);
   }
 
   /*
@@ -1536,17 +1907,21 @@
     resultados.forEach(function (r) {
       var tituloR = r.title || r.name || '';
       var originalR = r.original_title || r.original_name || '';
-      var puntaje = Math.max(
+      var sim = Math.max(
         similitudTitulos(titulo, tituloR),
         similitudTitulos(titulo, originalR)
       );
       var anioR = anioDeResultado(r);
-      if (anio && anioR) {
-        var diferencia = Math.abs(anio - anioR);
-        if (diferencia === 0) puntaje += 25;
-        else if (diferencia === 1) puntaje += 10;
-        else if (diferencia > 3) puntaje -= 30;
-      }
+      // Año incompatible = otra película (Duna 2021 no es la
+      // parte 2 de 2024, ni el remake de otro año): se descarta.
+      if (anio && anioR && Math.abs(anio - anioR) > 1) return;
+      if (anio && anioR && Math.abs(anio - anioR) === 1 && sim < 90) return;
+      // Sin año que confirme, se exige título casi exacto: si es
+      // dudoso, mejor sin coincidencia que con la portada ajena.
+      if ((!anio || !anioR) && sim < 90) return;
+      if (sim < 70) return;
+      var puntaje = sim;
+      if (anio && anioR) puntaje += Math.abs(anio - anioR) === 0 ? 25 : 8;
       if (r.poster_path) puntaje += 5;
       puntaje += Math.min((r.popularity || 0) / 100, 5);
       if (puntaje > mejorPuntaje) {
@@ -1554,7 +1929,7 @@
         mejor = r;
       }
     });
-    return mejorPuntaje >= 60 ? mejor : null;
+    return mejor;
   }
 
   function puntajeIdioma(idioma) {
@@ -1720,6 +2095,203 @@
 
   /* ------------------------------------------------------------------ */
 
+
+  /* ------------------------------------------------------------------ */
+  /* Validación y sanitización de importaciones                          */
+  /* ------------------------------------------------------------------ */
+
+  // ¿El texto pegado/archivo es de verdad una lista? No fichas
+  // basura: exige #EXTINF, o #EXTM3U con links, o casi todas las
+  // líneas como links http/https.
+  function validarTextoLista(texto) {
+    var t = String(texto || '');
+    if (!t.trim()) return { ok: false, motivo: 'vacio' };
+    if (t.length > 100 * 1024 * 1024) return { ok: false, motivo: 'muy-grande' };
+    if (pareceBinario(t)) return { ok: false, motivo: 'binario' };
+    if (esManifiestoHLS(t)) return { ok: false, motivo: 'manifiesto' };
+    var lineas = t.split(/\r\n|\r|\n/).map(function (l) { return l.trim(); })
+      .filter(Boolean);
+    var links = lineas.filter(function (l) {
+      return /^https?:\/\/\S+$/i.test(l);
+    }).length;
+    var conExtinf = /#EXTINF/i.test(t);
+    if (conExtinf && links > 0) return { ok: true, motivo: 'lista', links: links };
+    if (/^\s*#EXTM3U/i.test(t) && links > 0) {
+      return { ok: true, motivo: 'lista', links: links };
+    }
+    if (lineas.length >= 3 && links / lineas.length >= 0.8) {
+      return { ok: true, motivo: 'links', links: links };
+    }
+    return { ok: false, motivo: 'no-es-lista', links: links };
+  }
+
+  function sanitizarTexto(valor, maximo) {
+    return String(valor == null ? '' : valor)
+      .replace(/[\u0000-\u001f\u007f]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, maximo || 300);
+  }
+
+  // Solo http/https, sin credenciales en la URL y con tope de
+  // largo: nada de javascript:, data: ni trucos importados.
+  function sanitizarUrl(valor) {
+    var texto = String(valor == null ? '' : valor).trim().slice(0, 4000);
+    if (!/^https?:\/\/\S+$/i.test(texto)) return '';
+    try {
+      var url = new URL(texto);
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+      if (url.username || url.password) return '';
+      return url.href;
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function sanitizarVersionImportada(v, origen) {
+    if (!v || typeof v !== 'object') return null;
+    var link = sanitizarUrl(v.link);
+    if (!link) return null;
+    return {
+      etiqueta: sanitizarTexto(v.etiqueta, 80),
+      link: link,
+      calidad: sanitizarTexto(v.calidad, 30),
+      idioma: sanitizarTexto(v.idioma, 30),
+      origen: origen
+    };
+  }
+
+  /*
+   * catalogo.json importado: lista blanca de campos y tipos.
+   * Nada de código, nada de claves (un campo claveTmdb o similar
+   * en el archivo se ignora), URLs solo http/https, topes de
+   * tamaño en todo. Devuelve null si la ficha no sirve.
+   */
+  function sanitizarFichaImportada(f, origen) {
+    if (!f || typeof f !== 'object' || Array.isArray(f)) return null;
+    var tipo = f.tipo === 'serie' ? 'serie' : 'pelicula';
+    var titulo = sanitizarTexto(f.titulo, 300) || 'Sin título';
+    var anio = parseInt(f.anio, 10);
+    anio = (anio >= 1900 && anio <= 2039) ? anio : null;
+    var id = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(String(f.id || ''))
+      ? String(f.id) : hashId(tipo, titulo, anio);
+    function versiones(lista) {
+      return (Array.isArray(lista) ? lista.slice(0, 5000) : [])
+        .map(function (v) { return sanitizarVersionImportada(v, origen); })
+        .filter(Boolean);
+    }
+    var temporadas = (Array.isArray(f.temporadas) ? f.temporadas.slice(0, 100) : [])
+      .map(function (t) {
+        if (!t || typeof t !== 'object') return null;
+        return {
+          numero: numeroEntero(t.numero, 1),
+          episodios: (Array.isArray(t.episodios) ? t.episodios.slice(0, 2000) : [])
+            .map(function (e) {
+              if (!e || typeof e !== 'object') return null;
+              return {
+                numero: numeroEntero(e.numero, 1),
+                titulo: sanitizarTexto(e.titulo, 300),
+                versiones: versiones(e.versiones)
+              };
+            })
+            .filter(function (e) { return e && e.versiones.length; })
+        };
+      })
+      .filter(function (t) { return t && t.episodios.length; });
+    var tmdbId = parseInt(f.tmdb_id, 10);
+    var tendencia = parseInt(f.tendencia, 10);
+    var ficha = {
+      id: id,
+      tipo: tipo,
+      titulo: titulo,
+      anio: anio,
+      portada: sanitizarUrl(f.portada),
+      fondo: sanitizarUrl(f.fondo),
+      logo: sanitizarUrl(f.logo),
+      trailer: normalizarTrailerYoutube(f.trailer || ''),
+      sinopsis: sanitizarTexto(f.sinopsis, 5000),
+      _sinopsisManual: !!f._sinopsisManual,
+      generos: (Array.isArray(f.generos) ? f.generos.slice(0, 20) : [])
+        .map(function (g) { return sanitizarTexto(g, 50); })
+        .filter(Boolean),
+      categoria: sanitizarTexto(f.categoria, 100),
+      tmdb_id: tmdbId > 0 ? tmdbId : null,
+      destacada: !!f.destacada,
+      _destacadaManual: !!(f._destacadaManual || f.destacadaManual) ||
+        (!!f.destacada && f.tendencia == null),
+      tendencia: tendencia > 0 && tendencia <= 999 ? tendencia : null,
+      _tipoManual: !!f._tipoManual,
+      _tipoExplicito: !!f._tipoExplicito,
+      _portadaManual: !!f._portadaManual,
+      _fondoManual: !!f._fondoManual,
+      _logoManual: !!f._logoManual || !!sanitizarUrl(f.logo),
+      _trailerManual: !!f._trailerManual || !!normalizarTrailerYoutube(f.trailer || ''),
+      _fondoSinTextoTmdb: !!(f._fondoSinTextoTmdb || f.fondoSinTexto),
+      versiones: tipo === 'serie' ? [] : versiones(f.versiones),
+      temporadas: tipo === 'serie' ? temporadas : []
+    };
+    // Serie con versiones sueltas importadas: van a T1 E1, no se pierden.
+    if (tipo === 'serie' && !ficha.temporadas.length) {
+      var sueltas = versiones(f.versiones);
+      if (sueltas.length) {
+        ficha.temporadas = [{ numero: 1, episodios: [
+          { numero: 1, titulo: 'Episodio 1', versiones: sueltas }] }];
+      }
+    }
+    if (tipo === 'pelicula' && !ficha.versiones.length && temporadas.length) {
+      temporadas.forEach(function (t) {
+        t.episodios.forEach(function (e) {
+          e.versiones.forEach(function (v) { ficha.versiones.push(v); });
+        });
+      });
+    }
+    consolidarTemporadas(ficha);
+    return recalcularDestacada(ficha);
+  }
+
+  function validarCatalogoImportado(datos, origen) {
+    if (!datos || typeof datos !== 'object' || !Array.isArray(datos.fichas)) {
+      return { ok: false, motivo: 'sin-fichas', fichas: [], omitidas: 0 };
+    }
+    if (datos.fichas.length > 30000) {
+      return { ok: false, motivo: 'muy-grande', fichas: [], omitidas: 0 };
+    }
+    var fichas = [];
+    var omitidas = 0;
+    datos.fichas.forEach(function (f) {
+      var limpia = sanitizarFichaImportada(f, origen);
+      if (limpia && esReproducible(limpia)) fichas.push(limpia);
+      else omitidas++;
+    });
+    return {
+      ok: fichas.length > 0,
+      motivo: fichas.length ? 'ok' : 'sin-fichas-validas',
+      fichas: fichas,
+      omitidas: omitidas
+    };
+  }
+
+  /*
+   * Caché TMDb con vencimiento: lo que no se encontró se vuelve
+   * a buscar a los 14 días y lo encontrado se refresca a los 90.
+   * Con «reintentar» marcado, la caché no se usa: reintenta de verdad.
+   */
+  var CACHE_TMDB_MS = {
+    sinDatos: 14 * 24 * 60 * 60 * 1000,
+    conDatos: 90 * 24 * 60 * 60 * 1000
+  };
+  function cacheTmdbVigente(entrada, ahora, reintentar) {
+    if (reintentar || entrada === undefined) return false;
+    if (!entrada || typeof entrada !== 'object' ||
+        typeof entrada.guardado !== 'number') {
+      return false; // formato viejo: se refresca una vez
+    }
+    var limite = entrada.datos ? CACHE_TMDB_MS.conDatos
+      : CACHE_TMDB_MS.sinDatos;
+    return (ahora || Date.now()) - entrada.guardado < limite;
+  }
+
+  /* ------------------------------------------------------------------ */
   var Agrupador = {
     parsearM3U: parsearM3U,
     parsearM3UEnTandas: parsearM3UEnTandas,
@@ -1734,6 +2306,11 @@
     detectarTipoPorPistas: detectarTipoPorPistas,
     limpiarCategoria: limpiarCategoria,
     claveTitulo: claveTitulo,
+    claveComparacion: claveComparacion,
+    esReproducible: esReproducible,
+    esLinkReproducible: esLinkReproducible,
+    detectarTipoExplicito: detectarTipoExplicito,
+    consolidarTemporadas: consolidarTemporadas,
     hashId: hashId,
     hostnameDe: hostnameDe,
     contarVersiones: contarVersiones,
@@ -1754,12 +2331,23 @@
     elegibleDestacadaTendencia: elegibleDestacadaTendencia,
     recalcularDestacada: recalcularDestacada,
     aplicarTendenciasTMDb: aplicarTendenciasTMDb,
+    cruzarTendencias: cruzarTendencias,
+    seleccionarCandidatasTendencia: seleccionarCandidatasTendencia,
+    crearTendenciasJson: crearTendenciasJson,
+    elegibleDestacada: elegibleDestacada,
     decisionAutoTendencia: decisionAutoTendencia,
     claveSemana: claveSemana,
     planAutomatico: planAutomatico,
     debeReintentar: debeReintentar,
     esperaReintentoMs: esperaReintentoMs,
-    puedePublicarAutomatico: puedePublicarAutomatico
+    puedePublicarAutomatico: puedePublicarAutomatico,
+    validarTextoLista: validarTextoLista,
+    sanitizarTexto: sanitizarTexto,
+    sanitizarUrl: sanitizarUrl,
+    sanitizarFichaImportada: sanitizarFichaImportada,
+    validarCatalogoImportado: validarCatalogoImportado,
+    cacheTmdbVigente: cacheTmdbVigente,
+    similitudTitulos: similitudTitulos
   };
 
   if (typeof module !== 'undefined' && module.exports) {
