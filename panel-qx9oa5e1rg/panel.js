@@ -1975,9 +1975,8 @@
               });
           }
           if (paso === 'publicar' || paso === 'publicar-final') {
-            if (paso === 'publicar' && tendenciasFallaron) {
-              return true; // ya se publicó lo guardado al empezar
-            }
+            // Si tendencias fallaron igual se publica lo guardado:
+            // es la única publicación de este tramo (cuota).
             if (catalogoCambioDuranteTrabajo) {
               // Entró una lista nueva: se rehace con el catálogo
               // nuevo, sin publicar el de antes ni marcar la semana.
@@ -3338,7 +3337,9 @@
     var boton = $('btn-publicar');
     boton.disabled = true;
     boton.textContent = 'Publicando…';
-    aviso('aviso-publicar', 'Subiendo el catálogo completo…', 'info');
+    aviso('aviso-publicar', 'Subiendo el catálogo completo (' +
+      Math.max(1, Math.round(JSON.stringify(catalogo).length /
+        104857.6) / 10) + ' MB)…', 'info');
 
     function cambioMientrasPublica() {
       // Por tandas, que TMDb complete más fichas mientras sube
@@ -3355,15 +3356,19 @@
     function errorCambio() {
       return crearErrorServicio('cambio', 'Supabase');
     }
-    // Lee lo publicado ahora (anon solo lee): sirve para no pisar
-    // el catálogo grande con uno chico y para verificar al final.
-    function leerPublicado() {
+    // Lee SOLO hash/cantidad/fecha de lo publicado (cuota: antes
+    // bajaba el catálogo completo antes de subir y otra vez para
+    // verificar: ~20 MB de bajada por publicación).
+    function leerPublicadoLigero() {
+      var select = encodeURIComponent(
+        'actualizado,hash:datos->>hash,cantidad:datos->cantidad,' +
+        'datosActualizado:datos->>actualizado');
       return fetchConTimeout(
-        datos.url + '/rest/v1/catalogo?id=eq.1&select=actualizado,datos',
+        datos.url + '/rest/v1/catalogo?id=eq.1&select=' + select,
         { headers: {
             'apikey': datos.anon,
             'Authorization': 'Bearer ' + datos.anon
-        } }, 60000, 'Supabase'
+        } }, 30000, 'Supabase'
       ).then(function (respuesta) {
         if (!respuesta.ok) {
           throw crearErrorServicio(
@@ -3423,25 +3428,15 @@
     }
 
     function verificar() {
-      return leerPublicado().then(function (fila) {
-        var leido = fila && fila.datos;
-        var fichasLeidas = leido && Array.isArray(leido.fichas)
-          ? leido.fichas : null;
-        var idsEsperados = catalogo.fichas.map(function (f) { return f.id; });
-        var idsLeidos = fichasLeidas
-          ? fichasLeidas.map(function (f) { return f && f.id; }) : [];
-        var versionesEsperadas = catalogo.fichas.reduce(function (n, f) {
-          return n + A.contarVersiones(f);
-        }, 0);
-        var versionesLeidas = fichasLeidas
-          ? fichasLeidas.reduce(function (n, f) {
-              return n + A.contarVersiones(f || {});
-            }, 0) : -1;
-        if (!fichasLeidas ||
-            fichasLeidas.length !== catalogo.fichas.length ||
-            leido.actualizado !== catalogo.actualizado ||
-            idsLeidos.join('|') !== idsEsperados.join('|') ||
-            versionesLeidas !== versionesEsperadas) {
+      // Verificación ligera: hash + cantidad + fecha guardados.
+      // El hash se calcula sobre todas las fichas, así que si
+      // coincide, el catálogo quedó completo sin bajarlo entero.
+      return leerPublicadoLigero().then(function (fila) {
+        var cantidadLeida = fila ? Number(fila.cantidad) : NaN;
+        if (!fila || fila.hash !== catalogo.hash ||
+            cantidadLeida !== catalogo.fichas.length ||
+            (fila.datosActualizado || fila.actualizado) !==
+              catalogo.actualizado) {
           throw crearErrorServicio('verificacion', 'Supabase');
         }
         return true;
@@ -3451,9 +3446,25 @@
     return tokenPublicacion(datos).then(function (token) {
       // Antes de subir: lo publicado en vivo manda. Si este
       // catálogo es mucho más chico, no se pisa el grande.
-      return leerPublicado().then(function (fila) {
-        var cantidadViva = fila && fila.datos &&
-          Array.isArray(fila.datos.fichas) ? fila.datos.fichas.length : 0;
+      return leerPublicadoLigero().then(function (fila) {
+        if (fila && fila.cantidad == null) {
+          // Catálogo viejo sin cantidad arriba: una sola lectura
+          // completa para no pisar el grande con uno chico. La
+          // publicación de ahora ya deja la cantidad puesta.
+          return fetchConTimeout(datos.url +
+            '/rest/v1/catalogo?id=eq.1&select=' +
+            encodeURIComponent('fichas:datos->fichas'),
+            { headers: { 'apikey': datos.anon,
+                'Authorization': 'Bearer ' + datos.anon } },
+            60000, 'Supabase').then(function (r) {
+              return r.ok ? r.json() : [];
+            }).then(function (filas) {
+              var f = filas && filas[0] && filas[0].fichas;
+              return Array.isArray(f) ? f.length : 0;
+            }).catch(function () { return 0; });
+        }
+        return fila ? (Number(fila.cantidad) || 0) : 0;
+      }).then(function (cantidadViva) {
         var decisionViva = A.decisionPublicacion({
           cantidadFichas: cantidadInicio,
           cantidadPublicar: catalogo.fichas.length,

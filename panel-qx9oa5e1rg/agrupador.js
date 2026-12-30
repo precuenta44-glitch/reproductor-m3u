@@ -1564,19 +1564,20 @@
   }
 
   function versionPublicable(v) {
-    return {
-      etiqueta: v.etiqueta || '',
-      link: v.link || '',
-      calidad: v.calidad || '',
-      idioma: v.idioma || ''
-    };
+    // Compacto: sin campos vacíos. Cada byte cuenta: el catálogo
+    // completo se sube a Supabase y la app lo baja entero.
+    var salida = { link: v.link || '' };
+    if (v.etiqueta) salida.etiqueta = v.etiqueta;
+    if (v.calidad) salida.calidad = v.calidad;
+    if (v.idioma) salida.idioma = v.idioma;
+    return salida;
   }
 
   // Deja la ficha con EXACTAMENTE los campos del formato publicado
   // (fuera marcas internas como origen o _sinCoincidencia).
   function fichaPublicable(f) {
     var limpioPub = quitarNumeroCatalogo(f.titulo, f.anio);
-    return {
+    var ficha = {
       id: f.id,
       tipo: f.tipo === 'serie' ? 'serie' : 'pelicula',
       titulo: limpioPub.titulo || f.titulo || '',
@@ -1617,6 +1618,15 @@
         };
       })
     };
+    // Compacto (cuota Supabase): fuera vacíos/nulos/falsos.
+    // La app pone los valores por defecto al leer.
+    Object.keys(ficha).forEach(function (clave) {
+      var v = ficha[clave];
+      if (clave !== 'temporadas' && clave !== 'versiones' &&
+          (v === '' || v === null || v === false ||
+           (Array.isArray(v) && !v.length))) delete ficha[clave];
+    });
+    return ficha;
   }
 
   // Solo fichas reproducibles (link http/https): una ficha sin
@@ -1659,6 +1669,9 @@
       // Firma del contenido: si no cambió nada, el panel no vuelve
       // a subir las 11 mil fichas y la app no las vuelve a bajar.
       hash: firmaCatalogo(publicables),
+      // Cantidad arriba: el panel verifica lo publicado leyendo
+      // solo hash/cantidad/fecha, sin bajar las 11 mil fichas.
+      cantidad: publicables.length,
       fichas: publicables
     };
   }
@@ -1678,10 +1691,13 @@
   }
 
   /*
-   * Publicación por tandas mientras se completa lo que falta:
-   * cada 200 fichas revisadas o cada 3 minutos con avance, lo ya
-   * completado se guarda en la app sin esperar a las 11 mil.
-   * Nunca si ya se está publicando o no avanzó nada.
+   * Publicación por tandas mientras se completa lo que falta.
+   * OJO cuota: cada tanda sube el catálogo COMPLETO (~10 MB con
+   * 11 mil fichas) y cada app lo baja entero; publicar cada 200
+   * fichas quemaba los 5 GB gratis y Supabase devolvía 500 por
+   * la carga. Ahora: mínimo 10 minutos entre tandas y avance de
+   * 1.000 fichas (o 30 minutos con avance chico). Al terminar
+   * siempre va la publicación final.
    */
   function debePublicarIncremental(o) {
     o = o || {};
@@ -1689,9 +1705,10 @@
     var avance = (Number(o.completadas) || 0) -
       (Number(o.completadasAlPublicar) || 0);
     if (avance <= 0) return false;
-    if (avance >= 200) return true;
     var desde = Number(o.msDesdeUltimaPublicacion) || 0;
-    return avance >= 20 && desde >= 180000;
+    if (desde < 600000) return false;
+    if (avance >= 1000) return true;
+    return avance >= 20 && desde >= 1800000;
   }
 
   /* ------------------------------------------------------------------ */
@@ -2382,9 +2399,12 @@
    */
   function planAutomatico(o) {
     o = o || {};
-    var pasos = ['publicar-ya'];
-    if (o.sinClave) return pasos;
-    if (!o.tendenciasHechas) pasos.push('tendencias-rapidas', 'publicar');
+    if (o.sinClave) return ['publicar-ya'];
+    // Cuota: si van tendencias, una sola publicación después de
+    // ellas (no publicar-ya + publicar = 2 subidas completas).
+    var pasos = o.tendenciasHechas
+      ? ['publicar-ya']
+      : ['tendencias-rapidas', 'publicar'];
     if (o.pendientesPortadas > 0) pasos.push('portadas');
     if (o.pendientesCompletar > 0 || o.pendientesPortadas > 0) {
       pasos.push('completar');
@@ -2400,12 +2420,15 @@
   // (429) o servidor caído (5xx). Clave mala o 4xx no se reintentan.
   function debeReintentar(codigo, intento) {
     if (intento >= 3) return false;
+    // Error 500 subiendo el catálogo completo: reintentar rápido
+    // solo carga más a Supabase. Máximo 2 intentos y con espera.
+    if (codigo === 'servidor' && intento >= 1) return false;
     return codigo === 'red' || codigo === 'timeout' ||
       codigo === 'limite' || codigo === 'servidor' ||
       codigo === 'respuesta-invalida';
   }
   function esperaReintentoMs(intento) {
-    return [2000, 5000, 10000][Math.min(intento, 2)] || 10000;
+    return [15000, 60000, 180000][Math.min(intento, 2)] || 180000;
   }
 
   // Reintento automático general: nunca se rinde dejando un aviso
