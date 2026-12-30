@@ -524,3 +524,7 @@ h4.temporada{margin:20px 0 10px;color:var(--verde-2);font-size:1rem}
   .editor-portada > img:first-child{width:120px;height:180px}
   .editor-portada img#editor-logo-img{width:120px}
 }
+
+/* Logo oficial PNG de Erick en la cabecera, tamaño perfecto sin deformar */
+.marca .logo-r { width:auto; height:64px; max-width:98px; object-fit:contain; flex-shrink:0; background:none; -webkit-background-clip:initial; background-clip:initial; color:transparent; filter:drop-shadow(0 8px 22px rgba(255,255,255,.10)); }
+@media (max-width:560px){ .marca .logo-r{ height:50px; max-width:76px; } }
