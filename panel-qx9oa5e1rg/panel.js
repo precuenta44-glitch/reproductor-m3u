@@ -1405,15 +1405,38 @@
   // include_image_language trae es/en para el logo y null para
   // poder elegir el backdrop limpio.
   function pedirDetalleTmdb(tipo, tmdbId) {
-    var ruta = (tipo === 'serie' ? 'tv/' : 'movie/') + encodeURIComponent(tmdbId);
+    var base = (tipo === 'serie' ? 'tv/' : 'movie/') + encodeURIComponent(tmdbId);
     var parametros = new URLSearchParams({
       language: 'es-ES',
       append_to_response: 'videos,images',
       include_image_language: 'es,en,null',
       include_video_language: 'es,en'
     });
-    return pedirTmdb(ruta, parametros).then(function (detalle) {
-      return A.datosDesdeTMDb(detalle);
+    return pedirTmdb(base, parametros).then(function (detalle) {
+      var datos = A.datosDesdeTMDb(detalle);
+      if (!datos || (datos.logo && datos.fondoSinTexto)) {
+        if (datos) datos._busquedaAmplia = true;
+        return datos;
+      }
+      // v26: falta logo o fondo sin nombre -> segunda búsqueda en
+      // TODOS los idiomas y fondos de TMDb (otros logos/fondos).
+      var paramsImg = new URLSearchParams({
+        include_image_language: A.IDIOMAS_IMAGENES_TMDB
+      });
+      return pedirTmdb(base + '/images', paramsImg).then(function (images) {
+        var logoAmplio = A.elegirLogoTMDb(images);
+        if (logoAmplio) datos.logo = logoAmplio;
+        var fondoAmplio = A.elegirFondoTMDb(images, detalle.backdrop_path);
+        if (fondoAmplio.fondoSinTexto && fondoAmplio.fondo) {
+          datos.fondo = fondoAmplio.fondo;
+          datos.fondoSinTexto = true;
+        }
+        datos._busquedaAmplia = true;
+        return datos;
+      }).catch(function () {
+        // Si la amplia falla, queda lo primero y se reintenta luego.
+        return datos;
+      });
     });
   }
 
@@ -1437,6 +1460,7 @@
     // (significa que TMDb no tiene y queda el título en texto).
     datos.logo = detalle.logo || '';
     datos.trailer = detalle.trailer || '';
+    datos._busquedaAmplia = !!detalle._busquedaAmplia;
     return datos;
   }
 
@@ -1514,6 +1538,10 @@
     if (!ficha._trailerManual) {
       if (datos.trailer || !ficha.trailer) ficha.trailer = datos.trailer || '';
       ficha._sinTrailerTmdb = !ficha.trailer;
+    }
+    if (datos._busquedaAmplia) {
+      ficha._busquedaAmpliaLogo = true;
+      ficha._busquedaAmpliaFondo = true;
     }
     // Revisado una vez: no se repite al abrir. Solo reintentar manual.
     ficha._completarRevisadoEn = Date.now();
@@ -2165,6 +2193,8 @@
             ficha._completarRevisadoEn = Date.now();
             ficha._tmdbCompletoRevisado = true;
             ficha._tmdbRevisado = true;
+            ficha._busquedaAmpliaLogo = true;
+            ficha._busquedaAmpliaFondo = true;
             contarLogoTrailer(ficha);
             trabajo.encontradas++;
           } else {

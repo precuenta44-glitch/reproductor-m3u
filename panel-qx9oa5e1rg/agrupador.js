@@ -1402,8 +1402,17 @@
     if (!ficha) return false;
     if (reintentar) return modo === 'logo-trailer' ? !!ficha.tmdb_id : true;
     if (modo === 'logo-trailer') {
-      if (!ficha.tmdb_id || ficha._completarRevisadoEn ||
-          ficha._tmdbCompletoRevisado) return false;
+      if (!ficha.tmdb_id) return false;
+      // v26: lo revisado con la búsqueda vieja (solo es/en) vuelve
+      // UNA vez si sigue sin logo o sin fondo sin nombre, para
+      // buscar en todos los idiomas/fondos de TMDb. Con la marca
+      // de búsqueda amplia ya no se repite.
+      var faltaLogoAmplio = !ficha.logo && !ficha._logoManual &&
+        !ficha._busquedaAmpliaLogo;
+      var faltaFondoAmplio = !ficha._fondoSinTextoTmdb &&
+        !ficha._fondoManual && !ficha._busquedaAmpliaFondo;
+      if (faltaLogoAmplio || faltaFondoAmplio) return true;
+      if (ficha._completarRevisadoEn || ficha._tmdbCompletoRevisado) return false;
       var faltaPortadaTMDb = !ficha._portadaManual &&
         !esImagenTMDb(ficha.portada);
       var faltaFondo = !ficha._fondoManual && !ficha._fondoSinTextoTmdb &&
@@ -2436,11 +2445,18 @@
     return mejor;
   }
 
+  // v26 (Erick: buscar los logos que faltan): es > en > sin idioma
+  // > otros idiomas de alfabeto latino (pt/fr/it/de...) > resto.
+  // Antes solo se pedían es/en/null y un logo en portugués o
+  // francés nunca llegaba aunque TMDb sí lo tuviera.
+  var IDIOMAS_LATINOS_TMDB = ['pt', 'fr', 'it', 'de', 'nl', 'ca', 'gl', 'eu', 'pl', 'cs', 'sk', 'hu', 'ro', 'tr', 'id', 'vi', 'ms', 'tl', 'sv', 'da', 'no', 'fi', 'hr', 'sl', 'lt', 'lv', 'et', 'sq', 'bs', 'af', 'sw', 'la', 'eo'];
+  var IDIOMAS_IMAGENES_TMDB = 'es,en,null,pt,fr,it,de,nl,ca,gl,eu,pl,cs,sk,hu,ro,tr,id,vi,ms,tl,sv,da,no,fi,hr,sl,lt,lv,et,sq,bs,af,sw,hi,ja,ko,zh,ru,uk,ar,fa,he,th,el,bg,sr,mk,be,ka,hy,az,kk,uz,mn,ps,ku,am,ha,yo,ig,zu,xh,ur,bn,ta,te,ml,kn,mr,pa,gu,ne,si,km,my,lo,la,eo';
   function puntajeIdioma(idioma) {
     if (idioma === 'es') return 30;
     if (idioma === 'en') return 20;
     if (!idioma) return 10;
-    return 0;
+    if (IDIOMAS_LATINOS_TMDB.indexOf(idioma) >= 0) return 5;
+    return 2;
   }
 
   /*
@@ -2449,7 +2465,7 @@
    * backdrops. Prefiere SIEMPRE un backdrop sin idioma (iso_639_1
    * null), porque esos no traen el nombre de la película escrito;
    * entre esos elige el de mejor votación y resolución. La URL va en
-   * w1280 para que el hero se vea bien. Si TMDb no tiene backdrop sin
+   * original (máxima calidad) para que la destacada se vea bien. Si TMDb no tiene backdrop sin
    * texto, cae al backdrop_path principal (también w1280) y lo marca
    * fondoSinTexto=false, para que el botón de completar pueda
    * refrescarlo si algún día aparece uno limpio.
@@ -2468,8 +2484,8 @@
       var puntaje = (sinTexto ? 100000 : 0) +
         (fondo.vote_average || 0) * 100 +
         Math.min(fondo.vote_count || 0, 200) +
-        Math.min(ancho, 1920) / 10 +
-        (ancho >= 1280 ? 100 : 0) +
+        Math.min(ancho, 3840) / 5 +
+        (ancho >= 1920 ? 200 : (ancho >= 1280 ? 100 : 0)) +
         (proporcion >= 1.6 && proporcion <= 1.9 ? 50 : 0);
       if (puntaje > mejorPuntaje) {
         mejorPuntaje = puntaje;
@@ -2478,19 +2494,19 @@
     });
     if (mejor && !mejor.iso_639_1) {
       return {
-        fondo: 'https://image.tmdb.org/t/p/w1280' + mejor.file_path,
+        fondo: 'https://image.tmdb.org/t/p/original' + mejor.file_path,
         fondoSinTexto: true
       };
     }
     if (backdropPath) {
       return {
-        fondo: 'https://image.tmdb.org/t/p/w1280' + backdropPath,
+        fondo: 'https://image.tmdb.org/t/p/original' + backdropPath,
         fondoSinTexto: false
       };
     }
     if (mejor) {
       return {
-        fondo: 'https://image.tmdb.org/t/p/w1280' + mejor.file_path,
+        fondo: 'https://image.tmdb.org/t/p/original' + mejor.file_path,
         fondoSinTexto: false
       };
     }
@@ -2498,7 +2514,7 @@
   }
 
   /*
-   * elegirLogoTMDb(images) -> URL w500 o ''.
+   * elegirLogoTMDb(images) -> URL original (máxima calidad) o ''.
    * Acepta el objeto images del detalle o directamente su lista logos.
    * Prefiere español, luego inglés, luego sin idioma; dentro de cada
    * idioma, PNG y mejor votación. Así la app pone el logo del nombre
@@ -2521,7 +2537,7 @@
         mejor = logo;
       }
     });
-    return mejor ? 'https://image.tmdb.org/t/p/w500' + mejor.file_path : '';
+    return mejor ? 'https://image.tmdb.org/t/p/original' + mejor.file_path : '';
   }
 
   // Deja cualquier link de YouTube como https://www.youtube.com/watch?v=ID.
@@ -3415,6 +3431,7 @@
     elegirMejorTMDb: elegirMejorTMDb,
     elegirFondoTMDb: elegirFondoTMDb,
     elegirLogoTMDb: elegirLogoTMDb,
+    IDIOMAS_IMAGENES_TMDB: IDIOMAS_IMAGENES_TMDB,
     elegirTrailerTMDb: elegirTrailerTMDb,
     normalizarTrailerYoutube: normalizarTrailerYoutube,
     datosDesdeTMDb: datosDesdeTMDb,
