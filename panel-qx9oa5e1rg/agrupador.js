@@ -1307,6 +1307,7 @@
    */
   function aplicarTendenciasTMDb(fichas, tendencias) {
     var puestos = { pelicula: new Map(), serie: new Map() };
+    var porTitulo = { pelicula: new Map(), serie: new Map() };
     ['pelicula', 'serie'].forEach(function (tipo) {
       ((tendencias && tendencias[tipo]) || []).forEach(function (item, i) {
         var id = (item && typeof item === 'object') ? item.id : item;
@@ -1314,6 +1315,15 @@
           ? item.puesto : i + 1;
         if (id != null && !puestos[tipo].has(Number(id))) {
           puestos[tipo].set(Number(id), puesto);
+        }
+        // Sin tmdb_id en la ficha, se cruza por título normalizado + año.
+        if (item && typeof item === 'object') {
+          [item.titulo, item.tituloOriginal].forEach(function (t) {
+            var clave = claveTitulo(t);
+            if (clave && !porTitulo[tipo].has(clave)) {
+              porTitulo[tipo].set(clave, { puesto: puesto, anio: item.anio || null, id: id });
+            }
+          });
         }
       });
     });
@@ -1325,6 +1335,14 @@
       var tipo = ficha.tipo === 'serie' ? 'serie' : 'pelicula';
       var puesto = ficha.tmdb_id != null
         ? puestos[tipo].get(Number(ficha.tmdb_id)) : undefined;
+      if (puesto === undefined && ficha.tmdb_id == null) {
+        var porT = porTitulo[tipo].get(claveTitulo(ficha.titulo));
+        if (porT && (!porT.anio || !ficha.anio ||
+            Number(porT.anio) === Number(ficha.anio))) {
+          puesto = porT.puesto;
+          if (porT.id != null) ficha.tmdb_id = Number(porT.id);
+        }
+      }
       var antes = ficha.tendencia != null;
       if (puesto !== undefined) {
         r.coincidencias++;
@@ -1343,6 +1361,21 @@
       recalcularDestacada(ficha);
     });
     return r;
+  }
+
+
+  // Publicación automática: catálogo COMPLETO o nada. Nunca un
+  // subconjunto, nunca mientras TMDb/importación siguen trabajando,
+  // nunca si el catálogo cambió desde que empezó el automático.
+  function puedePublicarAutomatico(o) {
+    o = o || {};
+    if (o.tmdbTrabajando || o.importando) return { puede: false, motivo: 'trabajando' };
+    if (!o.cantidadFichas) return { puede: false, motivo: 'sin-catalogo' };
+    if (o.cantidadPublicar !== o.cantidadFichas) return { puede: false, motivo: 'incompleto' };
+    if (o.cantidadAlEmpezar != null && o.cantidadAlEmpezar !== o.cantidadFichas) {
+      return { puede: false, motivo: 'cambio' };
+    }
+    return { puede: true, motivo: 'completo' };
   }
 
   /*
@@ -1625,6 +1658,7 @@
     etiquetarVersiones: etiquetarVersiones,
     GENEROS_TMDB: GENEROS_TMDB,
     generosDesdeIds: generosDesdeIds,
+    anioDeResultado: anioDeResultado,
     claveCacheTMDb: claveCacheTMDb,
     elegirMejorTMDb: elegirMejorTMDb,
     elegirFondoTMDb: elegirFondoTMDb,
@@ -1635,7 +1669,8 @@
     elegibleDestacadaTendencia: elegibleDestacadaTendencia,
     recalcularDestacada: recalcularDestacada,
     aplicarTendenciasTMDb: aplicarTendenciasTMDb,
-    decisionAutoTendencia: decisionAutoTendencia
+    decisionAutoTendencia: decisionAutoTendencia,
+    puedePublicarAutomatico: puedePublicarAutomatico
   };
 
   if (typeof module !== 'undefined' && module.exports) {
