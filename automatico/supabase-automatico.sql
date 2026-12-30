@@ -56,12 +56,15 @@ values (1, true, 'Automático activado: revisando tu catálogo…')
 on conflict (id) do update set pendiente = true;
 
 -- El borrador de avance va en catalogo id=2 y la app/panel solo
--- leen id=1: se cierra la lectura pública a id=1 (publicar no
--- cambia: sigue como esté, compatible o solo-tú).
+-- leen id=1 (completo) e id=4 (solo cambios/delta): se cierra la
+-- lectura pública a esas filas (publicar no cambia: sigue como
+-- esté, compatible o solo-tú). v34 cuota: con GITHUB_TOKEN o las
+-- claves R2 en Secrets, la función además publica la copia del
+-- catálogo en espejos CDN gratis para 100/1000/1M de amigos.
 drop policy if exists "catalogo lectura publica" on public.catalogo;
 create policy "catalogo lectura publica"
   on public.catalogo for select
-  to anon, authenticated using (id = 1);
+  to anon, authenticated using (id in (1, 4));
 
 -- Despertar la función cada 15 minutos.
 select cron.unschedule('razer-max-completar')

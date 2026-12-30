@@ -1,4 +1,4 @@
-// completar-catalogo — Razer Max v31
+// completar-catalogo — Razer Max v34 (v31 automático + v34 cuota CDN/delta)
 // Completa portadas/fondos sin nombre/logos/tráilers en TMDb y
 // publica en la app SIN que el panel esté abierto. Lo despierta
 // pg_cron cada 15 minutos (ver supabase-automatico.sql).
@@ -15,6 +15,14 @@
 //   TMDB_API_KEY  = clave TMDb de Erick
 //   CRON_SECRET   = una clave inventada por Erick (la misma que
 //                   va en supabase-automatico.sql)
+//   GITHUB_TOKEN  = (opcional, cuota) token fino de GitHub con
+//                   permiso Contents en el repo del catálogo:
+//                   publica catalogo.json.gz + catalogo-meta.json
+//                   en GitHub Pages (CDN gratis, espejo jsDelivr).
+//   R2_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY /
+//   R2_BUCKET     = (opcional, cuota) publica la misma copia en
+//                   el R2 de Erick (salida gratis). Sin estos
+//                   secretos todo sigue igual por Supabase.
 // SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY los pone Supabase solo.
 
 const TANDA = 500;
@@ -29,6 +37,15 @@ const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
 const TMDB_KEY = Deno.env.get("TMDB_API_KEY") || "";
 const CRON_SECRET = Deno.env.get("CRON_SECRET") || "";
+const GITHUB_TOKEN = Deno.env.get("GITHUB_TOKEN") || "";
+const GITHUB_REPO = Deno.env.get("GITHUB_REPO") ||
+  "precuenta44-glitch/reproductor-m3u";
+const GITHUB_BRANCH = Deno.env.get("GITHUB_BRANCH") || "main";
+const R2_ACCOUNT_ID = Deno.env.get("R2_ACCOUNT_ID") || "";
+const R2_ACCESS_KEY_ID = Deno.env.get("R2_ACCESS_KEY_ID") || "";
+const R2_SECRET_ACCESS_KEY = Deno.env.get("R2_SECRET_ACCESS_KEY") || "";
+const R2_BUCKET = Deno.env.get("R2_BUCKET") || "peliculas";
+const MAX_FICHAS_DELTA = 4000;
 
 type Ficha = Record<string, any>;
 
@@ -288,6 +305,158 @@ async function completarFicha(f: Ficha): Promise<void> {
   f.rev = 1;
 }
 
+
+// ---------- v34 cuota: delta + CDN gratis ----------
+function sinRevFichas(fichas: Ficha[]): Ficha[] {
+  return (fichas || []).map((f) => {
+    const copia: Ficha = {};
+    for (const k of Object.keys(f || {})) if (k !== "rev") copia[k] = f[k];
+    return copia;
+  });
+}
+function base64Bytes(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 32768) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 32768));
+  }
+  return btoa(bin);
+}
+async function gzipTexto(texto: string): Promise<Uint8Array> {
+  const stream = new Blob([texto]).stream()
+    .pipeThrough(new CompressionStream("gzip"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+async function publicarGithub(ruta: string, bytes: Uint8Array): Promise<boolean> {
+  if (!GITHUB_TOKEN) return false;
+  const api = "https://api.github.com/repos/" + GITHUB_REPO +
+    "/contents/" + ruta;
+  const cab = {
+    Authorization: "Bearer " + GITHUB_TOKEN,
+    Accept: "application/vnd.github+json",
+    "User-Agent": "razer-max-catalogo",
+  };
+  let sha: string | undefined;
+  const actual = await fetch(api + "?ref=" + GITHUB_BRANCH, { headers: cab });
+  if (actual.ok) sha = (await actual.json()).sha;
+  const r = await fetch(api, {
+    method: "PUT",
+    headers: { ...cab, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      message: "Catálogo CDN " + ruta,
+      content: base64Bytes(bytes),
+      branch: GITHUB_BRANCH,
+      ...(sha ? { sha } : {}),
+    }),
+  });
+  return r.ok;
+}
+async function sha256Hex(datos: string | Uint8Array): Promise<string> {
+  const buf = typeof datos === "string"
+    ? new TextEncoder().encode(datos) : datos;
+  const hash = await crypto.subtle.digest("SHA-256", buf);
+  return [...new Uint8Array(hash)]
+    .map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+async function hmac(clave: ArrayBuffer | Uint8Array, texto: string) {
+  const key = await crypto.subtle.importKey(
+    "raw", clave, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return crypto.subtle.sign("HMAC", key, new TextEncoder().encode(texto));
+}
+// Sube un archivo al R2 de Erick (S3 SigV4). La salida de R2 es
+// gratis: 1 millón de descargas no gastan Supabase.
+async function publicarR2(ruta: string, bytes: Uint8Array,
+    tipo: string): Promise<boolean> {
+  if (!R2_ACCOUNT_ID || !R2_ACCESS_KEY_ID || !R2_SECRET_ACCESS_KEY) {
+    return false;
+  }
+  const host = R2_ACCOUNT_ID + ".r2.cloudflarestorage.com";
+  const ahora = new Date();
+  const fecha = ahora.toISOString().replace(/[-:]/g, "").slice(0, 8);
+  const amzFecha = fecha + "T" +
+    ahora.toISOString().slice(11, 19).replace(/:/g, "") + "Z";
+  const payloadHash = await sha256Hex(bytes);
+  const cabCanon = "content-type:" + tipo + "\nhost:" + host +
+    "\nx-amz-content-sha256:" + payloadHash +
+    "\nx-amz-date:" + amzFecha + "\n";
+  const cabFirmadas = "content-type;host;x-amz-content-sha256;x-amz-date";
+  const canon = ["PUT", "/" + R2_BUCKET + "/" + ruta, "", cabCanon,
+    cabFirmadas, payloadHash].join("\n");
+  const alcance = fecha + "/auto/s3/aws4_request";
+  const aFirmar = "AWS4-HMAC-SHA256\n" + amzFecha + "\n" + alcance +
+    "\n" + await sha256Hex(canon);
+  let clave: ArrayBuffer | Uint8Array =
+    new TextEncoder().encode("AWS4" + R2_SECRET_ACCESS_KEY);
+  for (const parte of [fecha, "auto", "s3", "aws4_request"]) {
+    clave = await hmac(clave, parte);
+  }
+  const firma = [...new Uint8Array(await hmac(clave, aFirmar))]
+    .map((b) => b.toString(16).padStart(2, "0")).join("");
+  const r = await fetch("https://" + host + "/" + R2_BUCKET + "/" + ruta, {
+    method: "PUT",
+    headers: {
+      "Content-Type": tipo,
+      "x-amz-content-sha256": payloadHash,
+      "x-amz-date": amzFecha,
+      Authorization: "AWS4-HMAC-SHA256 Credential=" + R2_ACCESS_KEY_ID +
+        "/" + alcance + ", SignedHeaders=" + cabFirmadas +
+        ", Signature=" + firma,
+    },
+    body: bytes,
+  });
+  return r.ok;
+}
+// Copia CDN del catálogo: meta chica + completo comprimido sin
+// «rev». Mejor esfuerzo: si un espejo falla, el otro sigue y
+// Supabase queda de respaldo. Nunca rompe la promoción.
+async function publicarCdn(catalogo: any): Promise<Record<string, boolean>> {
+  const salida: Record<string, boolean> = { github: false, r2: false };
+  if (!GITHUB_TOKEN && !R2_ACCESS_KEY_ID) return salida;
+  try {
+    const copia = {
+      version: 1,
+      actualizado: catalogo.actualizado || "",
+      completo: true,
+      hash: catalogo.hash,
+      cantidad: (catalogo.fichas || []).length,
+      fichas: sinRevFichas(catalogo.fichas || []),
+    };
+    const meta = {
+      hash: catalogo.hash,
+      cantidad: copia.cantidad,
+      actualizado: copia.actualizado,
+      archivo: "catalogo.json.gz",
+    };
+    const gz = await gzipTexto(JSON.stringify(copia));
+    const metaBytes = new TextEncoder().encode(JSON.stringify(meta));
+    // Primero el archivo y después la meta: la meta nunca anuncia
+    // un catálogo que todavía no está en el espejo.
+    if (GITHUB_TOKEN) {
+      salida.github = await publicarGithub("catalogo.json.gz", gz) &&
+        await publicarGithub("catalogo-meta.json", metaBytes);
+    }
+    if (R2_ACCESS_KEY_ID) {
+      salida.r2 = await publicarR2("catalogo.json.gz", gz,
+          "application/gzip") &&
+        await publicarR2("catalogo-meta.json", metaBytes,
+          "application/json");
+    }
+  } catch (_e) { /* respaldo Supabase sigue */ }
+  return salida;
+}
+async function metaCdnAlDia(hash: string): Promise<boolean> {
+  const urls = [
+    "https://precuenta44-glitch.github.io/reproductor-m3u/catalogo-meta.json",
+    "https://pub-2e1220d4a83349dc9cda382fc455a511.r2.dev/catalogo-meta.json",
+  ];
+  for (const url of urls) {
+    try {
+      const r = await fetch(url + "?v=" + Date.now());
+      if (r.ok && (await r.json()).hash === hash) return true;
+    } catch (_e) { /* siguiente espejo */ }
+  }
+  return false;
+}
+
 async function guardarEstado(estado: Record<string, unknown>): Promise<void> {
   await rest("completado_estado?on_conflict=id", {
     method: "POST",
@@ -330,7 +499,20 @@ Deno.serve(async (req: Request) => {
       publicado.hash !== estado.hash_funcion) {
     pendienteTrabajo = true;
   }
-  if (!pendienteTrabajo) return json({ sinTrabajo: true });
+  if (!pendienteTrabajo) {
+    // Cuota: si el CDN quedó atrasado (p. ej. el token se agregó
+    // después), se publica la copia una vez y listo.
+    if ((GITHUB_TOKEN || R2_ACCESS_KEY_ID) && publicado.hash &&
+        !(await metaCdnAlDia(publicado.hash))) {
+      const filas = await rest("catalogo?id=eq.1&select=datos");
+      const actual = filas && filas[0] && filas[0].datos;
+      if (actual && actual.hash === publicado.hash) {
+        const cdn = await publicarCdn(actual);
+        return json({ sinTrabajo: true, cdn });
+      }
+    }
+    return json({ sinTrabajo: true });
+  }
 
   await guardarEstado({ en_curso: new Date().toISOString(), pendiente: true });
   try {
@@ -348,17 +530,41 @@ Deno.serve(async (req: Request) => {
       catalogo.baseHash = publicado.hash;
     }
     const fichas: Ficha[] = catalogo.fichas || [];
+    // v34 delta acumulado desde la última promoción: la app baja
+    // solo los cambios (fila id=4), no las 11 mil fichas.
+    if (!catalogo._delta || typeof catalogo._delta !== "object") {
+      catalogo._delta = {
+        baseHash: publicado.hash || null,
+        baseHashSinRev: firmaCatalogo(sinRevFichas(fichas)),
+        cambiadas: {},
+        incompleto: !!(borrador && borrador.baseHash === publicado.hash),
+      };
+    }
+    const deltaAcum = catalogo._delta;
+    const anotarCambio = (f: Ficha) => {
+      if (f && f.id != null) deltaAcum.cambiadas[String(f.id)] = f;
+    };
 
     // Las que ya están completas se marcan sin gastar TMDb.
-    for (const f of fichas) if (!pendiente(f)) f.rev = 1;
+    for (const f of fichas) {
+      if (!pendiente(f) && !f.rev) { f.rev = 1; anotarCambio(f); }
+      else if (!pendiente(f)) f.rev = 1;
+    }
     const cola = fichas.filter(pendiente);
     const tanda = cola.slice(0, TANDA);
+    const antesTanda = new Map(
+      tanda.map((f) => [String(f.id), JSON.stringify(f)]));
     let errores = 0;
     for (let i = 0; i < tanda.length; i += CONCURRENCIA) {
       await Promise.all(tanda.slice(i, i + CONCURRENCIA).map(async (f) => {
         try { await completarFicha(f); }
         catch (_e) { errores++; /* queda pendiente: próxima tanda */ }
       }));
+    }
+    for (const f of tanda) {
+      if (antesTanda.get(String(f.id)) !== JSON.stringify(f)) {
+        anotarCambio(f);
+      }
     }
     const faltan = fichas.filter(pendiente).length;
     const hechas = fichas.length - faltan;
@@ -378,10 +584,41 @@ Deno.serve(async (req: Request) => {
     let hashFuncion = estado.hash_funcion || null;
     let promovidoEn = estado.promovido_en || null;
     let hechasPromovidas = Number(estado.hechas_promovidas) || 0;
+    let cdn: Record<string, boolean> | null = null;
     if (promover) {
       const limpio = { ...catalogo };
       delete limpio.baseHash;
+      delete limpio._delta;
       await guardarCatalogo(1, limpio);
+      // Delta para las apps que ya tienen la base: solo cambios.
+      const cambiadas = Object.values(deltaAcum.cambiadas || {});
+      if (!deltaAcum.incompleto && deltaAcum.baseHash &&
+          deltaAcum.baseHash !== catalogo.hash &&
+          cambiadas.length <= MAX_FICHAS_DELTA) {
+        await guardarCatalogo(4, {
+          version: 1,
+          tipo: "delta",
+          baseHash: deltaAcum.baseHash,
+          baseHashSinRev: deltaAcum.baseHashSinRev || null,
+          hash: catalogo.hash,
+          hashSinRev: firmaCatalogo(sinRevFichas(fichas)),
+          cantidad: fichas.length,
+          actualizado: catalogo.actualizado,
+          completo: true,
+          cambiadas,
+          eliminadas: [],
+        }).catch(() => {});
+      }
+      cdn = await publicarCdn(limpio);
+      // El borrador sigue siendo la base: delta nuevo desde aquí.
+      catalogo.baseHash = catalogo.hash;
+      catalogo._delta = {
+        baseHash: catalogo.hash,
+        baseHashSinRev: firmaCatalogo(sinRevFichas(fichas)),
+        cambiadas: {},
+        incompleto: false,
+      };
+      await guardarCatalogo(2, catalogo).catch(() => {});
       hashFuncion = catalogo.hash;
       promovidoEn = new Date().toISOString();
       hechasPromovidas = hechas;
@@ -399,7 +636,7 @@ Deno.serve(async (req: Request) => {
         ? "Completando solo, sin el panel: faltan " + faltan + " fichas."
         : "Listo: todo completado y publicado solo, sin el panel.",
     });
-    return json({ hechas, faltan, tanda: tanda.length, errores, promovido: promover });
+    return json({ hechas, faltan, tanda: tanda.length, errores, promovido: promover, cdn });
   } catch (e) {
     await guardarEstado({
       en_curso: null,
