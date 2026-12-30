@@ -2,7 +2,7 @@
 
 Panel web estático (HTML/CSS/JS vanilla, sin frameworks ni CDN) para que Erick
 arme el catálogo de su app: importa su lista grande, el panel agrupa las
-versiones repetidas en **una sola portada por película**, busca portadas en
+versiones repetidas en **una sola portada por película**, busca portadas, logos del título y tráilers en
 TMDb y publica el catálogo para que la app Android lo descargue sola.
 
 Funciona abriendo `index.html` en el navegador y también en GitHub Pages
@@ -34,15 +34,27 @@ Funciona abriendo `index.html` en el navegador y también en GitHub Pages
    con «Ver más» (no se pintan miles de golpe), buscador y filtros
    (tipo, sin portada, sin coincidencia, destacadas).
 3. **Corregir esta ficha** — renombrar, año, tipo (película ↔ serie),
-   categoría, portada manual por link, sinopsis, destacar, eliminar ficha,
+   categoría, portada/logo del título/tráiler de YouTube manuales por link
+   (lo manual no lo pisa la búsqueda automática), sinopsis, destacar,
+   eliminar ficha,
    eliminar versiones (o versiones de episodio) y buscar en TMDb eligiendo
    el resultado correcto de una lista.
-4. **Portadas con TMDb** — la clave API de Erick se pega una vez y se guarda
-   **solo en localStorage de ese navegador**. Busca solo fichas sin datos de
-   TMDb, por cola con progreso visible, pausa/reanudar, caché en localStorage
-   por tipo+título+año (no repite pedidos) y ~260 ms entre pedidos para
-   respetar el límite. Guarda portada `w500`, fondo `w780`, sinopsis en
-   español, año, géneros y `tmdb_id`. Sin coincidencia = queda marcada.
+4. **Portadas, logos y tráilers con TMDb** — la clave API de Erick se pega
+   una vez y se guarda **solo en localStorage de ese navegador**.
+   «Buscar portadas» busca fichas sin datos de TMDb y, tras elegir la mejor
+   coincidencia, pide el detalle con `append_to_response=videos,images` e
+   `include_image_language=es,en,null`: guarda portada `w500`, fondo `w780`
+   sin nombre, **logo del título** `w500` (es > en > sin idioma, PNG
+   preferido), **tráiler** YouTube (Trailer oficial es > en > Teaser),
+   sinopsis en español, año, géneros y `tmdb_id`. «Buscar logo y tráiler
+   que faltan» completa solo eso en fichas que ya tienen `tmdb_id`, sin
+   rehacer portadas ni pisar links manuales; lo que TMDb no tiene queda
+   marcado para no repetir el pedido (la casilla de reintentar fuerza).
+   Todo por cola con progreso visible, pausa/reanudar, caché en
+   localStorage por tipo+título+año (cachés viejas sin logo/tráiler se
+   completan con el detalle) y ~260 ms entre pedidos, con espera de 5 s
+   ante 429. Sin coincidencia = queda marcada. El resumen cuenta con/sin
+   logo y con/sin tráiler; sin logo la app muestra el título en texto.
 5. **Listas guardadas y borrado** — el trabajo se guarda en **IndexedDB**
    (el catálogo puede ser grande); al cerrar y volver sigue todo. Cada lista
    importada queda registrada (nombre, fecha, entradas) y se puede eliminar:
@@ -90,6 +102,8 @@ Node (`module.exports`) para probarla.
       "anio": 2021,
       "portada": "https://image.tmdb.org/t/p/w500/…",
       "fondo": "https://image.tmdb.org/t/p/w780/…",
+      "logo": "https://image.tmdb.org/t/p/w500/…logo-es.png",
+      "trailer": "https://www.youtube.com/watch?v=…",
       "sinopsis": "…",
       "generos": ["Ciencia ficción", "Aventura"],
       "categoria": "Ciencia ficcion",
@@ -104,7 +118,8 @@ Node (`module.exports`) para probarla.
 }
 ```
 
-Las series llevan `versiones: []` y las temporadas con episodios, cada
+`logo` y `trailer` pueden venir `""` si TMDb no tiene (la app muestra el
+título en texto y sin botón de tráiler). Las series llevan `versiones: []` y las temporadas con episodios, cada
 episodio con sus `versiones`. Las marcas internas del panel (de qué lista
 vino cada versión, «sin coincidencia») **no** salen en el catálogo publicado.
 
@@ -192,7 +207,7 @@ Publicado y verificado en vivo el 2026-12-30 en el repo
 `precuenta44-glitch/reproductor-m3u`, carpeta privada `panel-qx9oa5e1rg`
 (link en privado, no compartir). Para republicar una corrección se suben
 los archivos cambiados a esa misma carpeta; `index.html` referencia
-`styles.css`, `agrupador.js`, `config.js` y `panel.js` con `?v=3` para
+`styles.css`, `agrupador.js`, `config.js` y `panel.js` con `?v=4` para
 que el navegador no se quede con la copia vieja en caché.
 
 Nota: en GitHub Pages (https) importar listas por link `http://` puede ser

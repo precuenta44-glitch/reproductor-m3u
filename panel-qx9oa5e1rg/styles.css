@@ -444,6 +444,16 @@ body {
 
 .sin-portada-texto { color: var(--texto-suave); text-align: center; font-weight: 600; }
 
+.editor-portada img#editor-logo-img {
+  width: 180px;
+  height: auto;
+  max-height: 110px;
+  object-fit: contain;
+  margin-top: 12px;
+  padding: 10px;
+  background: #000;
+}
+
 .editor-campos { flex: 1 1 320px; min-width: 0; }
 
 .resultados-tmdb {

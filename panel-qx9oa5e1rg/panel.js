@@ -139,7 +139,9 @@
       '<span class="dato">🎞️ ' + r.peliculas + ' películas</span>' +
       '<span class="dato">📺 ' + r.series + ' series</span>' +
       '<span class="dato">▶️ ' + r.versiones + ' versiones</span>' +
-      '<span class="dato">🖼️ ' + r.sinPortada + ' sin portada</span>';
+      '<span class="dato">🖼️ ' + r.sinPortada + ' sin portada</span>' +
+      '<span class="dato">🏷️ ' + r.conLogo + ' con logo · ' + r.sinLogo + ' sin logo</span>' +
+      '<span class="dato">🎬 ' + r.conTrailer + ' con tráiler · ' + r.sinTrailer + ' sin tráiler</span>';
 
     var tarjetas = [
       [r.peliculas, 'Películas únicas'],
@@ -148,6 +150,10 @@
       [r.versiones, 'Versiones en total'],
       [r.agrupadas, 'Versiones repetidas agrupadas'],
       [r.sinPortada, 'Sin portada'],
+      [r.conLogo, 'Con logo del título'],
+      [r.sinLogo, 'Sin logo'],
+      [r.conTrailer, 'Con tráiler'],
+      [r.sinTrailer, 'Sin tráiler'],
       [r.sinCoincidencia, 'Sin coincidencia TMDb'],
       [r.destacadas, 'Destacadas ★']
     ];
@@ -175,6 +181,8 @@
       if (tipo && f.tipo !== tipo) return false;
       if (filtro === 'sin-portada' && f.portada) return false;
       if (filtro === 'sin-coincidencia' && !f._sinCoincidencia) return false;
+      if (filtro === 'sin-logo' && f.logo) return false;
+      if (filtro === 'sin-trailer' && f.trailer) return false;
       if (filtro === 'destacadas' && !f.destacada) return false;
       if (texto && claveBusqueda(f).indexOf(texto) === -1) return false;
       return true;
@@ -209,7 +217,11 @@
         (f.destacada ? '<span class="insignia destacada">★ Destacada</span>' : '') +
         (f.tmdb_id ? '<span class="insignia ok">TMDb ✓</span>' : '') +
         (f._sinCoincidencia ? '<span class="insignia alerta">Sin coincidencia</span>' : '') +
-        (!f.portada ? '<span class="insignia alerta">Sin portada</span>' : '');
+        (!f.portada ? '<span class="insignia alerta">Sin portada</span>' : '') +
+        (f.logo ? '<span class="insignia ok">Logo ✓</span>'
+          : '<span class="insignia alerta">Sin logo</span>') +
+        (f.trailer ? '<span class="insignia ok">Tráiler ✓</span>'
+          : '<span class="insignia alerta">Sin tráiler</span>');
       return '<article class="ficha">' + portada +
         '<div class="datos">' +
           '<p class="titulo">' + esc(f.titulo) + (f.anio ? ' (' + f.anio + ')' : '') + '</p>' +
@@ -513,11 +525,14 @@
     $('editor-tipo').value = ficha.tipo;
     $('editor-categoria').value = ficha.categoria || '';
     $('editor-portada').value = ficha.portada || '';
+    $('editor-logo').value = ficha.logo || '';
+    $('editor-trailer').value = ficha.trailer || '';
     $('editor-sinopsis').value = ficha.sinopsis || '';
     $('editor-destacada').checked = !!ficha.destacada;
     $('resultados-tmdb').innerHTML = '';
     aviso('aviso-editor', '');
     pintarPortadaEditor(ficha.portada);
+    pintarLogoEditor(ficha.logo);
     renderVersionesEditor(ficha);
     $('seccion-corregir').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
@@ -544,6 +559,26 @@
       img.hidden = true;
       $('editor-sin-portada').hidden = false;
       $('editor-sin-portada').textContent = 'Sin portada todavía';
+    }
+  }
+
+  function pintarLogoEditor(logo) {
+    var img = $('editor-logo-img');
+    if (!img) return;
+    if (logo) {
+      img.src = logo;
+      img.hidden = false;
+      $('editor-sin-logo').hidden = true;
+      img.onerror = function () {
+        img.hidden = true;
+        $('editor-sin-logo').hidden = false;
+        $('editor-sin-logo').textContent = 'El logo no cargó (revisa el link). En la app sale el nombre en texto.';
+      };
+    } else {
+      img.removeAttribute('src');
+      img.hidden = true;
+      $('editor-sin-logo').hidden = false;
+      $('editor-sin-logo').textContent = 'Sin logo del título: en la app sale el nombre en texto.';
     }
   }
 
@@ -647,13 +682,37 @@
     ficha.anio = anioNuevo;
     ficha.categoria = $('editor-categoria').value.trim() ||
       (ficha.tipo === 'serie' ? 'Series' : 'Películas');
+    var logoNuevo = $('editor-logo').value.trim();
+    if (logoNuevo && !/^https?:\/\//i.test(logoNuevo)) {
+      aviso('aviso-editor', 'El link del logo debe empezar con http:// o https://', 'error');
+      return;
+    }
+    var trailerTexto = $('editor-trailer').value.trim();
+    var trailerNuevo = trailerTexto ? A.normalizarTrailerYoutube(trailerTexto) : '';
+    if (trailerTexto && !trailerNuevo) {
+      aviso('aviso-editor',
+        'Ese link de tráiler no se reconoce como YouTube. Pega un link tipo https://www.youtube.com/watch?v=… o déjalo vacío.', 'error');
+      return;
+    }
     ficha.portada = $('editor-portada').value.trim();
+    if (logoNuevo !== (ficha.logo || '')) {
+      ficha.logo = logoNuevo;
+      ficha._logoManual = !!logoNuevo;
+      ficha._sinLogoTmdb = false;
+    }
+    if (trailerNuevo !== (ficha.trailer || '')) {
+      ficha.trailer = trailerNuevo;
+      ficha._trailerManual = !!trailerNuevo;
+      ficha._sinTrailerTmdb = false;
+    }
+    $('editor-trailer').value = ficha.trailer || '';
     ficha.sinopsis = $('editor-sinopsis').value.trim();
     ficha.destacada = $('editor-destacada').checked;
 
     guardarEstado();
     renderTodo();
     pintarPortadaEditor(ficha.portada);
+    pintarLogoEditor(ficha.logo);
     renderVersionesEditor(ficha);
     aviso('aviso-editor', '✅ Cambios guardados.', 'ok');
   }
@@ -726,22 +785,13 @@
     }
   }
 
-  // Pide resultados a TMDb. La clave va solo en este pedido, desde tu navegador.
-  function pedirResultadosTmdb(ficha) {
+  // Pide algo a TMDb. La clave va solo en este pedido, desde tu navegador.
+  function pedirTmdb(ruta, parametros) {
     var clave = claveTmdb();
     if (!clave) {
       var sinClave = new Error('sin-clave');
       sinClave.codigo = 'sin-clave';
       return Promise.reject(sinClave);
-    }
-    var ruta = ficha.tipo === 'serie' ? 'search/tv' : 'search/movie';
-    var parametros = new URLSearchParams({
-      query: ficha.titulo,
-      language: 'es-ES',
-      include_adult: 'false'
-    });
-    if (ficha.anio) {
-      parametros.set(ficha.tipo === 'serie' ? 'first_air_date_year' : 'year', ficha.anio);
     }
     var cabeceras = { accept: 'application/json' };
     if (clave.indexOf('eyJ') === 0) {
@@ -760,9 +810,76 @@
       }
       if (!respuesta.ok) throw new Error('TMDb respondió ' + respuesta.status);
       return respuesta.json();
-    }).then(function (datos) {
+    });
+  }
+
+  function pedirResultadosTmdb(ficha) {
+    var ruta = ficha.tipo === 'serie' ? 'search/tv' : 'search/movie';
+    var parametros = new URLSearchParams({
+      query: ficha.titulo,
+      language: 'es-ES',
+      include_adult: 'false'
+    });
+    if (ficha.anio) {
+      parametros.set(ficha.tipo === 'serie' ? 'first_air_date_year' : 'year', ficha.anio);
+    }
+    return pedirTmdb(ruta, parametros).then(function (datos) {
       return datos.results || [];
     });
+  }
+
+  // Detalle con videos e imágenes: de ahí salen el logo del título
+  // (es > en > sin idioma) y el tráiler de YouTube.
+  function pedirDetalleTmdb(tipo, tmdbId) {
+    var ruta = (tipo === 'serie' ? 'tv/' : 'movie/') + encodeURIComponent(tmdbId);
+    var parametros = new URLSearchParams({
+      language: 'es-ES',
+      append_to_response: 'videos,images',
+      include_image_language: 'es,en,null',
+      include_video_language: 'es,en'
+    });
+    return pedirTmdb(ruta, parametros).then(function (detalle) {
+      return A.datosDesdeTMDb(detalle);
+    });
+  }
+
+  function fusionarDatosTmdb(base, detalle) {
+    if (!base) return detalle;
+    if (!detalle) return base;
+    var datos = Object.assign({}, base);
+    ['tmdb_id', 'titulo', 'anio', 'portada', 'fondo', 'sinopsis'].forEach(function (campo) {
+      if (detalle[campo]) datos[campo] = detalle[campo];
+    });
+    if (detalle.generos && detalle.generos.length) datos.generos = detalle.generos;
+    // Logo y tráiler: el detalle manda, incluso si viene vacío
+    // (significa que TMDb no tiene y queda el título en texto).
+    datos.logo = detalle.logo || '';
+    datos.trailer = detalle.trailer || '';
+    return datos;
+  }
+
+  // Si los datos vienen de una caché vieja sin logo/tráiler, se completa
+  // con el detalle. Si ya traen los campos (aunque vacíos), no se repite.
+  function enriquecerDatosTmdb(ficha, datos) {
+    if (!datos || !datos.tmdb_id) return Promise.resolve(datos);
+    if (datos.logo !== undefined && datos.trailer !== undefined) {
+      return Promise.resolve(datos);
+    }
+    return pedirDetalleTmdb(ficha.tipo, datos.tmdb_id).then(function (detalle) {
+      return fusionarDatosTmdb(datos, detalle);
+    });
+  }
+
+  function aplicarLogoTrailer(ficha, datos) {
+    if (!datos) return;
+    if (!ficha._logoManual) {
+      if (datos.logo || !ficha.logo) ficha.logo = datos.logo || '';
+      ficha._sinLogoTmdb = !ficha.logo;
+    }
+    if (!ficha._trailerManual) {
+      if (datos.trailer || !ficha.trailer) ficha.trailer = datos.trailer || '';
+      ficha._sinTrailerTmdb = !ficha.trailer;
+    }
   }
 
   function aplicarDatosTmdb(ficha, datos) {
@@ -773,6 +890,7 @@
     ficha.tmdb_id = datos.tmdb_id;
     if (datos.portada) ficha.portada = datos.portada;
     if (datos.fondo) ficha.fondo = datos.fondo;
+    aplicarLogoTrailer(ficha, datos);
     if (datos.sinopsis) ficha.sinopsis = datos.sinopsis;
     if (datos.generos && datos.generos.length) ficha.generos = datos.generos;
     if (!ficha.anio && datos.anio) ficha.anio = datos.anio;
@@ -791,51 +909,107 @@
     $('tmdb-progreso-relleno').style.width = porcentaje + '%';
     $('tmdb-progreso-texto').textContent =
       hechas + ' de ' + total + ' fichas (' + porcentaje + '%) · ' +
-      trabajoTmdb.encontradas + ' con portada · ' +
-      trabajoTmdb.sinCoincidencia + ' sin coincidencia · ' +
+      (trabajoTmdb.modo === 'logo-trailer'
+        ? trabajoTmdb.encontradas + ' revisadas'
+        : trabajoTmdb.encontradas + ' con portada · ' +
+          trabajoTmdb.sinCoincidencia + ' sin coincidencia') +
+      ' · ' + trabajoTmdb.conLogo + ' con logo · ' +
+      trabajoTmdb.conTrailer + ' con tráiler · ' +
       trabajoTmdb.errores + ' con error' +
       (trabajoTmdb.pausado ? ' · ⏸️ PAUSADO' : '') +
       (textoExtra ? ' · ' + textoExtra : '');
   }
 
-  function buscarPortadas() {
-    if (trabajoTmdb) {
-      if (trabajoTmdb.pausado) {
-        trabajoTmdb.pausado = false;
-        trabajoTmdb.yaGuardoPausa = false;
-        $('btn-tmdb-pausa').textContent = 'Pausar';
-        $('btn-tmdb-buscar').disabled = true;
-        $('btn-tmdb-buscar').textContent = 'Buscando portadas…';
-        pintarProgresoTmdb('seguimos…');
-      }
-      return;
+  function botonesTmdbTrabajando(modo) {
+    $('btn-tmdb-buscar').disabled = true;
+    $('btn-tmdb-logo-trailer').disabled = true;
+    $('btn-tmdb-buscar').textContent = modo === 'portadas'
+      ? 'Buscando portadas, logos y tráilers…' : 'Buscar portadas';
+    $('btn-tmdb-logo-trailer').textContent = modo === 'logo-trailer'
+      ? 'Buscando logo y tráiler…' : 'Buscar logo y tráiler que faltan';
+    $('btn-tmdb-pausa').hidden = false;
+    $('btn-tmdb-pausa').textContent = 'Pausar';
+  }
+
+  function botonesTmdbLibres() {
+    $('btn-tmdb-buscar').disabled = false;
+    $('btn-tmdb-logo-trailer').disabled = false;
+    $('btn-tmdb-buscar').textContent = 'Buscar portadas';
+    $('btn-tmdb-logo-trailer').textContent = 'Buscar logo y tráiler que faltan';
+    $('btn-tmdb-pausa').hidden = true;
+  }
+
+  function reanudarTmdbSiPausado() {
+    if (!trabajoTmdb) return false;
+    if (trabajoTmdb.pausado) {
+      trabajoTmdb.pausado = false;
+      trabajoTmdb.yaGuardoPausa = false;
+      botonesTmdbTrabajando(trabajoTmdb.modo);
+      pintarProgresoTmdb('seguimos…');
     }
+    return true;
+  }
+
+  function buscarPortadas() {
+    if (reanudarTmdbSiPausado()) return;
+    iniciarTrabajoTmdb('portadas');
+  }
+
+  function buscarLogoTrailer() {
+    if (reanudarTmdbSiPausado()) return;
+    iniciarTrabajoTmdb('logo-trailer');
+  }
+
+  function iniciarTrabajoTmdb(modo) {
     if (!claveTmdb()) {
       aviso('aviso-tmdb', 'Primero pega tu clave API de TMDb y toca «Guardar clave en este navegador».', 'error');
       $('clave-tmdb').focus();
       return;
     }
     var reintentar = $('tmdb-reintentar').checked;
-    var cola = estado.fichas.filter(function (f) {
-      return !f.tmdb_id && (reintentar || !f._sinCoincidencia);
-    });
-    if (!cola.length) {
-      aviso('aviso-tmdb',
-        estado.fichas.length
-          ? 'No queda ninguna ficha por buscar: todas tienen datos de TMDb' +
-            (reintentar ? '.' : ' o están marcadas sin coincidencia (marca la casilla para reintentarlas).')
-          : 'Todavía no hay fichas. Importa tu lista en la sección 1.', 'info');
-      return;
+    var cola;
+    if (modo === 'logo-trailer') {
+      // Solo completar logo/tráiler de fichas que ya tienen TMDb,
+      // sin rehacer portadas ni pisar links puestos a mano.
+      cola = estado.fichas.filter(function (f) {
+        return f.tmdb_id && (
+          (!f.logo && (reintentar || !f._sinLogoTmdb)) ||
+          (!f.trailer && (reintentar || !f._sinTrailerTmdb)));
+      });
+      if (!cola.length) {
+        var r = A.resumen(estado.fichas);
+        aviso('aviso-tmdb',
+          estado.fichas.length
+            ? 'No queda logo ni tráiler por buscar. En tu catálogo hay ' +
+              r.conLogo + ' con logo, ' + r.sinLogo + ' sin logo, ' +
+              r.conTrailer + ' con tráiler y ' + r.sinTrailer + ' sin tráiler. ' +
+              'Las que TMDb no tiene quedan con el nombre en texto; puedes pegar ' +
+              'sus links a mano en la sección 3' +
+              (reintentar ? '.' : ', o marca la casilla de reintentar para volver a preguntar a TMDb.')
+            : 'Todavía no hay fichas. Importa tu lista en la sección 1.', 'info');
+        return;
+      }
+    } else {
+      cola = estado.fichas.filter(function (f) {
+        return !f.tmdb_id && (reintentar || !f._sinCoincidencia);
+      });
+      if (!cola.length) {
+        aviso('aviso-tmdb',
+          estado.fichas.length
+            ? 'No queda ninguna ficha por buscar: todas tienen datos de TMDb' +
+              (reintentar ? '.' : ' o están marcadas sin coincidencia (marca la casilla para reintentarlas).') +
+              ' Si te faltan logos o tráilers, toca «Buscar logo y tráiler que faltan».'
+            : 'Todavía no hay fichas. Importa tu lista en la sección 1.', 'info');
+        return;
+      }
     }
 
     trabajoTmdb = {
-      cola: cola, indice: 0, pausado: false,
-      encontradas: 0, sinCoincidencia: 0, errores: 0
+      modo: modo, cola: cola, indice: 0, pausado: false,
+      encontradas: 0, sinCoincidencia: 0, errores: 0,
+      conLogo: 0, conTrailer: 0, sinLogo: 0, sinTrailer: 0
     };
-    $('btn-tmdb-buscar').disabled = true;
-    $('btn-tmdb-buscar').textContent = 'Buscando portadas…';
-    $('btn-tmdb-pausa').hidden = false;
-    $('btn-tmdb-pausa').textContent = 'Pausar';
+    botonesTmdbTrabajando(modo);
     aviso('aviso-tmdb', '');
     pintarProgresoTmdb('empezando…');
 
@@ -847,9 +1021,35 @@
       renderTodo();
       aviso('aviso-tmdb', mensaje, tipo);
       trabajoTmdb = null;
-      $('btn-tmdb-buscar').disabled = false;
-      $('btn-tmdb-buscar').textContent = 'Buscar portadas';
-      $('btn-tmdb-pausa').hidden = true;
+      botonesTmdbLibres();
+    }
+
+    function contarLogoTrailer(ficha) {
+      if (ficha.logo) trabajoTmdb.conLogo++; else trabajoTmdb.sinLogo++;
+      if (ficha.trailer) trabajoTmdb.conTrailer++; else trabajoTmdb.sinTrailer++;
+    }
+
+    function guardarCadaTanto() {
+      if (trabajoTmdb.indice % 50 === 0) {
+        guardarCacheTmdb(cache);
+        guardarEstado();
+        renderTodo();
+      }
+    }
+
+    function manejarError(error) {
+      if (error.codigo === 'clave-mala') {
+        terminar('❌ TMDb rechazó la clave. Revisa que la pegaste completa, sin espacios, y vuelve a guardarla.', 'error');
+        return;
+      }
+      if (error.codigo === 'limite') {
+        pintarProgresoTmdb('TMDb pidió esperar un poco, seguimos en 5 segundos…');
+        return dormir(5000).then(paso); // reintenta la misma ficha
+      }
+      trabajoTmdb.errores++;
+      trabajoTmdb.indice++;
+      pintarProgresoTmdb();
+      return dormir(260).then(paso);
     }
 
     function paso() {
@@ -867,11 +1067,24 @@
       }
       if (trabajoTmdb.indice >= trabajoTmdb.cola.length) {
         var t = trabajoTmdb;
+        var total = A.resumen(estado.fichas);
         pintarProgresoTmdb('terminado');
         terminar(
-          '✅ Búsqueda terminada: ' + t.encontradas + ' fichas con portada de TMDb, ' +
-          t.sinCoincidencia + ' sin coincidencia (corrige esas a mano en la sección 3)' +
-          (t.errores ? ' y ' + t.errores + ' con error (puedes volver a tocar Buscar portadas).' : '.'),
+          (t.modo === 'logo-trailer'
+            ? '✅ Logo y tráiler revisados en ' + t.encontradas + ' fichas. '
+            : '✅ Búsqueda terminada: ' + t.encontradas +
+              ' fichas con portada, logo y tráiler de TMDb, ' +
+              t.sinCoincidencia + ' sin coincidencia (corrige esas a mano en la sección 3). ') +
+          'En esta búsqueda: ' + t.conLogo + ' con logo, ' + t.sinLogo + ' sin logo, ' +
+          t.conTrailer + ' con tráiler y ' + t.sinTrailer + ' sin tráiler. ' +
+          'Catálogo total: ' + total.conLogo + ' con logo · ' + total.sinLogo +
+          ' sin logo · ' + total.conTrailer + ' con tráiler · ' + total.sinTrailer +
+          ' sin tráiler.' +
+          (t.sinLogo || t.sinTrailer
+            ? ' Las que TMDb no tiene quedan con el nombre en texto; puedes pegar sus links a mano en la sección 3.'
+            : '') +
+          (t.errores ? ' Hubo ' + t.errores + ' con error (puedes volver a tocar el botón).' : '') +
+          ' Ahora publica en la sección 6 para que tu app lo vea.',
           'ok');
         return;
       }
@@ -884,11 +1097,34 @@
       }
       pintarProgresoTmdb('buscando «' + ficha.titulo + '»');
 
+      if (trabajoTmdb.modo === 'logo-trailer') {
+        pedirDetalleTmdb(ficha.tipo, ficha.tmdb_id).then(function (datos) {
+          aplicarLogoTrailer(ficha, datos);
+          trabajoTmdb.encontradas++;
+          contarLogoTrailer(ficha);
+          // Actualizar también la caché para no repetir este pedido.
+          var claveCache = A.claveCacheTMDb(ficha.tipo, ficha.titulo, ficha.anio);
+          if (cache[claveCache]) cache[claveCache] = fusionarDatosTmdb(cache[claveCache], datos);
+          trabajoTmdb.indice++;
+          guardarCadaTanto();
+          pintarProgresoTmdb();
+          return dormir(260).then(paso);
+        }).catch(manejarError);
+        return;
+      }
+
       var claveCache = A.claveCacheTMDb(ficha.tipo, ficha.titulo, ficha.anio);
-      if (Object.prototype.hasOwnProperty.call(cache, claveCache)) {
-        // Ya se buscó antes: se usa lo guardado, sin gastar pedidos.
-        if (aplicarDatosTmdb(ficha, cache[claveCache])) trabajoTmdb.encontradas++;
-        else trabajoTmdb.sinCoincidencia++;
+      var enCache = Object.prototype.hasOwnProperty.call(cache, claveCache);
+      if (enCache && (!cache[claveCache] ||
+          (cache[claveCache].logo !== undefined &&
+           cache[claveCache].trailer !== undefined))) {
+        // Ya se buscó antes, con logo y tráiler: sin gastar pedidos.
+        if (aplicarDatosTmdb(ficha, cache[claveCache])) {
+          trabajoTmdb.encontradas++;
+          contarLogoTrailer(ficha);
+        } else {
+          trabajoTmdb.sinCoincidencia++;
+        }
         trabajoTmdb.indice++;
         if (trabajoTmdb.indice % 200 === 0) { guardarEstado(); renderTodo(); }
         // De a 200 para no recursar miles de veces con todo en caché.
@@ -897,35 +1133,34 @@
         return;
       }
 
-      pedirResultadosTmdb(ficha).then(function (resultados) {
-        var elegido = A.elegirMejorTMDb(resultados, ficha.titulo, ficha.anio);
-        var datos = elegido ? A.datosDesdeTMDb(elegido) : null;
+      var promesaDatos = enCache
+        ? enriquecerDatosTmdb(ficha, cache[claveCache])
+        : pedirResultadosTmdb(ficha).then(function (resultados) {
+            var elegido = A.elegirMejorTMDb(resultados, ficha.titulo, ficha.anio);
+            var datos = elegido ? A.datosDesdeTMDb(elegido) : null;
+            // El resultado de búsqueda no trae logo/tráiler: se pide el
+            // detalle con videos,images antes de guardar en caché.
+            return datos
+              ? pedirDetalleTmdb(ficha.tipo, datos.tmdb_id).then(function (detalle) {
+                  return fusionarDatosTmdb(datos, detalle);
+                })
+              : null;
+          });
+
+      promesaDatos.then(function (datos) {
         cache[claveCache] = datos;
-        if (aplicarDatosTmdb(ficha, datos)) trabajoTmdb.encontradas++;
-        else trabajoTmdb.sinCoincidencia++;
-        trabajoTmdb.indice++;
-        if (trabajoTmdb.indice % 50 === 0) {
-          guardarCacheTmdb(cache);
-          guardarEstado();
-          renderTodo();
+        if (aplicarDatosTmdb(ficha, datos)) {
+          trabajoTmdb.encontradas++;
+          contarLogoTrailer(ficha);
+        } else {
+          trabajoTmdb.sinCoincidencia++;
         }
+        trabajoTmdb.indice++;
+        guardarCadaTanto();
         pintarProgresoTmdb();
         // Pausa corta entre pedidos para respetar el límite de TMDb.
         return dormir(260).then(paso);
-      }).catch(function (error) {
-        if (error.codigo === 'clave-mala') {
-          terminar('❌ TMDb rechazó la clave. Revisa que la pegaste completa, sin espacios, y vuelve a guardarla.', 'error');
-          return;
-        }
-        if (error.codigo === 'limite') {
-          pintarProgresoTmdb('TMDb pidió esperar un poco, seguimos en 5 segundos…');
-          return dormir(5000).then(paso); // reintenta la misma ficha
-        }
-        trabajoTmdb.errores++;
-        trabajoTmdb.indice++;
-        pintarProgresoTmdb();
-        return dormir(260).then(paso);
-      });
+      }).catch(manejarError);
     }
 
     paso();
@@ -966,7 +1201,7 @@
           '<span><span class="titulo">' + esc(titulo) + ' (' + anio + ')</span>' +
           '<span class="meta">' + esc((r.overview || 'Sin sinopsis.').slice(0, 140)) + '</span></span></button>';
       }).join('');
-      aviso('aviso-editor', 'Toca el resultado correcto para aplicar su portada y datos.', 'info');
+      aviso('aviso-editor', 'Toca el resultado correcto para aplicar su portada, logo, tráiler y datos.', 'info');
     }).catch(function (error) {
       aviso('aviso-editor',
         error.codigo === 'clave-mala'
@@ -983,17 +1218,39 @@
     var resultado = resultadosManuales[indice];
     if (!ficha || !resultado) return;
     var datos = A.datosDesdeTMDb(resultado);
-    aplicarDatosTmdb(ficha, datos);
-    // Reflejar en el editor sin pisar el título que Erick escribió.
-    $('editor-portada').value = ficha.portada || '';
-    $('editor-sinopsis').value = ficha.sinopsis || '';
-    if (ficha.anio) $('editor-anio').value = ficha.anio;
-    pintarPortadaEditor(ficha.portada);
-    guardarEstado();
-    renderTodo();
-    aviso('aviso-editor',
-      '✅ Portada y datos de TMDb aplicados a «' + ficha.titulo + '». ' +
-      'Si quieres, ajusta el título y toca Guardar cambios.', 'ok');
+    aviso('aviso-editor', 'Buscando también el logo del título y el tráiler…', 'info');
+    pedirDetalleTmdb($('editor-tipo').value, datos.tmdb_id).then(function (detalle) {
+      return fusionarDatosTmdb(datos, detalle);
+    }).catch(function (error) {
+      if (error.codigo === 'clave-mala' || error.codigo === 'limite') throw error;
+      // Si el detalle falla, igual se aplica la portada encontrada.
+      datos.logo = '';
+      datos.trailer = '';
+      return datos;
+    }).then(function (datosCompletos) {
+      aplicarDatosTmdb(ficha, datosCompletos);
+      // Reflejar en el editor sin pisar el título que Erick escribió.
+      $('editor-portada').value = ficha.portada || '';
+      $('editor-logo').value = ficha.logo || '';
+      $('editor-trailer').value = ficha.trailer || '';
+      $('editor-sinopsis').value = ficha.sinopsis || '';
+      if (ficha.anio) $('editor-anio').value = ficha.anio;
+      pintarPortadaEditor(ficha.portada);
+      pintarLogoEditor(ficha.logo);
+      guardarEstado();
+      renderTodo();
+      aviso('aviso-editor',
+        '✅ Portada y datos de TMDb aplicados a «' + ficha.titulo + '»: ' +
+        (ficha.logo ? 'con logo del título' : 'sin logo en TMDb (sale el nombre en texto)') +
+        ' y ' +
+        (ficha.trailer ? 'con tráiler.' : 'sin tráiler en TMDb.') +
+        ' Si quieres, pega los links a mano arriba, ajusta el título y toca Guardar cambios.', 'ok');
+    }).catch(function (error) {
+      aviso('aviso-editor',
+        error.codigo === 'clave-mala'
+          ? '❌ TMDb rechazó la clave. Revisa la clave en la sección 4.'
+          : 'TMDb pidió esperar un poco. Espera unos segundos y toca el resultado otra vez.', 'error');
+    });
   }
 
   /* ---------------- 5. Listas guardadas ---------------- */
@@ -1089,6 +1346,10 @@
       anio: f.anio || null,
       portada: f.portada || '',
       fondo: f.fondo || '',
+      logo: f.logo || '',
+      trailer: A.normalizarTrailerYoutube(f.trailer || '') || f.trailer || '',
+      _logoManual: !!f.logo,
+      _trailerManual: !!f.trailer,
       sinopsis: f.sinopsis || '',
       generos: Array.isArray(f.generos) ? f.generos : [],
       categoria: f.categoria || '',
@@ -1229,8 +1490,12 @@
         });
       }
       mostrarDatosApp();
+      var conLogo = catalogo.fichas.filter(function (f) { return f.logo; }).length;
+      var conTrailer = catalogo.fichas.filter(function (f) { return f.trailer; }).length;
       aviso('aviso-publicar',
-        '✅ Actualizado desde el panel. Catálogo publicado en Supabase con ' + catalogo.fichas.length + ' fichas.\n' +
+        '✅ Actualizado desde el panel. Catálogo publicado en Supabase con ' + catalogo.fichas.length + ' fichas: ' +
+        conLogo + ' con logo del título, ' + (catalogo.fichas.length - conLogo) + ' sin logo, ' +
+        conTrailer + ' con tráiler y ' + (catalogo.fichas.length - conTrailer) + ' sin tráiler.\n' +
         'Tu app ya puede leerlo sola al abrir (datos para conectar la app, abajo).\n' +
         'Recuerda: la clave anon es pública y va en la app; tu clave TMDb nunca salió de este navegador.',
         'ok');
@@ -1299,6 +1564,9 @@
     $('editor-portada').addEventListener('input', function () {
       pintarPortadaEditor($('editor-portada').value.trim());
     });
+    $('editor-logo').addEventListener('input', function () {
+      pintarLogoEditor($('editor-logo').value.trim());
+    });
     $('editor-versiones').addEventListener('click', function (evento) {
       if (evento.target.closest('button[data-ver-mas-versiones]')) {
         limiteVersionesEditor += 300;
@@ -1334,14 +1602,22 @@
       aviso('aviso-tmdb', 'Clave borrada de este navegador.', 'info');
     });
     $('btn-tmdb-buscar').addEventListener('click', buscarPortadas);
+    $('btn-tmdb-logo-trailer').addEventListener('click', buscarLogoTrailer);
     $('btn-tmdb-pausa').addEventListener('click', function () {
       if (!trabajoTmdb) return;
       trabajoTmdb.pausado = !trabajoTmdb.pausado;
       if (!trabajoTmdb.pausado) trabajoTmdb.yaGuardoPausa = false;
       this.textContent = trabajoTmdb.pausado ? 'Reanudar' : 'Pausar';
-      $('btn-tmdb-buscar').disabled = !trabajoTmdb.pausado;
-      $('btn-tmdb-buscar').textContent = trabajoTmdb.pausado
-        ? 'Buscar portadas (reanudar)' : 'Buscando portadas…';
+      if (trabajoTmdb.pausado) {
+        $('btn-tmdb-buscar').disabled = false;
+        $('btn-tmdb-logo-trailer').disabled = false;
+        $('btn-tmdb-buscar').textContent = trabajoTmdb.modo === 'portadas'
+          ? 'Buscar portadas (reanudar)' : 'Buscar portadas';
+        $('btn-tmdb-logo-trailer').textContent = trabajoTmdb.modo === 'logo-trailer'
+          ? 'Buscar logo y tráiler (reanudar)' : 'Buscar logo y tráiler que faltan';
+      } else {
+        botonesTmdbTrabajando(trabajoTmdb.modo);
+      }
       pintarProgresoTmdb();
     });
 

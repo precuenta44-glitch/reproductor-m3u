@@ -446,6 +446,8 @@
       anio: anio || null,
       portada: logo || '',
       fondo: '',
+      logo: '',
+      trailer: '',
       sinopsis: '',
       generos: [],
       categoria: categoria,
@@ -761,6 +763,14 @@
       if (!destino.anio && nueva.anio) destino.anio = nueva.anio;
       if (!destino.portada && nueva.portada) destino.portada = nueva.portada;
       if (!destino.fondo && nueva.fondo) destino.fondo = nueva.fondo;
+      if (!destino.logo && nueva.logo) {
+        destino.logo = nueva.logo;
+        if (nueva._logoManual) destino._logoManual = true;
+      }
+      if (!destino.trailer && nueva.trailer) {
+        destino.trailer = nueva.trailer;
+        if (nueva._trailerManual) destino._trailerManual = true;
+      }
       if (!destino.sinopsis && nueva.sinopsis) destino.sinopsis = nueva.sinopsis;
       if ((!destino.generos || !destino.generos.length) && nueva.generos && nueva.generos.length) {
         destino.generos = nueva.generos.slice();
@@ -852,6 +862,10 @@
       versiones: 0,
       episodios: 0,
       sinPortada: 0,
+      conLogo: 0,
+      sinLogo: 0,
+      conTrailer: 0,
+      sinTrailer: 0,
       sinCoincidencia: 0,
       destacadas: 0
     };
@@ -860,6 +874,8 @@
       r.versiones += contarVersiones(f);
       (f.temporadas || []).forEach(function (t) { r.episodios += t.episodios.length; });
       if (!f.portada) r.sinPortada++;
+      if (f.logo) r.conLogo++; else r.sinLogo++;
+      if (f.trailer) r.conTrailer++; else r.sinTrailer++;
       if (f._sinCoincidencia) r.sinCoincidencia++;
       if (f.destacada) r.destacadas++;
     });
@@ -888,6 +904,8 @@
       anio: f.anio || null,
       portada: f.portada || '',
       fondo: f.fondo || '',
+      logo: f.logo || '',
+      trailer: f.trailer || '',
       sinopsis: f.sinopsis || '',
       generos: Array.isArray(f.generos) ? f.generos.slice() : [],
       categoria: f.categoria || '',
@@ -992,9 +1010,91 @@
     return mejorPuntaje >= 60 ? mejor : null;
   }
 
-  // Convierte un resultado de TMDb en datos para la ficha.
+  function puntajeIdioma(idioma) {
+    if (idioma === 'es') return 30;
+    if (idioma === 'en') return 20;
+    if (!idioma) return 10;
+    return 0;
+  }
+
+  /*
+   * elegirLogoTMDb(images) -> URL w500 o ''.
+   * Acepta el objeto images del detalle o directamente su lista logos.
+   * Prefiere español, luego inglés, luego sin idioma; dentro de cada
+   * idioma, PNG y mejor votación. Así la app pone el logo del nombre
+   * sobre el fondo sin nombre, como Netflix.
+   */
+  function elegirLogoTMDb(images) {
+    var logos = Array.isArray(images) ? images
+      : ((images && images.logos) || []);
+    var mejor = null;
+    var mejorPuntaje = -Infinity;
+    logos.forEach(function (logo) {
+      if (!logo || !logo.file_path) return;
+      var puntaje = puntajeIdioma(logo.iso_639_1) * 1000 +
+        (/\.png$/i.test(logo.file_path) ? 500 : 0) +
+        (logo.vote_average || 0) * 10 +
+        Math.min(logo.vote_count || 0, 50) +
+        Math.min((logo.width || 0) / 1000, 5);
+      if (puntaje > mejorPuntaje) {
+        mejorPuntaje = puntaje;
+        mejor = logo;
+      }
+    });
+    return mejor ? 'https://image.tmdb.org/t/p/w500' + mejor.file_path : '';
+  }
+
+  // Deja cualquier link de YouTube como https://www.youtube.com/watch?v=ID.
+  // Devuelve '' si no se reconoce (para avisar en el editor manual).
+  function normalizarTrailerYoutube(valor) {
+    var texto = String(valor || '').trim();
+    if (!texto) return '';
+    var id = '';
+    var m = texto.match(/^[A-Za-z0-9_-]{6,20}$/);
+    if (m) id = texto;
+    if (!id) {
+      m = texto.match(/(?:youtube\.com\/(?:watch\?[^#]*\bv=|embed\/|shorts\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{6,20})/i);
+      if (m) id = m[1];
+    }
+    return id ? 'https://www.youtube.com/watch?v=' + id : '';
+  }
+
+  /*
+   * elegirTrailerTMDb(videos) -> URL YouTube o ''.
+   * Acepta el objeto videos del detalle o directamente results.
+   * Prefiere Trailer oficial en español, luego inglés y luego Teaser.
+   */
+  function elegirTrailerTMDb(videos) {
+    var lista = Array.isArray(videos) ? videos
+      : ((videos && videos.results) || []);
+    var mejor = null;
+    var mejorPuntaje = -Infinity;
+    lista.forEach(function (video) {
+      if (!video || video.site !== 'YouTube' || !video.key) return;
+      if (video.type !== 'Trailer' && video.type !== 'Teaser') return;
+      var puntaje = (video.type === 'Trailer' ? 100 : 50) +
+        (video.official ? 20 : 0) +
+        (video.iso_639_1 === 'es' ? 15 : (video.iso_639_1 === 'en' ? 10 : 0)) +
+        Math.min(video.size || 0, 2160) / 10000;
+      if (puntaje > mejorPuntaje) {
+        mejorPuntaje = puntaje;
+        mejor = video;
+      }
+    });
+    return mejor ? normalizarTrailerYoutube(mejor.key) : '';
+  }
+
+  // Convierte un resultado o detalle de TMDb en datos para la ficha.
+  // El detalle trae append_to_response=videos,images: de ahí salen el
+  // logo del título y el tráiler. Sin detalle quedan '' y la app usa
+  // el título en texto, sin romper nada.
   function datosDesdeTMDb(resultado) {
     if (!resultado) return null;
+    var generos = generosDesdeIds(resultado.genre_ids);
+    if (!generos.length && Array.isArray(resultado.genres)) {
+      generos = resultado.genres.map(function (g) { return g && g.name; })
+        .filter(Boolean);
+    }
     return {
       tmdb_id: resultado.id || null,
       titulo: resultado.title || resultado.name || '',
@@ -1003,8 +1103,10 @@
         ? 'https://image.tmdb.org/t/p/w500' + resultado.poster_path : '',
       fondo: resultado.backdrop_path
         ? 'https://image.tmdb.org/t/p/w780' + resultado.backdrop_path : '',
+      logo: elegirLogoTMDb(resultado.images),
+      trailer: elegirTrailerTMDb(resultado.videos),
       sinopsis: resultado.overview || '',
-      generos: generosDesdeIds(resultado.genre_ids)
+      generos: generos
     };
   }
 
@@ -1034,6 +1136,9 @@
     generosDesdeIds: generosDesdeIds,
     claveCacheTMDb: claveCacheTMDb,
     elegirMejorTMDb: elegirMejorTMDb,
+    elegirLogoTMDb: elegirLogoTMDb,
+    elegirTrailerTMDb: elegirTrailerTMDb,
+    normalizarTrailerYoutube: normalizarTrailerYoutube,
     datosDesdeTMDb: datosDesdeTMDb
   };
 

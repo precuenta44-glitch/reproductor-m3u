@@ -6,7 +6,7 @@
 <title>Razer Max — Panel de mi catálogo</title>
 <meta name="description" content="Panel privado para armar el catálogo: importar listas M3U, agrupar versiones, buscar portadas y publicar.">
 <meta name="theme-color" content="#000000">
-<link rel="stylesheet" href="styles.css?v=3">
+<link rel="stylesheet" href="styles.css?v=4">
 </head>
 <body>
 
@@ -20,7 +20,7 @@
       </div>
       <span class="avatar-e" aria-hidden="true">E</span>
     </div>
-    <p class="subtitulo">Importa tu lista, el panel agrupa las versiones repetidas en una sola portada por película, busca las portadas y publica el catálogo para tu app.</p>
+    <p class="subtitulo">Importa tu lista, el panel agrupa las versiones repetidas en una sola portada por película, busca portadas, logos y tráilers, y publica el catálogo para tu app.</p>
     <div id="resumen-general" class="resumen-general" aria-live="polite"></div>
     <p id="estado-guardado" class="estado-guardado"></p>
   </div>
@@ -99,6 +99,8 @@
           <option value="">Todas</option>
           <option value="sin-portada">Sin portada</option>
           <option value="sin-coincidencia">Sin coincidencia en TMDb</option>
+          <option value="sin-logo">Sin logo del título</option>
+          <option value="sin-trailer">Sin tráiler</option>
           <option value="destacadas">Destacadas ★</option>
         </select>
       </label>
@@ -120,6 +122,8 @@
       <div class="editor-portada">
         <img id="editor-img" alt="Portada de la ficha">
         <p id="editor-sin-portada" class="sin-portada-texto" hidden>Sin portada todavía</p>
+        <img id="editor-logo-img" alt="Logo del título" hidden>
+        <p id="editor-sin-logo" class="sin-portada-texto">Sin logo del título: en la app sale el nombre en texto.</p>
       </div>
       <div class="editor-campos">
         <label class="campo">
@@ -148,6 +152,14 @@
           <input type="url" id="editor-portada" placeholder="https://ejemplo.com/portada.jpg" autocomplete="off">
         </label>
         <label class="campo">
+          <span>Link del logo del título (manual, PNG si puedes)</span>
+          <input type="url" id="editor-logo" placeholder="https://ejemplo.com/logo-titulo.png" autocomplete="off">
+        </label>
+        <label class="campo">
+          <span>Link del tráiler en YouTube (manual)</span>
+          <input type="url" id="editor-trailer" placeholder="https://www.youtube.com/watch?v=…" autocomplete="off">
+        </label>
+        <label class="campo">
           <span>Sinopsis</span>
           <textarea id="editor-sinopsis" rows="3"></textarea>
         </label>
@@ -165,7 +177,7 @@
 
     <div class="bloque">
       <h3>Buscar esta ficha en TMDb y elegir el resultado correcto</h3>
-      <p class="ayuda">Usa tu clave TMDb de la sección 4. Toca un resultado para aplicar su portada, fondo, sinopsis, año y géneros.</p>
+      <p class="ayuda">Usa tu clave TMDb de la sección 4. Toca un resultado para aplicar su portada, fondo sin nombre, logo del título, tráiler, sinopsis, año y géneros. Si TMDb no tiene logo o tráiler de esa ficha, queda el nombre en texto y puedes pegar los links a mano arriba.</p>
       <button type="button" class="boton" id="btn-buscar-tmdb-ficha">Buscar en TMDb</button>
       <div id="resultados-tmdb" class="resultados-tmdb"></div>
     </div>
@@ -182,7 +194,7 @@
 
   <!-- ================= 4. TMDb ================= -->
   <section class="seccion" id="seccion-tmdb">
-    <h2><span class="numero">4</span> Portadas con TMDb</h2>
+    <h2><span class="numero">4</span> Portadas, logos y tráilers con TMDb</h2>
     <p class="ayuda">Pega tu clave API de TMDb <strong>una sola vez</strong>. Se guarda <strong>solo en este navegador</strong> (localStorage): no viaja a la app, no se publica en el catálogo y nadie más la ve. Si cambias de computadora o navegador, la pegas de nuevo.</p>
 
     <label class="campo">
@@ -196,14 +208,15 @@
     <p id="estado-clave" class="conteo"></p>
 
     <div class="bloque">
-      <h3>Buscar portadas para todo el catálogo</h3>
-      <p class="ayuda">Busca solo las fichas que todavía no tienen datos de TMDb. Va de a poco para no pasar el límite de TMDb, guarda lo ya buscado para no repetir, y puedes pausar y seguir después. Las que no se encuentren quedan marcadas como «sin coincidencia» para corregirlas a mano en la sección 3.</p>
+      <h3>Buscar portadas, logos y tráilers para todo el catálogo</h3>
+      <p class="ayuda">«Buscar portadas» busca las fichas que todavía no tienen datos de TMDb y trae portada, fondo, <strong>logo del título</strong> y <strong>tráiler</strong>. Si tu catálogo ya tenía portadas de antes, toca <strong>«Buscar logo y tráiler que faltan»</strong>: solo completa eso, sin rehacer todo. Va de a poco para no pasar el límite de TMDb, guarda lo ya buscado para no repetir, y puedes pausar y seguir después. Ojo, honesto: TMDb no tiene logo ni tráiler de todas; en esas la app muestra el nombre en texto y puedes pegar los links a mano en la sección 3.</p>
       <label class="campo-check">
         <input type="checkbox" id="tmdb-reintentar">
         <span>Volver a intentar también las marcadas «sin coincidencia»</span>
       </label>
       <div class="fila-botones">
         <button type="button" class="boton principal" id="btn-tmdb-buscar">Buscar portadas</button>
+        <button type="button" class="boton" id="btn-tmdb-logo-trailer">Buscar logo y tráiler que faltan</button>
         <button type="button" class="boton" id="btn-tmdb-pausa" hidden>Pausar</button>
       </div>
       <div class="progreso" id="tmdb-progreso-caja" hidden>
@@ -230,7 +243,7 @@
   <!-- ================= 6. PUBLICAR ================= -->
   <section class="seccion" id="seccion-publicar">
     <h2><span class="numero">6</span> Publicar el catálogo</h2>
-    <p class="ayuda">Publicar es dejar el catálogo listo para que tu app lo descargue sola al abrir. Tu proyecto Supabase <strong>ya está creado y conectado</strong>: no tienes que pegar ningún dato. Solo importa tu lista, busca las portadas y toca «Publicar catálogo ahora».</p>
+    <p class="ayuda">Publicar es dejar el catálogo listo para que tu app lo descargue sola al abrir. Tu proyecto Supabase <strong>ya está creado y conectado</strong>: no tienes que pegar ningún dato. Solo importa tu lista, busca portadas, logos y tráilers, y toca «Publicar catálogo ahora».</p>
 
     <div class="bloque">
       <h3>Forma A — Descargar o importar el archivo catalogo.json</h3>
@@ -280,8 +293,8 @@
 
 </main>
 
-<script src="agrupador.js?v=3"></script>
-<script src="config.js?v=3"></script>
-<script src="panel.js?v=3"></script>
+<script src="agrupador.js?v=4"></script>
+<script src="config.js?v=4"></script>
+<script src="panel.js?v=4"></script>
 </body>
 </html>
