@@ -109,6 +109,84 @@
     }
   }
 
+
+  // v27 (Erick): números raros de catálogo al comienzo del nombre
+  // («8656 Wonka», «10233 Sometimes…», «1968 Tacos al carbón»)
+  // impedían encontrar la película y su logo en TMDb. Se quitan
+  // solo esos prefijos; los números que SON el título se quedan
+  // («1917», «2001 Una odisea…», «007…», «300», «10 razones…»).
+  // Si el prefijo es un año (1968…) y la ficha no trae año, ese
+  // año queda como año de la película.
+  var TITULOS_NUMERO_PROTEGIDOS = { '1917': true, '2001': true, '2012': true };
+  function quitarNumeroCatalogo(titulo, anioConocido) {
+    var t = String(titulo || '').trim();
+    var anioPrefix = null;
+    for (var vuelta = 0; vuelta < 3; vuelta++) {
+      var antes = t;
+      // [123] Nombre / (123) Nombre / #123 Nombre
+      t = t.replace(/^[\[\(#]\s*\d{1,6}\s*[\]\)]?\s*[-|·:.]?\s+(?=\S)/, '');
+      if (t !== antes) continue;
+      var m = t.match(/^(\d{1,6})(?:\s*[-|·:]\s+|\s+)(?=\S)/);
+      if (!m) break;
+      var digitos = m[1];
+      var n = parseInt(digitos, 10);
+      var conSeparador = /[-|·:]/.test(m[0]);
+      var quitar = false;
+      if (/^007\s/.test(t)) quitar = false; // James Bond
+      else if (digitos.length >= 5) quitar = true; // 10233…
+      else if (digitos.length === 4) {
+        if (TITULOS_NUMERO_PROTEGIDOS[digitos]) quitar = false;
+        else if (n >= 2100) quitar = true; // 8656 Wonka
+        else if (anioConocido) quitar = true; // 1947 … (2023)
+        else {
+          quitar = true; // 1968 Tacos…: año de estreno delante
+          if (n >= 1900 && n <= 2099 && !anioPrefix) anioPrefix = n;
+        }
+      } else if (conSeparador && /^0\d+$/.test(digitos)) quitar = true;
+      else if (/^0\d{2,}\s/.test(t) && digitos !== '007') quitar = true;
+      // «10000 HD Latino» es el título 10.000: si lo que sigue
+      // es solo calidad/idioma, el número no se quita.
+      var restoPalabras = t.slice(m[0].length).toLowerCase()
+        .split(/[^a-z0-9]+/).filter(Boolean);
+      var ruido = ['hd','sd','720p','1080p','2160p','480p','4k','latino',
+        'castellano','espanol','español','ingles','inglés','ing','eng',
+        'esp','lat','sub','subs','dual','vose','web','webdl','webrip',
+        'bluray','cam','ts','audio'];
+      if (restoPalabras.length &&
+          restoPalabras.every(function (w) { return ruido.indexOf(w) !== -1; })) {
+        quitar = false;
+      }
+      if (!quitar) break;
+      t = t.slice(m[0].length).trim();
+    }
+    return { titulo: t.trim(), anioPrefix: anioPrefix };
+  }
+  // Limpia el título ya guardado de una ficha (catálogo viejo) y,
+  // si cambió y sigue sin logo, borra las marcas de «ya revisado»
+  // para que TMDb lo busque de nuevo con el nombre limpio.
+  function limpiarTituloFicha(ficha) {
+    if (!ficha) return false;
+    var limpio = quitarNumeroCatalogo(ficha.titulo, ficha.anio);
+    if (!limpio.titulo || limpio.titulo === ficha.titulo) return false;
+    ficha.titulo = limpio.titulo;
+    if (!ficha.anio && limpio.anioPrefix) ficha.anio = limpio.anioPrefix;
+    if (!ficha.logo && !ficha._logoManual) {
+      ficha._sinCoincidencia = false;
+      ficha._sinLogoTmdb = false;
+      ficha._busquedaAmpliaLogo = false;
+      ficha._busquedaCompletaV27 = false;
+      if (!ficha.tmdb_id) ficha._tmdbRevisado = false;
+    }
+    return true;
+  }
+  function limpiarTitulosCatalogo(fichas) {
+    var cambiadas = 0;
+    (fichas || []).forEach(function (f) {
+      if (limpiarTituloFicha(f)) cambiadas++;
+    });
+    return cambiadas;
+  }
+
   /* ------------------------------------------------------------------ */
   /* Detección de calidad e idioma                                       */
   /* ------------------------------------------------------------------ */
@@ -298,6 +376,12 @@
       anio = parseInt(mAnioParentesis[1], 10);
       texto = texto.replace(mAnioParentesis[0], ' ');
     }
+
+    // v27: fuera el número raro de catálogo del comienzo, para
+    // que el nombre limpio encuentre su logo en TMDb.
+    var sinNumero = quitarNumeroCatalogo(texto, anio);
+    texto = sinNumero.titulo;
+    if (!anio && sinNumero.anioPrefix) anio = sinNumero.anioPrefix;
 
     // Serie: el título es lo que va antes del patrón de episodio.
     var ep = detectarEpisodio(texto);
@@ -1070,6 +1154,7 @@
     // Las versiones sueltas de una serie pasan a T1 E1 y los
     // episodios de una película se aplanan a versiones.
     function normalizarEstructura(ficha) {
+      limpiarTituloFicha(ficha); // v27: sin números raros
       ficha.versiones = ficha.versiones || [];
       ficha.temporadas = ficha.temporadas || [];
       consolidarTemporadas(ficha);
@@ -1403,6 +1488,11 @@
     if (reintentar) return modo === 'logo-trailer' ? !!ficha.tmdb_id : true;
     if (modo === 'logo-trailer') {
       if (!ficha.tmdb_id) return false;
+      // v27: búsqueda COMPLETA de logos, una vez por ficha sin
+      // logo (todos los idiomas + re-buscar por nombre limpio),
+      // aunque la búsqueda vieja ya la hubiera dado por revisada.
+      if (!ficha.logo && !ficha._logoManual &&
+          !ficha._busquedaCompletaV27) return true;
       // v26: lo revisado con la búsqueda vieja (solo es/en) vuelve
       // UNA vez si sigue sin logo o sin fondo sin nombre, para
       // buscar en todos los idiomas/fondos de TMDb. Con la marca
@@ -1426,6 +1516,10 @@
       return !ficha._tmdbRevisado && !ficha._portadaManual &&
         !esImagenTMDb(ficha.portada);
     }
+    // v27: sin logo y sin búsqueda completa, vuelve a buscar con
+    // el nombre limpio aunque antes no hubiera coincidencia.
+    if (!ficha.logo && !ficha._logoManual &&
+        !ficha._busquedaCompletaV27) return true;
     return !ficha._sinCoincidencia && !ficha._tmdbRevisado;
   }
   function resumen(fichas) {
@@ -1481,11 +1575,12 @@
   // Deja la ficha con EXACTAMENTE los campos del formato publicado
   // (fuera marcas internas como origen o _sinCoincidencia).
   function fichaPublicable(f) {
+    var limpioPub = quitarNumeroCatalogo(f.titulo, f.anio);
     return {
       id: f.id,
       tipo: f.tipo === 'serie' ? 'serie' : 'pelicula',
-      titulo: f.titulo || '',
-      anio: f.anio || null,
+      titulo: limpioPub.titulo || f.titulo || '',
+      anio: f.anio || limpioPub.anioPrefix || null,
       portada: imagenVisibleTMDb(f, 'portada', '_portadaM3u'),
       fondo: imagenVisibleTMDb(f, 'fondo', '_fondoM3u'),
       logo: f.logo || '',
@@ -2413,7 +2508,7 @@
    * Puntúa por parecido de título y cercanía de año; si nada se parece
    * lo suficiente, devuelve null (queda marcada sin coincidencia).
    */
-  function elegirMejorTMDb(resultados, titulo, anio) {
+  function elegirMejorTMDb(resultados, titulo, anio, opciones) {
     if (!resultados || !resultados.length) return null;
     var mejor = null;
     var mejorPuntaje = -1;
@@ -2432,7 +2527,7 @@
       // Sin año que confirme, se exige título casi exacto: si es
       // dudoso, mejor sin coincidencia que con la portada ajena.
       if ((!anio || !anioR) && sim < 90) return;
-      if (sim < 70) return;
+      if (sim < ((opciones && opciones.minSim) || 70)) return;
       var puntaje = sim;
       if (anio && anioR) puntaje += Math.abs(anio - anioR) === 0 ? 25 : 8;
       if (r.poster_path) puntaje += 5;
@@ -2580,6 +2675,40 @@
     return mejor ? normalizarTrailerYoutube(mejor.key) : '';
   }
 
+
+  // v27: consultas para buscar COMPLETO en TMDb, en orden. Solo
+  // se pasa a la siguiente si la anterior no encontró nada:
+  // nombre limpio con año -> sin año (año de la lista equivocado)
+  // -> sin artículo -> sin subtítulo (exigiendo parecido alto)
+  // -> en inglés. Así «8656 Wonka» busca «Wonka» y encuentra logo.
+  function consultasTMDb(titulo, anio) {
+    var limpio = quitarNumeroCatalogo(titulo, anio).titulo ||
+      String(titulo || '').trim();
+    var lista = [];
+    var vistas = {};
+    function agregar(query, anioConsulta, idioma, minSim) {
+      query = String(query || '').replace(/\s+/g, ' ').trim();
+      if (query.length < 2) return;
+      var clave = claveTitulo(query) + '|' + (anioConsulta || '') +
+        '|' + (idioma || 'es-ES');
+      if (vistas[clave]) return;
+      vistas[clave] = true;
+      lista.push({ query: query, anio: anioConsulta || null,
+        idioma: idioma || 'es-ES', minSim: minSim || 70 });
+    }
+    agregar(limpio, anio || null);
+    if (anio) agregar(limpio, null);
+    var sinArticulo = limpio.replace(
+      /^(el|la|los|las|un|una|unos|unas|the|a|an)\s+/i, '');
+    if (sinArticulo !== limpio) agregar(sinArticulo, null);
+    var corte = limpio.split(/\s*[:\-–—]\s+/)[0];
+    if (corte && corte !== limpio && corte.split(' ').length >= 2) {
+      agregar(corte, null, 'es-ES', 90);
+    }
+    agregar(limpio, null, 'en-US');
+    return lista;
+  }
+
   // Convierte un resultado o detalle de TMDb en datos para la ficha.
   // El detalle trae append_to_response=videos,images: de ahí salen el
   // fondo sin nombre (backdrop iso_639_1 null, w1280), el logo del
@@ -2715,6 +2844,9 @@
       var mAnio = anioTexto.match(/(19|20)\d{2}/);
       anio = mAnio ? parseInt(mAnio[0], 10) : null;
     }
+    var limpioImp = quitarNumeroCatalogo(titulo, anio);
+    if (limpioImp.titulo) titulo = limpioImp.titulo;
+    if (!anio && limpioImp.anioPrefix) anio = limpioImp.anioPrefix;
     var id = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(String(f.id || ''))
       ? String(f.id) : hashId(tipo, titulo, anio);
     function versiones(lista) {
@@ -2792,6 +2924,7 @@
       _sinLogoTmdb: !!f._sinLogoTmdb,
       _sinTrailerTmdb: !!f._sinTrailerTmdb,
       _sinFondoSinTextoTmdb: !!f._sinFondoSinTextoTmdb,
+      _busquedaCompletaV27: !!f._busquedaCompletaV27,
       versiones: tipo === 'serie' ? [] : versiones(versionesDesdeJson(f)),
       temporadas: tipo === 'serie' ? temporadas : []
     };
@@ -3409,6 +3542,10 @@
     fusionarFichas: fusionarFichas,
     fusionarFichasEnTandas: fusionarFichasEnTandas,
     analizarTitulo: analizarTitulo,
+    quitarNumeroCatalogo: quitarNumeroCatalogo,
+    limpiarTituloFicha: limpiarTituloFicha,
+    limpiarTitulosCatalogo: limpiarTitulosCatalogo,
+    consultasTMDb: consultasTMDb,
     detectarTipoPorPistas: detectarTipoPorPistas,
     limpiarCategoria: limpiarCategoria,
     claveTitulo: claveTitulo,

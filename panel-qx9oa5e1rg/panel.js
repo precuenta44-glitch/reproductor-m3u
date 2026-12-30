@@ -1384,19 +1384,40 @@
     });
   }
 
-  function pedirResultadosTmdb(ficha) {
+  function pedirResultadosTmdb(ficha, consulta) {
     var ruta = ficha.tipo === 'serie' ? 'search/tv' : 'search/movie';
     var parametros = new URLSearchParams({
-      query: ficha.titulo,
-      language: 'es-ES',
+      query: consulta ? consulta.query : ficha.titulo,
+      language: consulta && consulta.idioma ? consulta.idioma : 'es-ES',
       include_adult: 'false'
     });
-    if (ficha.anio) {
-      parametros.set(ficha.tipo === 'serie' ? 'first_air_date_year' : 'year', ficha.anio);
+    var anioConsulta = consulta ? consulta.anio : ficha.anio;
+    if (anioConsulta) {
+      parametros.set(ficha.tipo === 'serie' ? 'first_air_date_year' : 'year', anioConsulta);
     }
     return pedirTmdb(ruta, parametros).then(function (datos) {
       return datos.results || [];
     });
+  }
+
+  // v27 búsqueda COMPLETA: prueba las consultas en orden (nombre
+  // limpio con año, sin año, sin artículo, sin subtítulo, inglés)
+  // hasta encontrar la película/serie. Solo gasta la siguiente
+  // consulta si la anterior no encontró nada que calce.
+  function buscarElegidoTmdb(ficha) {
+    A.limpiarTituloFicha(ficha);
+    var consultas = A.consultasTMDb(ficha.titulo, ficha.anio);
+    function paso(i) {
+      if (i >= consultas.length) return Promise.resolve(null);
+      var consulta = consultas[i];
+      return pedirResultadosTmdb(ficha, consulta).then(function (resultados) {
+        var elegido = A.elegirMejorTMDb(
+          resultados, ficha.titulo, ficha.anio,
+          { minSim: consulta.minSim });
+        return elegido || paso(i + 1);
+      });
+    }
+    return paso(0);
   }
 
   // Detalle con videos e imágenes: de ahí salen el fondo sin nombre
@@ -1547,6 +1568,7 @@
     ficha._completarRevisadoEn = Date.now();
     ficha._tmdbCompletoRevisado = true;
     ficha._tmdbRevisado = true;
+    ficha._busquedaCompletaV27 = true; // v27: ya buscó completo
     return fondoRefrescado;
   }
 
@@ -1555,6 +1577,7 @@
       ficha._sinCoincidencia = true;
       ficha._sinCoincidenciaEn = Date.now();
       ficha._tmdbRevisado = true; // sin TMDb: queda su portada m3u
+      ficha._busquedaCompletaV27 = true; // buscó completo, no repite
       return false;
     }
     if (datos.tipo && datos.tipo !== ficha.tipo) {
@@ -2104,7 +2127,11 @@
       var reintentar = !!trabajo.reintentar;
       // Caché vigente y sin reintentar: sin gastar pedidos. Con
       // «reintentar» o caché vencida se busca DE VERDAD otra vez.
-      if (A.cacheTmdbVigente(entrada, Date.now(), reintentar)) {
+      // v27: sin logo y sin búsqueda completa, la caché vieja
+      // (buscada con el número raro) no bloquea la nueva búsqueda.
+      var saltarCache = !ficha.logo && !ficha._logoManual &&
+        !ficha._busquedaCompletaV27;
+      if (!saltarCache && A.cacheTmdbVigente(entrada, Date.now(), reintentar)) {
         var datosCache = entrada.datos;
         if (!datosCache || (datosCache.logo !== undefined &&
             datosCache.trailer !== undefined &&
@@ -2114,8 +2141,7 @@
       }
       if (trabajo.promesasCache[claveCache]) return trabajo.promesasCache[claveCache];
       var promesa = pedirConReintento(function () {
-        return pedirResultadosTmdb(ficha).then(function (resultados) {
-          var elegido = A.elegirMejorTMDb(resultados, ficha.titulo, ficha.anio);
+        return buscarElegidoTmdb(ficha).then(function (elegido) {
           var datos = elegido ? A.datosDesdeTMDb(elegido) : null;
           return datos
             ? pedirDetalleTmdb(ficha.tipo, datos.tmdb_id).then(function (detalle) {
@@ -2141,7 +2167,31 @@
         return pedirConReintento(function () {
           return pedirDetalleTmdb(ficha.tipo, ficha.tmdb_id);
         }).then(function (datos) {
-          if (aplicarCompletarTmdb(ficha, datos)) trabajo.fondosRefrescados++;
+          // v27: si ese TMDb no tiene logo, se re-busca completo
+          // por el nombre limpio; si aparece otra ficha que sí
+          // tiene logo, se corrige a esa.
+          if (datos && !datos.logo && !ficha._logoManual &&
+              !ficha._busquedaCompletaV27) {
+            return pedirConReintento(function () {
+              return buscarElegidoTmdb(ficha);
+            }).then(function (elegido) {
+              if (!elegido || elegido.id === ficha.tmdb_id) return datos;
+              return pedirConReintento(function () {
+                return pedirDetalleTmdb(ficha.tipo, elegido.id);
+              }).then(function (nuevo) {
+                return nuevo && nuevo.logo
+                  ? fusionarDatosTmdb(A.datosDesdeTMDb(elegido), nuevo)
+                  : datos;
+              });
+            }).catch(function () { return datos; });
+          }
+          return datos;
+        }).then(function (datos) {
+          if (datos && datos.tmdb_id && datos.tmdb_id !== ficha.tmdb_id) {
+            aplicarDatosTmdb(ficha, datos);
+          } else if (aplicarCompletarTmdb(ficha, datos)) {
+            trabajo.fondosRefrescados++;
+          }
           trabajo.encontradas++;
           contarLogoTrailer(ficha);
           var claveCache = A.claveCacheTMDb(ficha.tipo, ficha.titulo, ficha.anio);
@@ -2195,6 +2245,7 @@
             ficha._tmdbRevisado = true;
             ficha._busquedaAmpliaLogo = true;
             ficha._busquedaAmpliaFondo = true;
+            ficha._busquedaCompletaV27 = true;
             contarLogoTrailer(ficha);
             trabajo.encontradas++;
           } else {
@@ -3580,7 +3631,7 @@
     idbLeer().then(function (guardado) {
       if (guardado && Array.isArray(guardado.fichas)) {
         var antes = guardado.fichas.length + '|' + guardado.fichas.map(function (f) {
-          return f.tipo;
+          return f.tipo + ':' + f.titulo;
         }).join(',');
         estado.fichas = A.fusionarFichas(guardado.fichas, []);
         estado.fichas.forEach(function (f) {
@@ -3594,7 +3645,7 @@
         estado.listas = Array.isArray(guardado.listas) ? guardado.listas : [];
         reconstruirIndice();
         var despues = estado.fichas.length + '|' + estado.fichas.map(function (f) {
-          return f.tipo;
+          return f.tipo + ':' + f.titulo;
         }).join(',');
         if (antes !== despues) guardarEstado();
         $('estado-guardado').innerHTML = icono('check') + '<span>' + (estado.fichas.length
