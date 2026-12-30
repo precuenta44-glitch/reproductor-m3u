@@ -761,8 +761,16 @@
         return;
       }
       if (!destino.anio && nueva.anio) destino.anio = nueva.anio;
-      if (!destino.portada && nueva.portada) destino.portada = nueva.portada;
-      if (!destino.fondo && nueva.fondo) destino.fondo = nueva.fondo;
+      if (!destino.portada && nueva.portada) {
+        destino.portada = nueva.portada;
+        if (nueva._portadaManual) destino._portadaManual = true;
+      }
+      if (!destino.fondo && nueva.fondo) {
+        destino.fondo = nueva.fondo;
+        if (nueva._fondoManual) destino._fondoManual = true;
+        if (nueva._fondoSinTextoTmdb) destino._fondoSinTextoTmdb = true;
+        if (nueva._sinFondoSinTextoTmdb) destino._sinFondoSinTextoTmdb = true;
+      }
       if (!destino.logo && nueva.logo) {
         destino.logo = nueva.logo;
         if (nueva._logoManual) destino._logoManual = true;
@@ -1018,6 +1026,60 @@
   }
 
   /*
+   * elegirFondoTMDb(images, backdropPath) -> { fondo, fondoSinTexto }.
+   * Acepta el objeto images del detalle o directamente su lista
+   * backdrops. Prefiere SIEMPRE un backdrop sin idioma (iso_639_1
+   * null), porque esos no traen el nombre de la película escrito;
+   * entre esos elige el de mejor votación y resolución. La URL va en
+   * w1280 para que el hero se vea bien. Si TMDb no tiene backdrop sin
+   * texto, cae al backdrop_path principal (también w1280) y lo marca
+   * fondoSinTexto=false, para que el botón de completar pueda
+   * refrescarlo si algún día aparece uno limpio.
+   */
+  function elegirFondoTMDb(images, backdropPath) {
+    var backdrops = Array.isArray(images) ? images
+      : ((images && images.backdrops) || []);
+    var mejor = null;
+    var mejorPuntaje = -Infinity;
+    backdrops.forEach(function (fondo) {
+      if (!fondo || !fondo.file_path) return;
+      var sinTexto = !fondo.iso_639_1;
+      var ancho = fondo.width || 0;
+      var alto = fondo.height || 0;
+      var proporcion = alto ? ancho / alto : 0;
+      var puntaje = (sinTexto ? 100000 : 0) +
+        (fondo.vote_average || 0) * 100 +
+        Math.min(fondo.vote_count || 0, 200) +
+        Math.min(ancho, 1920) / 10 +
+        (ancho >= 1280 ? 100 : 0) +
+        (proporcion >= 1.6 && proporcion <= 1.9 ? 50 : 0);
+      if (puntaje > mejorPuntaje) {
+        mejorPuntaje = puntaje;
+        mejor = fondo;
+      }
+    });
+    if (mejor && !mejor.iso_639_1) {
+      return {
+        fondo: 'https://image.tmdb.org/t/p/w1280' + mejor.file_path,
+        fondoSinTexto: true
+      };
+    }
+    if (backdropPath) {
+      return {
+        fondo: 'https://image.tmdb.org/t/p/w1280' + backdropPath,
+        fondoSinTexto: false
+      };
+    }
+    if (mejor) {
+      return {
+        fondo: 'https://image.tmdb.org/t/p/w1280' + mejor.file_path,
+        fondoSinTexto: false
+      };
+    }
+    return { fondo: '', fondoSinTexto: false };
+  }
+
+  /*
    * elegirLogoTMDb(images) -> URL w500 o ''.
    * Acepta el objeto images del detalle o directamente su lista logos.
    * Prefiere español, luego inglés, luego sin idioma; dentro de cada
@@ -1086,8 +1148,10 @@
 
   // Convierte un resultado o detalle de TMDb en datos para la ficha.
   // El detalle trae append_to_response=videos,images: de ahí salen el
-  // logo del título y el tráiler. Sin detalle quedan '' y la app usa
-  // el título en texto, sin romper nada.
+  // fondo sin nombre (backdrop iso_639_1 null, w1280), el logo del
+  // título y el tráiler. Sin detalle el fondo cae al backdrop_path
+  // principal y logo/tráiler quedan '' (la app usa el título en
+  // texto, sin romper nada).
   function datosDesdeTMDb(resultado) {
     if (!resultado) return null;
     var generos = generosDesdeIds(resultado.genre_ids);
@@ -1095,14 +1159,15 @@
       generos = resultado.genres.map(function (g) { return g && g.name; })
         .filter(Boolean);
     }
+    var fondoElegido = elegirFondoTMDb(resultado.images, resultado.backdrop_path);
     return {
       tmdb_id: resultado.id || null,
       titulo: resultado.title || resultado.name || '',
       anio: anioDeResultado(resultado),
       portada: resultado.poster_path
         ? 'https://image.tmdb.org/t/p/w500' + resultado.poster_path : '',
-      fondo: resultado.backdrop_path
-        ? 'https://image.tmdb.org/t/p/w780' + resultado.backdrop_path : '',
+      fondo: fondoElegido.fondo,
+      fondoSinTexto: fondoElegido.fondoSinTexto,
       logo: elegirLogoTMDb(resultado.images),
       trailer: elegirTrailerTMDb(resultado.videos),
       sinopsis: resultado.overview || '',
@@ -1136,6 +1201,7 @@
     generosDesdeIds: generosDesdeIds,
     claveCacheTMDb: claveCacheTMDb,
     elegirMejorTMDb: elegirMejorTMDb,
+    elegirFondoTMDb: elegirFondoTMDb,
     elegirLogoTMDb: elegirLogoTMDb,
     elegirTrailerTMDb: elegirTrailerTMDb,
     normalizarTrailerYoutube: normalizarTrailerYoutube,

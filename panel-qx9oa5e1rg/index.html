@@ -6,7 +6,7 @@
 <title>Razer Max — Panel de mi catálogo</title>
 <meta name="description" content="Panel privado de Razer Max para importar, ordenar y publicar el catálogo.">
 <meta name="theme-color" content="#000000">
-<link rel="stylesheet" href="styles.css?v=7">
+<link rel="stylesheet" href="styles.css?v=8">
 </head>
 <body>
 
@@ -41,7 +41,7 @@
 <header class="cabecera">
   <div class="contenedor">
     <div class="marca">
-      <img class="logo-r" src="logo.png?v=7" alt="" aria-hidden="true">
+      <img class="logo-r" src="logo.png?v=8" alt="" aria-hidden="true">
       <div class="marca-texto">
         <h1>RAZER MAX</h1>
         <p class="marca-sub">Panel de mi catálogo</p>
@@ -77,7 +77,7 @@
       <span class="numero">1</span>
       <div>
         <h2>Importar tu lista</h2>
-        <p class="ayuda">Elige una forma. Si tu clave TMDb ya está guardada, portadas, logos y tráilers arrancan solos.</p>
+        <p class="ayuda">Elige una forma. Si tu clave TMDb ya está guardada, portadas, fondos sin nombre, logos y tráilers arrancan solos.</p>
       </div>
       <svg class="icono-seccion" aria-hidden="true"><use href="#i-subir"/></svg>
     </div>
@@ -232,6 +232,10 @@
               <input type="url" id="editor-portada" placeholder="Link de la portada" autocomplete="off">
             </label>
             <label class="campo">
+              <span>Fondo sin nombre</span>
+              <input type="url" id="editor-fondo" placeholder="Link del fondo sin texto" autocomplete="off">
+            </label>
+            <label class="campo">
               <span>Logo del título</span>
               <input type="url" id="editor-logo" placeholder="Link del logo PNG" autocomplete="off">
             </label>
@@ -285,7 +289,7 @@
     <div class="seccion-cabecera">
       <span class="numero">4</span>
       <div>
-        <h2>Portadas, logos y tráilers</h2>
+        <h2>Portadas, fondos, logos y tráilers</h2>
         <p class="ayuda">Guarda tu clave una vez: al importar, TMDb trabaja solo y rápido.</p>
       </div>
       <svg class="icono-seccion" aria-hidden="true"><use href="#i-brillo"/></svg>
@@ -305,14 +309,14 @@
 
     <div class="bloque bloque-accion">
       <h3>Completar el catálogo</h3>
-      <p class="ayuda">Busca portada, fondo, logo y tráiler por tandas.</p>
+      <p class="ayuda">Portada de TMDb, fondo sin nombre con el logo encima, y tráiler. Por tandas, sin pisar lo manual.</p>
       <label class="campo-check">
         <input type="checkbox" id="tmdb-reintentar">
-        <span>Reintentar las sin coincidencia</span>
+        <span>Reintentar lo que TMDb no tenía</span>
       </label>
       <div class="fila-botones">
         <button type="button" class="boton principal" id="btn-tmdb-buscar">Buscar portadas</button>
-        <button type="button" class="boton" id="btn-tmdb-logo-trailer">Buscar logo y tráiler que faltan</button>
+        <button type="button" class="boton" id="btn-tmdb-logo-trailer">Buscar fondo, logo y tráiler que faltan</button>
         <button type="button" class="boton" id="btn-tmdb-pausa" hidden>Pausar</button>
       </div>
       <div class="progreso" id="tmdb-progreso-caja" hidden>
@@ -429,8 +433,8 @@
   </footer>
 </main>
 
-<script src="agrupador.js?v=7"></script>
-<script src="config.js?v=7"></script>
-<script src="panel.js?v=7"></script>
+<script src="agrupador.js?v=8"></script>
+<script src="config.js?v=8"></script>
+<script src="panel.js?v=8"></script>
 </body>
 </html>

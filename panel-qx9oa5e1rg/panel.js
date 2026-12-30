@@ -416,7 +416,7 @@
           })
           .then(function (guardado) {
             // TMDb junto con la lista: si la clave ya está guardada,
-            // portadas/logo/tráiler arrancan solos apenas se agrupa.
+            // portadas/fondos/logo/tráiler arrancan solos apenas se agrupa.
             var tmdbAutomatico = guardado && (!!trabajoTmdb || arrancarTmdbAutomatico());
             var total = A.resumen(estado.fichas);
             aviso('aviso-importar',
@@ -427,9 +427,9 @@
               total.versiones.toLocaleString('es-PE') + ' versiones.\n' +
               (guardado
                 ? (tmdbAutomatico
-                  ? 'TMDb ya está buscando portadas, logos y tráilers solo. Puedes seguir en el panel.'
+                  ? 'TMDb ya está buscando portadas, fondos sin nombre, logos y tráilers solo. Puedes seguir en el panel.'
                   : (claveTmdb()
-                    ? 'Portadas, logos y tráilers ya están completos.'
+                    ? 'Portadas, fondos, logos y tráilers ya están completos.'
                     : 'Guarda tu clave TMDb en la sección 4 y la próxima vez busca solo al importar.'))
                 : 'No se pudo guardar aquí. Publica o descarga un respaldo antes de cerrar.'),
               guardado ? 'ok' : 'error');
@@ -550,6 +550,7 @@
     $('editor-tipo').value = ficha.tipo;
     $('editor-categoria').value = ficha.categoria || '';
     $('editor-portada').value = ficha.portada || '';
+    $('editor-fondo').value = ficha.fondo || '';
     $('editor-logo').value = ficha.logo || '';
     $('editor-trailer').value = ficha.trailer || '';
     $('editor-sinopsis').value = ficha.sinopsis || '';
@@ -707,6 +708,16 @@
     ficha.anio = anioNuevo;
     ficha.categoria = $('editor-categoria').value.trim() ||
       (ficha.tipo === 'serie' ? 'Series' : 'Películas');
+    var portadaNueva = $('editor-portada').value.trim();
+    if (portadaNueva && !/^https?:\/\//i.test(portadaNueva)) {
+      aviso('aviso-editor', 'El link de la portada debe empezar con http:// o https://', 'error');
+      return;
+    }
+    var fondoNuevo = $('editor-fondo').value.trim();
+    if (fondoNuevo && !/^https?:\/\//i.test(fondoNuevo)) {
+      aviso('aviso-editor', 'El link del fondo debe empezar con http:// o https://', 'error');
+      return;
+    }
     var logoNuevo = $('editor-logo').value.trim();
     if (logoNuevo && !/^https?:\/\//i.test(logoNuevo)) {
       aviso('aviso-editor', 'El link del logo debe empezar con http:// o https://', 'error');
@@ -719,7 +730,18 @@
         'Ese link de tráiler no se reconoce como YouTube. Pega un link tipo https://www.youtube.com/watch?v=… o déjalo vacío.', 'error');
       return;
     }
-    ficha.portada = $('editor-portada').value.trim();
+    if (portadaNueva !== (ficha.portada || '')) {
+      ficha.portada = portadaNueva;
+      ficha._portadaManual = !!portadaNueva;
+    }
+    if (fondoNuevo !== (ficha.fondo || '')) {
+      ficha.fondo = fondoNuevo;
+      ficha._fondoManual = !!fondoNuevo;
+      // Fondo puesto a mano: TMDb no lo refresca. Si lo borra, vuelve
+      // a quedar pendiente para el botón de completar.
+      ficha._fondoSinTextoTmdb = false;
+      ficha._sinFondoSinTextoTmdb = false;
+    }
     if (logoNuevo !== (ficha.logo || '')) {
       ficha.logo = logoNuevo;
       ficha._logoManual = !!logoNuevo;
@@ -853,8 +875,11 @@
     });
   }
 
-  // Detalle con videos e imágenes: de ahí salen el logo del título
-  // (es > en > sin idioma) y el tráiler de YouTube.
+  // Detalle con videos e imágenes: de ahí salen el fondo sin nombre
+  // (backdrop iso_639_1 null en w1280), el logo del título
+  // (es > en > sin idioma) y el tráiler de YouTube. El
+  // include_image_language trae es/en para el logo y null para
+  // poder elegir el backdrop limpio.
   function pedirDetalleTmdb(tipo, tmdbId) {
     var ruta = (tipo === 'serie' ? 'tv/' : 'movie/') + encodeURIComponent(tmdbId);
     var parametros = new URLSearchParams({
@@ -872,9 +897,17 @@
     if (!base) return detalle;
     if (!detalle) return base;
     var datos = Object.assign({}, base);
-    ['tmdb_id', 'titulo', 'anio', 'portada', 'fondo', 'sinopsis'].forEach(function (campo) {
+    ['tmdb_id', 'titulo', 'anio', 'portada', 'sinopsis'].forEach(function (campo) {
       if (detalle[campo]) datos[campo] = detalle[campo];
     });
+    // Fondo: el detalle manda porque ahí se eligió el backdrop sin
+    // texto. Si el detalle no trae fondo, se queda el de la búsqueda.
+    if (detalle.fondo) {
+      datos.fondo = detalle.fondo;
+      datos.fondoSinTexto = !!detalle.fondoSinTexto;
+    } else if (datos.fondoSinTexto === undefined) {
+      datos.fondoSinTexto = false;
+    }
     if (detalle.generos && detalle.generos.length) datos.generos = detalle.generos;
     // Logo y tráiler: el detalle manda, incluso si viene vacío
     // (significa que TMDb no tiene y queda el título en texto).
@@ -883,11 +916,13 @@
     return datos;
   }
 
-  // Si los datos vienen de una caché vieja sin logo/tráiler, se completa
-  // con el detalle. Si ya traen los campos (aunque vacíos), no se repite.
+  // Si los datos vienen de una caché vieja sin logo/tráiler o sin la
+  // marca de fondo sin texto, se completa con el detalle. Si ya
+  // traen los campos (aunque vacíos), no se repite el pedido.
   function enriquecerDatosTmdb(ficha, datos) {
     if (!datos || !datos.tmdb_id) return Promise.resolve(datos);
-    if (datos.logo !== undefined && datos.trailer !== undefined) {
+    if (datos.logo !== undefined && datos.trailer !== undefined &&
+        datos.fondoSinTexto !== undefined) {
       return Promise.resolve(datos);
     }
     return pedirDetalleTmdb(ficha.tipo, datos.tmdb_id).then(function (detalle) {
@@ -895,8 +930,60 @@
     });
   }
 
-  function aplicarLogoTrailer(ficha, datos) {
-    if (!datos) return;
+  function esImagenTmdb(url) {
+    return /^https?:\/\/image\.tmdb\.org\//i.test(url || '');
+  }
+
+  // Misma imagen de TMDb aunque cambie el tamaño de la URL
+  // (w780 -> w1280, w185 -> w500): sirve para normalizar sin pisar
+  // una imagen distinta elegida a mano.
+  function mismaImagenTmdb(urlA, urlB) {
+    function ruta(url) {
+      var m = String(url || '').match(/image\.tmdb\.org\/t\/p\/[^/]+(\/.+)$/i);
+      return m ? m[1] : '';
+    }
+    var a = ruta(urlA);
+    return !!a && a === ruta(urlB);
+  }
+
+  // ¿Esta ficha todavía puede recibir el fondo sin texto de TMDb?
+  // No si el fondo es manual o si ya se confirmó uno limpio. Un fondo
+  // externo que no es de TMDb se respeta como corrección manual,
+  // aunque venga de un respaldo viejo sin marcas internas.
+  function fondoPendienteTmdb(ficha, reintentar) {
+    if (ficha._fondoManual || ficha._fondoSinTextoTmdb) return false;
+    if (!reintentar && ficha._sinFondoSinTextoTmdb) return false;
+    return !ficha.fondo || esImagenTmdb(ficha.fondo);
+  }
+
+  // Completa fondo sin texto, logo y tráiler sin pisar lo manual.
+  // Devuelve true si el fondo quedó refrescado a uno sin nombre.
+  function aplicarCompletarTmdb(ficha, datos) {
+    if (!datos) return false;
+    var fondoRefrescado = false;
+    // Portada: solo se rellena si falta o se normaliza a w500 si es
+    // la misma imagen. Una portada distinta/manual no se toca.
+    if (datos.portada && !ficha._portadaManual &&
+        (!ficha.portada || mismaImagenTmdb(ficha.portada, datos.portada))) {
+      ficha.portada = datos.portada;
+    }
+    if (!ficha._fondoManual && (!ficha.fondo || esImagenTmdb(ficha.fondo))) {
+      if (datos.fondoSinTexto && datos.fondo) {
+        fondoRefrescado = ficha.fondo !== datos.fondo;
+        ficha.fondo = datos.fondo;
+        ficha._fondoSinTextoTmdb = true;
+        ficha._sinFondoSinTextoTmdb = false;
+      } else if (typeof datos.fondoSinTexto === 'boolean') {
+        // Ya se revisó el detalle y TMDb no tiene fondo limpio: se
+        // conserva el fondo actual y no se repite hasta reintentar.
+        ficha._fondoSinTextoTmdb = false;
+        ficha._sinFondoSinTextoTmdb = true;
+        if (datos.fondo && (!ficha.fondo ||
+            mismaImagenTmdb(ficha.fondo, datos.fondo))) {
+          ficha.fondo = datos.fondo; // misma imagen, queda en w1280
+        }
+      }
+    }
     if (!ficha._logoManual) {
       if (datos.logo || !ficha.logo) ficha.logo = datos.logo || '';
       ficha._sinLogoTmdb = !ficha.logo;
@@ -905,6 +992,7 @@
       if (datos.trailer || !ficha.trailer) ficha.trailer = datos.trailer || '';
       ficha._sinTrailerTmdb = !ficha.trailer;
     }
+    return fondoRefrescado;
   }
 
   function aplicarDatosTmdb(ficha, datos) {
@@ -913,9 +1001,17 @@
       return false;
     }
     ficha.tmdb_id = datos.tmdb_id;
-    if (datos.portada) ficha.portada = datos.portada;
-    if (datos.fondo) ficha.fondo = datos.fondo;
-    aplicarLogoTrailer(ficha, datos);
+    if (datos.portada && !ficha._portadaManual) ficha.portada = datos.portada;
+    if (datos.fondo && !ficha._fondoManual &&
+        (!ficha.fondo || esImagenTmdb(ficha.fondo))) {
+      ficha.fondo = datos.fondo;
+    }
+    if (!ficha._fondoManual && typeof datos.fondoSinTexto === 'boolean' &&
+        (!ficha.fondo || esImagenTmdb(ficha.fondo))) {
+      ficha._fondoSinTextoTmdb = !!datos.fondoSinTexto;
+      ficha._sinFondoSinTextoTmdb = !datos.fondoSinTexto;
+    }
+    aplicarCompletarTmdb(ficha, datos);
     if (datos.sinopsis) ficha.sinopsis = datos.sinopsis;
     if (datos.generos && datos.generos.length) ficha.generos = datos.generos;
     if (!ficha.anio && datos.anio) ficha.anio = datos.anio;
@@ -941,7 +1037,8 @@
         ? trabajoTmdb.encontradas + ' revisadas'
         : trabajoTmdb.encontradas + ' con portada · ' +
           trabajoTmdb.sinCoincidencia + ' sin coincidencia') +
-      ' · ' + trabajoTmdb.conLogo + ' con logo · ' +
+      ' · ' + trabajoTmdb.conFondoSinTexto + ' con fondo sin nombre · ' +
+      trabajoTmdb.conLogo + ' con logo · ' +
       trabajoTmdb.conTrailer + ' con tráiler · ' +
       trabajoTmdb.errores + ' con error' +
       (trabajoTmdb.pausado ? ' · PAUSADO' : '') +
@@ -966,9 +1063,9 @@
     $('btn-tmdb-buscar').disabled = true;
     $('btn-tmdb-logo-trailer').disabled = true;
     $('btn-tmdb-buscar').textContent = modo === 'portadas'
-      ? 'Buscando portadas, logos y tráilers…' : 'Buscar portadas';
+      ? 'Buscando portadas, fondos, logos y tráilers…' : 'Buscar portadas';
     $('btn-tmdb-logo-trailer').textContent = modo === 'logo-trailer'
-      ? 'Buscando logo y tráiler…' : 'Buscar logo y tráiler que faltan';
+      ? 'Buscando fondo, logo y tráiler…' : 'Buscar fondo, logo y tráiler que faltan';
     $('btn-tmdb-pausa').hidden = false;
     $('btn-tmdb-pausa').textContent = 'Pausar';
   }
@@ -977,7 +1074,7 @@
     $('btn-tmdb-buscar').disabled = false;
     $('btn-tmdb-logo-trailer').disabled = false;
     $('btn-tmdb-buscar').textContent = 'Buscar portadas';
-    $('btn-tmdb-logo-trailer').textContent = 'Buscar logo y tráiler que faltan';
+    $('btn-tmdb-logo-trailer').textContent = 'Buscar fondo, logo y tráiler que faltan';
     $('btn-tmdb-pausa').hidden = true;
     ocultarProgresoMiniTmdb();
   }
@@ -993,7 +1090,7 @@
       $('btn-tmdb-buscar').textContent = trabajoTmdb.modo === 'portadas'
         ? 'Buscar portadas (reanudar)' : 'Buscar portadas';
       $('btn-tmdb-logo-trailer').textContent = trabajoTmdb.modo === 'logo-trailer'
-        ? 'Buscar logo y tráiler (reanudar)' : 'Buscar logo y tráiler que faltan';
+        ? 'Buscar fondo, logo y tráiler (reanudar)' : 'Buscar fondo, logo y tráiler que faltan';
     } else {
       botonesTmdbTrabajando(trabajoTmdb.modo);
     }
@@ -1018,8 +1115,12 @@
 
   function colaPendienteTmdb(modo, reintentar) {
     if (modo === 'logo-trailer') {
+      // Botón de completar: además de logo/tráiler que falten, entra
+      // toda ficha ya identificada cuyo fondo todavía no se confirmó
+      // sin texto (por ejemplo, fondos viejos con el nombre escrito).
       return estado.fichas.filter(function (f) {
         return f.tmdb_id && (
+          fondoPendienteTmdb(f, reintentar) ||
           (!f.logo && (reintentar || !f._sinLogoTmdb)) ||
           (!f.trailer && (reintentar || !f._sinTrailerTmdb)));
       });
@@ -1030,7 +1131,8 @@
   }
 
   // Arranque solo tras importar (o al guardar la clave): primero las
-  // fichas sin TMDb; si ya tienen, completa logo/tráiler que falten.
+  // fichas sin TMDb; si ya tienen, completa fondo sin texto,
+  // logo y tráiler que falten.
   // Publicar sigue siendo manual en la sección 6.
   function arrancarTmdbAutomatico() {
     if (trabajoTmdb || !claveTmdb() || !estado.fichas.length) return false;
@@ -1061,9 +1163,10 @@
         aviso('aviso-tmdb',
           estado.fichas.length
             ? (modo === 'logo-trailer'
-              ? 'No queda logo ni tráiler por buscar: ' + r.conLogo + ' con logo y ' +
-                r.conTrailer + ' con tráiler.'
-              : 'No queda ninguna ficha por buscar. Para logos o tráilers, usa el otro botón.')
+              ? 'No queda fondo, logo ni tráiler por buscar: ' + r.conLogo + ' con logo y ' +
+                r.conTrailer + ' con tráiler. Si quieres volver a revisar los fondos, ' +
+                'marca reintentar.'
+              : 'No queda ninguna ficha por buscar. Para fondos, logos o tráilers, usa el otro botón.')
             : 'Todavía no hay fichas. Importa tu lista en la sección 1.', 'info');
       }
       return false;
@@ -1072,6 +1175,7 @@
     var trabajo = {
       modo: modo, cola: cola, indice: 0, completadas: 0, pausado: false,
       encontradas: 0, sinCoincidencia: 0, errores: 0,
+      conFondoSinTexto: 0, fondosRefrescados: 0,
       conLogo: 0, conTrailer: 0, sinLogo: 0, sinTrailer: 0,
       esperaLimiteHasta: 0, detenido: false, terminado: false,
       promesasCache: {}
@@ -1095,6 +1199,7 @@
     }
 
     function contarLogoTrailer(ficha) {
+      if (ficha._fondoSinTextoTmdb) trabajo.conFondoSinTexto++;
       if (ficha.logo) trabajo.conLogo++; else trabajo.sinLogo++;
       if (ficha.trailer) trabajo.conTrailer++; else trabajo.sinTrailer++;
     }
@@ -1144,7 +1249,8 @@
       var enCache = Object.prototype.hasOwnProperty.call(cache, claveCache);
       if (enCache && (!cache[claveCache] ||
           (cache[claveCache].logo !== undefined &&
-           cache[claveCache].trailer !== undefined))) {
+           cache[claveCache].trailer !== undefined &&
+           cache[claveCache].fondoSinTexto !== undefined))) {
         return Promise.resolve(cache[claveCache]); // sin gastar pedidos
       }
       // Títulos repetidos comparten el mismo pedido en curso.
@@ -1178,7 +1284,7 @@
         return pedirConReintento(function () {
           return pedirDetalleTmdb(ficha.tipo, ficha.tmdb_id);
         }).then(function (datos) {
-          aplicarLogoTrailer(ficha, datos);
+          if (aplicarCompletarTmdb(ficha, datos)) trabajo.fondosRefrescados++;
           trabajo.encontradas++;
           contarLogoTrailer(ficha);
           var claveCache = A.claveCacheTMDb(ficha.tipo, ficha.titulo, ficha.anio);
@@ -1234,9 +1340,12 @@
       pintarProgresoTmdb('terminado');
       terminar(
         (trabajo.modo === 'logo-trailer'
-          ? 'Logo y tráiler revisados en ' + trabajo.encontradas + ' fichas.\n'
+          ? 'Fondo, logo y tráiler revisados en ' + trabajo.encontradas + ' fichas' +
+            (trabajo.fondosRefrescados
+              ? ' · ' + trabajo.fondosRefrescados + ' fondos refrescados sin nombre' : '') + '.\n'
           : 'Listo: ' + trabajo.encontradas + ' fichas completadas' +
             (trabajo.sinCoincidencia ? ' · ' + trabajo.sinCoincidencia + ' sin coincidencia' : '') + '.\n') +
+        'En esta tanda: ' + trabajo.conFondoSinTexto + ' con fondo sin nombre · ' +
         'Catálogo: ' + total.conLogo + ' con logo · ' + total.conTrailer + ' con tráiler.' +
         (trabajo.errores ? '\n' + trabajo.errores + ' con error: puedes reintentar.' : '') +
         '\nAhora publica en la sección 6.',
@@ -1280,7 +1389,7 @@
           '<span><span class="titulo">' + esc(titulo) + ' (' + anio + ')</span>' +
           '<span class="meta">' + esc((r.overview || 'Sin sinopsis.').slice(0, 140)) + '</span></span></button>';
       }).join('');
-      aviso('aviso-editor', 'Toca el resultado correcto para aplicar su portada, logo, tráiler y datos.', 'info');
+      aviso('aviso-editor', 'Toca el resultado correcto para aplicar su portada, fondo sin nombre, logo, tráiler y datos.', 'info');
     }).catch(function (error) {
       aviso('aviso-editor',
         error.codigo === 'clave-mala'
@@ -1297,12 +1406,14 @@
     var resultado = resultadosManuales[indice];
     if (!ficha || !resultado) return;
     var datos = A.datosDesdeTMDb(resultado);
-    aviso('aviso-editor', 'Buscando también el logo del título y el tráiler…', 'info');
+    aviso('aviso-editor', 'Buscando también el fondo sin nombre, el logo del título y el tráiler…', 'info');
     pedirDetalleTmdb($('editor-tipo').value, datos.tmdb_id).then(function (detalle) {
       return fusionarDatosTmdb(datos, detalle);
     }).catch(function (error) {
       if (error.codigo === 'clave-mala' || error.codigo === 'limite') throw error;
       // Si el detalle falla, igual se aplica la portada encontrada.
+      // El fondo queda sin revisar para el botón de completar.
+      datos.fondoSinTexto = undefined;
       datos.logo = '';
       datos.trailer = '';
       return datos;
@@ -1310,6 +1421,7 @@
       aplicarDatosTmdb(ficha, datosCompletos);
       // Reflejar en el editor sin pisar el título que Erick escribió.
       $('editor-portada').value = ficha.portada || '';
+      $('editor-fondo').value = ficha.fondo || '';
       $('editor-logo').value = ficha.logo || '';
       $('editor-trailer').value = ficha.trailer || '';
       $('editor-sinopsis').value = ficha.sinopsis || '';
@@ -1320,6 +1432,7 @@
       renderTodo();
       aviso('aviso-editor',
         'Datos de TMDb aplicados: ' +
+        (ficha._fondoSinTextoTmdb ? 'fondo sin nombre, ' : '') +
         (ficha.logo ? 'con logo' : 'sin logo') + ' y ' +
         (ficha.trailer ? 'con tráiler.' : 'sin tráiler.') +
         ' Toca Guardar cambios para confirmar.', 'ok');
@@ -1673,7 +1786,7 @@
       var arranco = arrancarTmdbAutomatico();
       aviso('aviso-tmdb',
         arranco
-          ? 'Clave guardada. TMDb ya está buscando portadas, logos y tráilers solo.'
+          ? 'Clave guardada. TMDb ya está buscando portadas, fondos sin nombre, logos y tráilers solo.'
           : 'Clave guardada en este navegador. Al importar tu lista, TMDb buscará solo.',
         'ok');
     });

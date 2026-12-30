@@ -25,13 +25,14 @@ CÓMO SE USA, PASO A PASO
    abajo, y recuerda en cuál quedaste.
 
 3. CORREGIR UNA FICHA
-   Cambias título, año, categoría, portada por link, logo del
-   título por link y tráiler de YouTube por link, y puedes
+   Cambias título, año, categoría, portada por link, fondo sin
+   nombre por link, logo del título por link y tráiler de
+   YouTube por link, y puedes
    eliminar versiones que ya no sirvan. También puedes buscar
    en TMDb y elegir el resultado correcto de la lista. Lo que
    pongas a mano no te lo pisa la búsqueda automática.
 
-4. PORTADAS, LOGOS Y TRÁILERS CON TMDb
+4. PORTADAS, FONDOS, LOGOS Y TRÁILERS CON TMDb
    Pega tu clave API de TMDb UNA vez y toca "Guardar clave".
    La clave se guarda SOLO en este navegador: no va a la app,
    no se publica, nadie más la ve.
@@ -41,8 +42,10 @@ CÓMO SE USA, PASO A PASO
    arriba, discreto, y puedes pausar. También puedes tocar
    "Buscar portadas" a mano cuando quieras.
    Si tu catálogo ya tenía portadas de antes, toca "Buscar
-   logo y tráiler que faltan": solo completa eso, sin rehacer
-   todo. Después publica en el paso 6.
+   fondo, logo y tráiler que faltan": completa eso y refresca
+   los fondos que traían el nombre escrito, sin rehacer todo
+   ni pisar lo que pusiste a mano. Después publica en el
+   paso 6.
    Ojo: TMDb no tiene logo ni tráiler de todas. En esas, la
    app muestra el nombre en texto y puedes pegar los links
    a mano en el paso 3. El resumen te dice cuántas van con

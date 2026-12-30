@@ -2,7 +2,7 @@
 
 Panel web estático (HTML/CSS/JS vanilla, sin frameworks ni CDN) para que Erick
 arme el catálogo de su app: importa su lista grande, el panel agrupa las
-versiones repetidas en **una sola portada por película**, busca portadas, logos del título y tráilers en
+versiones repetidas en **una sola portada por película**, busca portadas, fondos sin nombre, logos del título y tráilers en
 TMDb y publica el catálogo para que la app Android lo descargue sola.
 
 Funciona abriendo `index.html` en el navegador y también en GitHub Pages
@@ -24,7 +24,7 @@ abajo, y recuerda la última. El resumen y la navegación quedan fijos
 arriba. Revisar es una lista compacta de filas de texto con chips
 (versiones, logo sí/no, tráiler sí/no), sin paredes de portadas; la
 portada solo se ve chica al corregir una ficha. Si la clave TMDb ya
-está guardada, al importar la búsqueda de portadas/logo/tráiler
+está guardada, al importar la búsqueda de portadas/fondo/logo/tráiler
 arranca sola en paralelo (3 fichas a la vez, caché, espera ante 429)
 con progreso discreto en la barra fija y botón Pausar. Publicar sigue
 siendo manual en la sección 6.
@@ -45,27 +45,33 @@ siendo manual en la sección 6.
    con «Ver más» (no se pintan miles de golpe), buscador y filtros
    (tipo, sin portada, sin coincidencia, destacadas).
 3. **Corregir esta ficha** — renombrar, año, tipo (película ↔ serie),
-   categoría, portada/logo del título/tráiler de YouTube manuales por link
+   categoría, portada/fondo sin nombre/logo del título/tráiler de YouTube manuales por link
    (lo manual no lo pisa la búsqueda automática), sinopsis, destacar,
    eliminar ficha,
    eliminar versiones (o versiones de episodio) y buscar en TMDb eligiendo
    el resultado correcto de una lista.
-4. **Portadas, logos y tráilers con TMDb** — la clave API de Erick se pega
-   una vez y se guarda **solo en localStorage de ese navegador**.
+4. **Portadas, fondos, logos y tráilers con TMDb** — la clave API de Erick
+   se pega una vez y se guarda **solo en localStorage de ese navegador**.
    «Buscar portadas» busca fichas sin datos de TMDb y, tras elegir la mejor
    coincidencia, pide el detalle con `append_to_response=videos,images` e
-   `include_image_language=es,en,null`: guarda portada `w500`, fondo `w780`
-   sin nombre, **logo del título** `w500` (es > en > sin idioma, PNG
+   `include_image_language=es,en,null`: guarda portada `w500`, **fondo
+   `w1280` sin nombre** (backdrop `iso_639_1` null preferido siempre; si
+   TMDb no tiene uno limpio cae al backdrop principal y queda marcado
+   para refrescar), **logo del título** `w500` (es > en > sin idioma, PNG
    preferido), **tráiler** YouTube (Trailer oficial es > en > Teaser),
-   sinopsis en español, año, géneros y `tmdb_id`. «Buscar logo y tráiler
-   que faltan» completa solo eso en fichas que ya tienen `tmdb_id`, sin
-   rehacer portadas ni pisar links manuales; lo que TMDb no tiene queda
-   marcado para no repetir el pedido (la casilla de reintentar fuerza).
-   Todo por cola con progreso visible, pausa/reanudar, caché en
-   localStorage por tipo+título+año (cachés viejas sin logo/tráiler se
-   completan con el detalle) y ~260 ms entre pedidos, con espera de 5 s
-   ante 429. Sin coincidencia = queda marcada. El resumen cuenta con/sin
-   logo y con/sin tráiler; sin logo la app muestra el título en texto.
+   sinopsis en español, año, géneros y `tmdb_id`. «Buscar fondo, logo y
+   tráiler que faltan» completa eso en fichas que ya tienen `tmdb_id`:
+   refresca fondos viejos con el nombre escrito cuando TMDb tenga uno
+   sin texto, sin rehacer todo ni pisar correcciones manuales (portada,
+   fondo, logo o tráiler puestos a mano, y fondos externos que no son de
+   TMDb, se respetan); lo que TMDb no tiene queda marcado para no repetir
+   el pedido (la casilla de reintentar fuerza). Todo por cola con
+   progreso visible, pausa/reanudar, 3 fichas a la vez, caché en
+   localStorage por tipo+título+año (cachés viejas sin logo/tráiler o sin
+   la marca de fondo sin texto se completan con el detalle) y espera de
+   5 s ante 429. Sin coincidencia = queda marcada. El resumen cuenta
+   con/sin logo y con/sin tráiler; sin logo la app muestra el título en
+   texto sobre el fondo.
 5. **Listas guardadas y borrado** — el trabajo se guarda en **IndexedDB**
    (el catálogo puede ser grande); al cerrar y volver sigue todo. Cada lista
    importada queda registrada (nombre, fecha, entradas) y se puede eliminar:
@@ -112,7 +118,7 @@ Node (`module.exports`) para probarla.
       "titulo": "Duna",
       "anio": 2021,
       "portada": "https://image.tmdb.org/t/p/w500/…",
-      "fondo": "https://image.tmdb.org/t/p/w780/…",
+      "fondo": "https://image.tmdb.org/t/p/w1280/…",
       "logo": "https://image.tmdb.org/t/p/w500/…logo-es.png",
       "trailer": "https://www.youtube.com/watch?v=…",
       "sinopsis": "…",
@@ -220,7 +226,7 @@ Publicado y verificado en vivo el 2026-12-30 en el repo
 `precuenta44-glitch/reproductor-m3u`, carpeta privada `panel-qx9oa5e1rg`
 (link en privado, no compartir). Para republicar una corrección se suben
 los archivos cambiados a esa misma carpeta; `index.html` referencia
-`styles.css`, `agrupador.js`, `config.js` y `panel.js` con `?v=6` para
+`styles.css`, `agrupador.js`, `config.js`, `panel.js` y `logo.png` con `?v=8` para
 que el navegador no se quede con la copia vieja en caché.
 
 Nota: en GitHub Pages (https) importar listas por link `http://` puede ser
