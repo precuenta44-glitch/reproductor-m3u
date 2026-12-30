@@ -113,14 +113,14 @@
     { patron: /\bespa[nñ]ol\b|\besp\b/i, nombre: 'Español' },
     { patron: /\bvose\b|\bvos\b/i, nombre: 'VOSE' },
     { patron: /\bsubtitulad[oa]s?\b|\bsubs?\b|\bsubt\b/i, nombre: 'Subtitulado' },
-    { patron: /\bingl[eé]s\b|\benglish\b|\beng\b/i, nombre: 'Inglés' },
+    { patron: /\bingl[eé]s\b|\benglish\b|\beng\b|\bing\b/i, nombre: 'Inglés' },
     { patron: /\baudio\b/i, nombre: '' } // "Audio Latino": el idioma real ya se detectó
   ];
 
   var RUIDO_IDIOMA = [
     'latino', 'lat', 'castellano', 'cast', 'espanol', 'español', 'esp',
     'subtitulado', 'subtitulada', 'subtitulados', 'sub', 'subs', 'subt',
-    'dual', 'vose', 'vos', 'vo', 'ingles', 'inglés', 'english', 'eng',
+    'dual', 'vose', 'vos', 'vo', 'ingles', 'inglés', 'english', 'eng', 'ing',
     'audio'
   ];
 
