@@ -11,7 +11,13 @@ CÓMO SE USA, PASO A PASO
    Elige una forma: pegar el link, subir el archivo (.m3u, .m3u8 o
    .m3u8.cac tal cual sale, sin renombrar) o pegar el texto.
    Si el link no deja descargar, no pasa nada: sube el archivo.
-   El panel agrupa solo las versiones repetidas.
+   El panel agrupa solo las versiones repetidas y reconoce las
+   series aunque no digan S01E02: por Capitulo/Episodio, por el
+   grupo SERIES o por el link. Si una serie te había quedado
+   como película, vuelve a importar LA MISMA lista sin borrar
+   nada: se corrige sola y no pierdes portadas ni logos.
+   Después publica en el paso 6 y en la app se ven todas en
+   Series.
    Con una lista grande va por tandas y te muestra el avance
    ("Leyendo tu lista... X de Y"): no cierres la pestaña
    hasta que salga el aviso verde de lista importada.

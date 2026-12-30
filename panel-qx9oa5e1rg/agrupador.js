@@ -149,28 +149,70 @@
   /* Detección de serie / temporada / episodio                           */
   /* ------------------------------------------------------------------ */
 
+  // Cada patrón devuelve temporada/episodio; episodio puede ser null
+  // cuando el título solo dice la temporada (se numera al agrupar).
   var PATRONES_EPISODIO = [
-    // S01E02, S1E2, S01 E02, S01.E02
-    /\bS(\d{1,2})[\s._-]?E(\d{1,3})\b/i,
-    // Temporada 1 Episodio 2 / Temporada 1 Capitulo 2 / Temp 1 Ep 2
-    /\b(?:temporada|temp|season|t)\s*\.?\s*(\d{1,2})\s*[-–—·:]?\s*(?:episodio|capitulo|capítulo|cap|episodio|ep|e)\s*\.?\s*(\d{1,3})\b/i,
-    // T1 E2 / T01E02
-    /\bT(\d{1,2})[\s._-]?E(\d{1,3})\b/i,
-    // 1x02
-    /\b(\d{1,2})x(\d{1,3})\b/i
+    // S01E02, S1E2, S01 E02, S01.E02, S01EP02, S01 Capitulo 2
+    { regex: /\bS(\d{1,2})[\s._-]?(?:EPISODIO|CAPITULO|CAPÍTULO|CAP|EP|E)\s*\.?\s*(\d{1,3})\b/i },
+    // Temporada 1 Episodio 2 / Temporada 1 - Capítulo 2 / Temp 1 Ep 2 /
+    // Season 1 Episode 2 / T1 Cap 2
+    { regex: /\b(?:temporada|temp|season|t)\s*\.?\s*(\d{1,2})\s*[-–—·:|]?\s*(?:episodio|episode|capitulo|capítulo|cap|ep|e|c)\s*\.?\s*(\d{1,3})\b/i },
+    // Episodio 2 de la Temporada 1 / Capítulo 2 Temporada 1
+    { regex: /\b(?:episodio|episode|capitulo|capítulo|cap|ep)\s*\.?\s*(\d{1,3})\s+(?:de\s+(?:la\s+)?)?(?:temporada|temp|season)\s*\.?\s*(\d{1,2})\b/i,
+      episodioPrimero: true },
+    // T1 E2 / T01E02 / T1 C2
+    { regex: /\bT(\d{1,2})[\s._-]?(?:EP|E|C)(\d{1,3})\b/i },
+    // 1x02 (sin comerse resoluciones tipo 1920x1080)
+    { regex: /\b(\d{1,2})x(\d{1,3})\b/i },
+    // Solo episodio, temporada 1 por defecto:
+    // Nombre Capitulo 5 / Nombre Episodio 5 / Nombre Cap. 05 / Nombre EP05
+    { regex: /\b(?:episodio|episode|capitulo|capítulo|cap|ep)\s*\.?\s*(\d{1,3})\b/i,
+      soloEpisodio: true },
+    // Nombre E05 (con título antes; no confundir con una letra suelta)
+    { regex: /\bE(\d{1,3})\b/i, soloEpisodio: true, exigeTituloAntes: true },
+    // Solo temporada: Nombre Temporada 1 / Nombre Season 2.
+    // El episodio se numera al agrupar según el orden de la lista.
+    { regex: /\b(?:temporada|temp|season)\s*\.?\s*(\d{1,2})\b/i,
+      soloTemporada: true }
   ];
 
   function detectarEpisodio(texto) {
     for (var i = 0; i < PATRONES_EPISODIO.length; i++) {
-      var m = PATRONES_EPISODIO[i].exec(texto);
-      if (m) {
+      var patron = PATRONES_EPISODIO[i];
+      var m = patron.regex.exec(texto);
+      if (!m) continue;
+      if (patron.exigeTituloAntes &&
+          !/[a-záéíóúñ0-9]/i.test(texto.slice(0, m.index))) continue;
+      if (patron.soloEpisodio) {
         return {
-          temporada: parseInt(m[1], 10),
-          episodio: parseInt(m[2], 10),
+          temporada: 1,
+          episodio: parseInt(m[1], 10),
           indice: m.index,
           largo: m[0].length
         };
       }
+      if (patron.soloTemporada) {
+        return {
+          temporada: parseInt(m[1], 10),
+          episodio: null,
+          indice: m.index,
+          largo: m[0].length
+        };
+      }
+      if (patron.episodioPrimero) {
+        return {
+          temporada: parseInt(m[2], 10),
+          episodio: parseInt(m[1], 10),
+          indice: m.index,
+          largo: m[0].length
+        };
+      }
+      return {
+        temporada: parseInt(m[1], 10),
+        episodio: parseInt(m[2], 10),
+        indice: m.index,
+        largo: m[0].length
+      };
     }
     return null;
   }
@@ -270,13 +312,47 @@
       }
       return ' ' + adentro + ' ';
     });
-    // Prefijos tipo "Película:" / "Serie -" / "Movie |"
-    t = t.replace(/^\s*(pel[ií]cula|movie|film|serie|series)\s*[:|\-–—]\s*/i, '');
+    // Prefijos tipo "Película:" / "Serie -" / "Movie |" / "Series de TV -"
+    t = t.replace(/^\s*(pel[ií]culas?|movies?|films?|series?(?:\s+de\s+tv)?|tv\s+shows?)\s*[:|\-–—]\s*/i, '');
     t = quitarPalabras(t);
     // Signos separadores sobrantes al inicio/final y espacios repetidos.
     t = t.replace(/\s+/g, ' ');
     t = t.replace(/^[\s\-–—|·:;,]+/, '').replace(/[\s\-–—|·:;,]+$/, '');
     return t.trim();
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Tipo por grupo, atributo o link                                     */
+  /* ------------------------------------------------------------------ */
+
+  // Muchas listas no traen S01E02 en el título: la pista está en el
+  // group-title ("SERIES | NETFLIX"), en un atributo type/tvg-type o
+  // en la ruta del link estilo Xtream (/series/... contra /movie/...).
+  // Devuelve 'serie', 'pelicula' o null si no hay pista clara. Un grupo
+  // mixto ("Películas y Series") no decide: manda el título.
+  function detectarTipoPorPistas(grupo, link, tipoLista) {
+    var atributo = claveTitulo(tipoLista);
+    if (/\b(series?|tv|shows?|telenovelas?)\b/.test(atributo)) return 'serie';
+    if (/\b(peliculas?|movies?|films?|cine)\b/.test(atributo)) return 'pelicula';
+
+    var ruta = '';
+    try { ruta = new URL(link || '').pathname; } catch (e) { ruta = String(link || ''); }
+    try { ruta = decodeURIComponent(ruta); } catch (e) { /* ruta tal cual */ }
+    var segmentos = claveTitulo(ruta).split(' ');
+    if (segmentos.some(function (s) {
+      return ['series', 'serie', 'tvshows', 'shows'].indexOf(s) !== -1;
+    })) return 'serie';
+    if (segmentos.some(function (s) {
+      return ['movie', 'movies', 'peliculas', 'pelicula'].indexOf(s) !== -1;
+    })) return 'pelicula';
+
+    var g = ' ' + claveTitulo(grupo) + ' ';
+    var diceSerie = /\b(series?|tv shows?|shows?|telenovelas?|novelas?|temporadas?|episodios?|capitulos?)\b/.test(g) ||
+      (/\btv\b/.test(g) && !/\b(canales|live|en vivo)\b/.test(g));
+    var dicePelicula = /\b(peliculas?|movies?|films?|cine)\b/.test(g);
+    if (diceSerie && !dicePelicula) return 'serie';
+    if (dicePelicula && !diceSerie) return 'pelicula';
+    return null;
   }
 
   /* ------------------------------------------------------------------ */
@@ -305,6 +381,20 @@
         partes.shift();
       }
       g = partes.join(' · ');
+      // "SERIES NETFLIX" / "Netflix Series" no es un género: queda la
+      // categoría por defecto del tipo. Igual con películas.
+      var sinTipo = g
+        .replace(/^\s*(series?|pel[ií]culas?|movies?|tv\s+shows?)\b[\s|·\-–—:]*/i, '')
+        .replace(/[\s|·\-–—:]*(series?|pel[ií]culas?|movies?|tv\s+shows?)\s*$/i, '')
+        .trim();
+      var plataformas = ['netflix', 'disney', 'disney+', 'hbo', 'hbo max', 'max',
+        'prime video', 'amazon prime', 'apple tv', 'apple tv+', 'paramount',
+        'paramount+', 'peacock', 'hulu', 'star+', 'vod'];
+      if (!sinTipo || plataformas.indexOf(claveTitulo(sinTipo)) !== -1) {
+        if (sinTipo !== g) g = '';
+      } else {
+        g = sinTipo;
+      }
       if (genericas.indexOf(claveTitulo(g)) !== -1) g = '';
     }
     if (!g) g = tipo === 'serie' ? 'Series' : 'Películas';
@@ -361,7 +451,11 @@
           pendiente = {
             tituloOriginal: titulo.slice(0, 1000),
             logo: leerAtributo(linea, 'tvg-logo').slice(0, 4000),
-            grupo: leerAtributo(linea, 'group-title').slice(0, 300)
+            grupo: leerAtributo(linea, 'group-title').slice(0, 300),
+            tipoLista: (leerAtributo(linea, 'tvg-type') ||
+              leerAtributo(linea, 'content-type') ||
+              leerAtributo(linea, 'media-type') ||
+              leerAtributo(linea, 'type')).slice(0, 100)
           };
           return;
         }
@@ -620,15 +714,75 @@
         (entradas || []).forEach(function (entrada) {
           if (!entrada.link) return;
           var analisis = analizarTitulo(entrada.tituloOriginal);
+          var pista = detectarTipoPorPistas(
+            entrada.grupo, entrada.link, entrada.tipoLista);
+          // El patrón de episodio en el título manda; si no hay, manda
+          // la pista de grupo/link/atributo. Sin pista: película.
+          var tipo = analisis.esSerie ? 'serie' : (pista || 'pelicula');
           analizados.push({
             entrada: entrada,
             analisis: analisis,
-            tipo: analisis.esSerie ? 'serie' : 'pelicula',
+            tipo: tipo,
+            seriePorPista: tipo === 'serie' && !analisis.esSerie,
             clave: claveTitulo(analisis.titulo)
           });
         });
       },
       preparar: function () {
+        // Series detectadas solo por grupo/link, sin S01E02 en el
+        // título: hay que sacar temporada/episodio de lo que haya.
+        // 1) "Nombre - El regreso": en un grupo de series el
+        //    prefijo es la serie y el sufijo el episodio, aunque
+        //    venga una sola entrada así.
+        analizados.forEach(function (item) {
+          if (!item.seriePorPista) return;
+          var partes = item.analisis.titulo.split(/\s+[-–—]\s+|\s*:\s+/);
+          if (partes.length > 1 && partes[0].trim() && partes[1].trim()) {
+            item.analisis.tituloEpisodio = partes.slice(1).join(' - ').trim();
+            item.analisis.titulo = partes[0].trim();
+            item.clave = claveTitulo(item.analisis.titulo);
+          }
+        });
+
+        // 2) Número final = episodio ("Nombre 01", "Nombre - 02") y
+        //    numeración secuencial para lo que quede sin episodio.
+        //    Entradas idénticas en título se tratan como versiones
+        //    del mismo episodio, no como episodios distintos.
+        var contadores = new Map();
+        var episodioPorTituloExacto = new Map();
+        analizados.forEach(function (item) {
+          var a = item.analisis;
+          if (item.tipo !== 'serie') return;
+          if (!a.temporada) a.temporada = 1;
+          if (item.seriePorPista && !a.episodio) {
+            var mNumero = a.titulo.match(/^(.*?)[\s\-–—]*(\d{1,3})\s*$/);
+            if (mNumero && mNumero[1].trim() &&
+                parseInt(mNumero[2], 10) > 0) {
+              a.episodio = parseInt(mNumero[2], 10);
+              if (!a.tituloEpisodio) a.tituloEpisodio = 'Episodio ' + a.episodio;
+              a.titulo = mNumero[1].replace(/[\s\-–—]+$/, '').trim();
+              item.clave = claveTitulo(a.titulo);
+            }
+          }
+          if (!a.episodio) {
+            var claveExacta = item.clave + '|' + a.temporada + '|' +
+              claveTitulo(a.tituloEpisodio || a.titulo);
+            if (episodioPorTituloExacto.has(claveExacta)) {
+              a.episodio = episodioPorTituloExacto.get(claveExacta);
+            } else {
+              var claveContador = item.clave + '|' + a.temporada;
+              var siguiente = (contadores.get(claveContador) || 0) + 1;
+              contadores.set(claveContador, siguiente);
+              a.episodio = siguiente;
+              episodioPorTituloExacto.set(claveExacta, siguiente);
+            }
+          } else {
+            var claveContador2 = item.clave + '|' + a.temporada;
+            contadores.set(claveContador2,
+              Math.max(contadores.get(claveContador2) || 0, a.episodio));
+          }
+        });
+
         analizados.forEach(function (item) {
           if (!item.analisis.anio) return;
           var k = item.tipo + '|' + item.clave;
@@ -717,48 +871,160 @@
   /* ------------------------------------------------------------------ */
 
   /*
-   * Trabajo de fusión con índice por tipo+título normalizado.
+   * Trabajo de fusión con índice por título normalizado.
    * Antes cada ficha nueva recorría TODO el catálogo recalculando
    * claveTitulo de cada ficha: con 6.100 fichas eran ~18 millones de
    * comparaciones (14 segundos en PC, crash en el celular).
    * Conserva los datos ya corregidos (portada TMDb, sinopsis, destacada)
    * y solo suma versiones/episodios que no estén.
+   *
+   * El índice ya NO separa por tipo: si una serie quedó mal guardada
+   * como película (o al revés), al reimportar la misma lista la ficha
+   * nueva coincide con la guardada y la corrige de tipo, conservando
+   * portada/fondo/logo/tráiler y destacada. Si Erick corrigió el tipo
+   * a mano en el editor (_tipoManual), esa corrección manda y no se
+   * revierte. También consolida duplicados ya guardados del mismo
+   * título (una como película y otra como serie).
    */
   function crearTrabajoFusion(existentes) {
-    var resultado = (existentes || []).slice();
-    var indicePorTitulo = new Map(); // tipo|clave -> [fichas]
+    var resultado = [];
+    var indicePorTitulo = new Map(); // clave -> [fichas]
     var indices = crearIndices();
     var listasSucias = new Set(); // listas de versiones por re-etiquetar
     var fichasSucias = new Set(); // fichas por re-ordenar temporadas
 
     function registrar(ficha) {
-      var k = ficha.tipo + '|' + claveTitulo(ficha.titulo);
+      var k = claveTitulo(ficha.titulo);
       var lista = indicePorTitulo.get(k);
       if (!lista) { lista = []; indicePorTitulo.set(k, lista); }
       lista.push(ficha);
     }
-    resultado.forEach(registrar);
 
-    function buscarCoincidencia(nueva) {
-      var candidatas = indicePorTitulo.get(
-        nueva.tipo + '|' + claveTitulo(nueva.titulo)) || [];
-      if (!candidatas.length) return null;
-      for (var i = 0; i < candidatas.length; i++) {
-        if ((candidatas[i].anio || null) === (nueva.anio || null)) return candidatas[i];
-      }
-      // Sin año de un lado: unir solo si hay una sola candidata.
-      var sinAnioAlguno = !nueva.anio ||
-        candidatas.every(function (f) { return !f.anio; });
-      if (sinAnioAlguno && candidatas.length === 1) return candidatas[0];
-      return null;
+    function aniosCompatibles(a, b) {
+      return !a || !b || a === b;
     }
 
-    function fusionarUna(nueva) {
-      var destino = buscarCoincidencia(nueva);
+    function buscarCoincidencia(nueva, esExistente) {
+      var candidatas = (indicePorTitulo.get(claveTitulo(nueva.titulo)) || [])
+        .filter(function (f) { return aniosCompatibles(f.anio, nueva.anio); });
+      if (!candidatas.length) return null;
+      // Preferencia: año exacto y mismo tipo; luego año exacto aunque
+      // el tipo difiera (ficha mal clasificada); luego tipo igual.
+      var ordenadas = candidatas.slice().sort(function (x, y) {
+        function puntaje(f) {
+          return ((f.anio || null) === (nueva.anio || null) ? 2 : 0) +
+            (f.tipo === nueva.tipo ? 1 : 0);
+        }
+        return puntaje(y) - puntaje(x);
+      });
+      var mejor = ordenadas[0];
+      // Al consolidar lo ya guardado no se juntan fichas de años
+      // distintos ni una sin año con otra con año: eso ya estaba
+      // separado en el catálogo y puede ser otra película.
+      if (esExistente && (mejor.anio || null) !== (nueva.anio || null)) {
+        return null;
+      }
+      // Sin año y con varios años distintos en juego no se adivina:
+      // la ficha sin año queda aparte, como en la agrupación.
+      var aniosDistintos = new Set(candidatas.map(function (f) { return f.anio || null; }));
+      if (!nueva.anio && aniosDistintos.size > 1 &&
+          (mejor.anio || null) !== null) return null;
+      return mejor;
+    }
+
+    // Deja la ficha con la estructura de su tipo: serie lleva
+    // temporadas/episodios y versiones []; película al revés.
+    // Las versiones sueltas de una serie pasan a T1 E1 y los
+    // episodios de una película se aplanan a versiones.
+    function normalizarEstructura(ficha) {
+      ficha.versiones = ficha.versiones || [];
+      ficha.temporadas = ficha.temporadas || [];
+      if (ficha.tipo === 'serie') {
+        if (ficha.versiones.length) {
+          var sueltas = ficha.versiones;
+          ficha.versiones = [];
+          sueltas.forEach(function (v) {
+            var entrada = indices.obtenerEpisodio(ficha, 1, 1, 'Episodio 1');
+            indices.agregarVersionEpisodio(entrada, v);
+          });
+          fichasSucias.add(ficha);
+        }
+      } else {
+        ficha.tipo = 'pelicula';
+        if (ficha.temporadas.length) {
+          var todas = ficha.versiones.slice();
+          ficha.temporadas.forEach(function (t) {
+            (t.episodios || []).forEach(function (e) {
+              (e.versiones || []).forEach(function (v) { todas.push(v); });
+            });
+          });
+          ficha.temporadas = [];
+          ficha.versiones = [];
+          todas.forEach(function (v) {
+            indices.agregarVersionPelicula(ficha, v);
+          });
+          listasSucias.add(ficha.versiones);
+        }
+      }
+    }
+
+    // Una ficha guardada puede traer el tipo mal puesto pero con
+    // evidencia clara: temporadas con episodios, o categoría que
+    // dice Series. Se corrige salvo corrección manual de tipo.
+    function repararFichaGuardada(ficha) {
+      if (!ficha || ficha._tipoManual) return ficha;
+      var tieneEpisodios = (ficha.temporadas || []).some(function (t) {
+        return (t.episodios || []).length > 0;
+      });
+      var categoriaDiceSerie = detectarTipoPorPistas(ficha.categoria, '', '') === 'serie';
+      var tituloDiceSerie = detectarEpisodio(
+        String(ficha.titulo || '').replace(/[._]+/g, ' '));
+      if (ficha.tipo !== 'serie' &&
+          (tieneEpisodios || categoriaDiceSerie || tituloDiceSerie)) {
+        cambiarTipo(ficha, 'serie');
+      }
+      normalizarEstructura(ficha);
+      return ficha;
+    }
+
+    function cambiarTipo(ficha, tipoNuevo) {
+      if (ficha.tipo === tipoNuevo) return;
+      ficha.tipo = tipoNuevo;
+      // El tmdb_id se buscó en el endpoint del tipo anterior
+      // (movie contra tv): se suelta para rebuscar en el correcto,
+      // conservando portada/fondo/logo/tráiler ya guardados.
+      ficha.tmdb_id = null;
+      ficha._sinCoincidencia = false;
+      ficha._sinLogoTmdb = false;
+      ficha._sinTrailerTmdb = false;
+      ficha._sinFondoSinTextoTmdb = false;
+      var categoriaClave = claveTitulo(ficha.categoria);
+      if (!ficha.categoria || categoriaClave === 'series' ||
+          categoriaClave === 'peliculas') {
+        ficha.categoria = tipoNuevo === 'serie' ? 'Series' : 'Películas';
+      }
+      normalizarEstructura(ficha);
+    }
+
+    function fusionarUna(nueva, esExistente) {
+      repararFichaGuardada(nueva);
+      var destino = buscarCoincidencia(nueva, esExistente);
       if (!destino) {
+        normalizarEstructura(nueva);
         resultado.push(nueva);
         registrar(nueva);
         return;
+      }
+      if (destino.tipo !== nueva.tipo) {
+        if (destino._tipoManual && !nueva._tipoManual) {
+          // Corrección manual guardada: manda el tipo de destino y
+          // lo nuevo se suma en esa estructura.
+          normalizarEstructura(destino);
+        } else {
+          // La clasificación nueva (o manual) corrige la guardada.
+          cambiarTipo(destino, nueva.tipo);
+          if (nueva._tipoManual) destino._tipoManual = true;
+        }
       }
       if (!destino.anio && nueva.anio) destino.anio = nueva.anio;
       if (!destino.portada && nueva.portada) {
@@ -783,30 +1049,73 @@
       if ((!destino.generos || !destino.generos.length) && nueva.generos && nueva.generos.length) {
         destino.generos = nueva.generos.slice();
       }
-      if (!destino.tmdb_id && nueva.tmdb_id) destino.tmdb_id = nueva.tmdb_id;
+      if (!destino.tmdb_id && nueva.tmdb_id &&
+          destino.tipo === nueva.tipo) destino.tmdb_id = nueva.tmdb_id;
+      if (nueva.destacada) destino.destacada = true;
+      var categoriaDestino = claveTitulo(destino.categoria);
+      if (nueva.categoria &&
+          (!destino.categoria || categoriaDestino === 'series' ||
+           categoriaDestino === 'peliculas')) {
+        destino.categoria = nueva.categoria;
+      }
+      normalizarEstructura(destino);
+
+      // Sumar según el tipo final de destino: si la corrección
+      // manual lo dejó película, los episodios se aplanan; si quedó
+      // serie, las versiones sueltas van a T1 E1.
+      var versionesNuevas = (nueva.versiones || []).slice();
+      var episodiosNuevos = [];
+      (nueva.temporadas || []).forEach(function (temporadaNueva) {
+        (temporadaNueva.episodios || []).forEach(function (episodioNuevo) {
+          episodiosNuevos.push({
+            temporada: temporadaNueva.numero,
+            episodio: episodioNuevo.numero,
+            titulo: episodioNuevo.titulo,
+            versiones: episodioNuevo.versiones || []
+          });
+        });
+      });
+      if (destino.tipo === 'pelicula') {
+        episodiosNuevos.forEach(function (ep) {
+          ep.versiones.forEach(function (v) { versionesNuevas.push(v); });
+        });
+        episodiosNuevos = [];
+      } else if (versionesNuevas.length) {
+        episodiosNuevos.push({
+          temporada: 1, episodio: 1, titulo: 'Episodio 1',
+          versiones: versionesNuevas
+        });
+        versionesNuevas = [];
+      }
 
       var sumoAlgo = false;
-      (nueva.versiones || []).forEach(function (v) {
+      versionesNuevas.forEach(function (v) {
         if (indices.agregarVersionPelicula(destino, v)) sumoAlgo = true;
       });
       if (sumoAlgo) listasSucias.add(destino.versiones);
 
-      (nueva.temporadas || []).forEach(function (temporadaNueva) {
-        temporadaNueva.episodios.forEach(function (episodioNuevo) {
-          var entradaEpisodio = indices.obtenerEpisodio(
-            destino, temporadaNueva.numero, episodioNuevo.numero, episodioNuevo.titulo);
-          var episodio = entradaEpisodio.episodio;
-          var esNuevo = episodio.versiones.length === 0 &&
-            (!episodio.titulo || episodio.titulo === episodioNuevo.titulo);
-          var sumo = false;
-          (episodioNuevo.versiones || []).forEach(function (v) {
-            if (indices.agregarVersionEpisodio(entradaEpisodio, v)) sumo = true;
-          });
-          if (sumo && !esNuevo) listasSucias.add(episodio.versiones);
-          if (sumo) fichasSucias.add(destino);
+      episodiosNuevos.forEach(function (ep) {
+        var entradaEpisodio = indices.obtenerEpisodio(
+          destino, ep.temporada, ep.episodio, ep.titulo);
+        var episodio = entradaEpisodio.episodio;
+        var esNuevo = episodio.versiones.length === 0 &&
+          (!episodio.titulo || episodio.titulo === ep.titulo);
+        if ((!episodio.titulo || /^Episodio \d+$/.test(episodio.titulo)) &&
+            ep.titulo && !/^Episodio \d+$/.test(ep.titulo)) {
+          episodio.titulo = ep.titulo;
+        }
+        var sumo = false;
+        ep.versiones.forEach(function (v) {
+          if (indices.agregarVersionEpisodio(entradaEpisodio, v)) sumo = true;
         });
+        if (sumo && !esNuevo) listasSucias.add(episodio.versiones);
+        if (sumo) fichasSucias.add(destino);
       });
     }
+
+    // Consolidar lo ya guardado: duplicados del mismo título (uno
+    // como película y otro como serie) quedan en una sola ficha.
+    (existentes || []).forEach(function (ficha) { fusionarUna(ficha, true); });
 
     return {
       fusionar: function (nuevas, desde, hasta) {
@@ -824,7 +1133,6 @@
       }
     };
   }
-
   function fusionarFichas(existentes, nuevas) {
     var trabajo = crearTrabajoFusion(existentes);
     trabajo.fusionar(nuevas || [], 0, (nuevas || []).length);
@@ -1161,6 +1469,10 @@
     }
     var fondoElegido = elegirFondoTMDb(resultado.images, resultado.backdrop_path);
     return {
+      // Para no mezclar: una ficha serie solo acepta datos de TV y
+      // una película solo de movie, aunque venga de una caché vieja.
+      tipo: (resultado.media_type === 'tv' || resultado.name ||
+        resultado.first_air_date) ? 'serie' : 'pelicula',
       tmdb_id: resultado.id || null,
       titulo: resultado.title || resultado.name || '',
       anio: anioDeResultado(resultado),
@@ -1188,6 +1500,7 @@
     fusionarFichas: fusionarFichas,
     fusionarFichasEnTandas: fusionarFichasEnTandas,
     analizarTitulo: analizarTitulo,
+    detectarTipoPorPistas: detectarTipoPorPistas,
     limpiarCategoria: limpiarCategoria,
     claveTitulo: claveTitulo,
     hashId: hashId,

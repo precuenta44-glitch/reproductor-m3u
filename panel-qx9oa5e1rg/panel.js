@@ -697,6 +697,12 @@
         ficha.temporadas = [];
       }
       ficha.tipo = tipoNuevo;
+      ficha._tipoManual = true;
+      // Cambió de tipo: el tmdb_id era del endpoint anterior
+      // (movie contra tv). Se suelta para rebuscar en el correcto,
+      // conservando portada/fondo/logo/tráiler.
+      ficha.tmdb_id = null;
+      ficha._sinCoincidencia = false;
     }
 
     var anioTexto = $('editor-anio').value.trim();
@@ -959,7 +965,7 @@
   // Completa fondo sin texto, logo y tráiler sin pisar lo manual.
   // Devuelve true si el fondo quedó refrescado a uno sin nombre.
   function aplicarCompletarTmdb(ficha, datos) {
-    if (!datos) return false;
+    if (!datos || (datos.tipo && datos.tipo !== ficha.tipo)) return false;
     var fondoRefrescado = false;
     // Portada: solo se rellena si falta o se normaliza a w500 si es
     // la misma imagen. Una portada distinta/manual no se toca.
@@ -998,6 +1004,11 @@
   function aplicarDatosTmdb(ficha, datos) {
     if (!datos) {
       ficha._sinCoincidencia = true;
+      return false;
+    }
+    if (datos.tipo && datos.tipo !== ficha.tipo) {
+      // Datos de movie para una serie (o al revés): no se aplican.
+      ficha._sinCoincidencia = false;
       return false;
     }
     ficha.tmdb_id = datos.tmdb_id;
@@ -1539,8 +1550,11 @@
       fondo: f.fondo || '',
       logo: f.logo || '',
       trailer: A.normalizarTrailerYoutube(f.trailer || '') || f.trailer || '',
-      _logoManual: !!f.logo,
-      _trailerManual: !!f.trailer,
+      _tipoManual: !!f._tipoManual,
+      _portadaManual: !!f._portadaManual,
+      _fondoManual: !!f._fondoManual,
+      _logoManual: !!f._logoManual || !!f.logo,
+      _trailerManual: !!f._trailerManual || !!f.trailer,
       sinopsis: f.sinopsis || '',
       generos: Array.isArray(f.generos) ? f.generos : [],
       categoria: f.categoria || '',
@@ -1583,9 +1597,9 @@
         datos.fichas.length + ' fichas). ¿Seguir?')) return;
 
       var origen = 'catalogo-' + Date.now().toString(36);
-      estado.fichas = datos.fichas.map(function (f) {
+      estado.fichas = A.fusionarFichas(datos.fichas.map(function (f) {
         return normalizarFichaImportada(f, origen);
-      });
+      }), []);
       var entradas = 0;
       estado.fichas.forEach(function (f) { entradas += A.contarVersiones(f); });
       estado.listas = [{
@@ -1682,8 +1696,11 @@
       mostrarDatosApp();
       var conLogo = catalogo.fichas.filter(function (f) { return f.logo; }).length;
       var conTrailer = catalogo.fichas.filter(function (f) { return f.trailer; }).length;
+      var resumenPublicado = A.resumen(estado.fichas);
       aviso('aviso-publicar',
         'Actualizado desde el panel. ' + catalogo.fichas.length + ' fichas publicadas: ' +
+        resumenPublicado.peliculas.toLocaleString('es-PE') + ' películas y ' +
+        resumenPublicado.series.toLocaleString('es-PE') + ' series, ' +
         conLogo + ' con logo y ' + conTrailer + ' con tráiler.\n' +
         'Tu app ya lo descarga sola al abrir.',
         'ok');
@@ -1872,9 +1889,16 @@
 
     idbLeer().then(function (guardado) {
       if (guardado && Array.isArray(guardado.fichas)) {
-        estado.fichas = guardado.fichas;
+        var antes = guardado.fichas.length + '|' + guardado.fichas.map(function (f) {
+          return f.tipo;
+        }).join(',');
+        estado.fichas = A.fusionarFichas(guardado.fichas, []);
         estado.listas = Array.isArray(guardado.listas) ? guardado.listas : [];
         reconstruirIndice();
+        var despues = estado.fichas.length + '|' + estado.fichas.map(function (f) {
+          return f.tipo;
+        }).join(',');
+        if (antes !== despues) guardarEstado();
         $('estado-guardado').innerHTML = icono('check') + '<span>' + (estado.fichas.length
           ? 'Se recuperó tu catálogo guardado en este navegador (' +
             estado.fichas.length + ' fichas).'

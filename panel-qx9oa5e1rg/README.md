@@ -99,8 +99,22 @@ Node (`module.exports`) para probarla.
   «Versión N»). Un duplicado sin año se une a la ficha con año solo si el
   título normalizado coincide con **una sola** ficha; si hay dos años
   distintos con el mismo título, el sin-año queda como ficha aparte.
-- Series por `S01E02`, `1x02`, `T1 E2` o `Temporada 1 Episodio 2`:
-  serie → temporada → episodio, con versiones por episodio.
+- Series por `S01E02`, `S01EP02`, `1x02`, `T1 E2`, `T1 Cap 2`,
+  `Temporada 1 Episodio 2`, `Capitulo 5`, `Episodio 5`, `EP05`, `E05`
+  o solo `Temporada 1` (episodios numerados por orden): serie →
+  temporada → episodio, con versiones por episodio aunque cambie
+  calidad/idioma. Si el título no trae episodio, manda la pista del
+  `group-title` (`SERIES | NETFLIX`, `TV Shows`), del atributo
+  `type`/`tvg-type` o de la ruta del link (`/series/` contra
+  `/movie/`); en grupo de series, `Nombre - El regreso` se parte en
+  serie + episodio y `Nombre 01`/`Nombre 02` son episodios.
+- Al reimportar la misma lista, una serie que había quedado guardada
+  como película se corrige a serie (y al revés) conservando
+  portada/fondo/logo/tráiler y destacada; el `tmdb_id` del tipo
+  anterior se suelta para rebuscar en TV/movie según corresponda.
+  Una corrección manual de tipo en el editor (`_tipoManual`) manda
+  y no se revierte. Los duplicados guardados película+serie del
+  mismo título se consolidan en una ficha.
 - Categoría desde `group-title` limpiando prefijos (`Peliculas | Accion` →
   `Accion`). Portada inicial desde `tvg-logo`. IDs estables por hash de
   tipo+título+año. Links repetidos exactos no duplican versión.
@@ -194,6 +208,7 @@ tabla en otro proyecto; en ese caso se cambian los datos en `config.js`
 node --check agrupador.js
 node --check panel.js
 node pruebas/agrupador.test.js
+node pruebas/series.test.js
 node pruebas/rendimiento.test.js
 ```
 
@@ -209,7 +224,7 @@ mide parseo/agrupación/fusión reimportando todo. Causa raíz del crash
 del 2026-12-30: `fusionarFichas` recorría todo el catálogo recalculando
 `claveTitulo` por cada ficha nueva (~14 s en PC con 6.100 fichas; en el
 celular el navegador mataba la pestaña). Ahora hay índices por
-tipo+título, por link y por temporada/episodio, caché de claves y de
+título, por link y por temporada/episodio, caché de claves y de
 categorías, regex de ruido precompilada, y la importación del panel va
 por tandas con progreso (`parsearM3UEnTandas`, `agruparEnTandas`,
 `fusionarFichasEnTandas`).
@@ -226,7 +241,7 @@ Publicado y verificado en vivo el 2026-12-30 en el repo
 `precuenta44-glitch/reproductor-m3u`, carpeta privada `panel-qx9oa5e1rg`
 (link en privado, no compartir). Para republicar una corrección se suben
 los archivos cambiados a esa misma carpeta; `index.html` referencia
-`styles.css`, `agrupador.js`, `config.js`, `panel.js` y `logo.png` con `?v=8` para
+`styles.css`, `agrupador.js`, `config.js`, `panel.js` y `logo.png` con `?v=9` para
 que el navegador no se quede con la copia vieja en caché.
 
 Nota: en GitHub Pages (https) importar listas por link `http://` puede ser
