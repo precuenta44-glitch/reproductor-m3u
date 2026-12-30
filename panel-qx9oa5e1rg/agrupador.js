@@ -2526,6 +2526,247 @@
     return recalcularDestacada(ficha);
   }
 
+  /*
+   * JSON de series/catálogo (v20): el m3u8 de Erick trae las
+   * películas y las series vienen en un JSON aparte. Se aceptan
+   * las formas comunes sin pedirle que lo convierta:
+   *  - {fichas:[...]} (catalogo.json de siempre)
+   *  - [...] de series/películas sueltas
+   *  - {series:[...]}, {peliculas:[...], series:[...]},
+   *    {data|items|results|catalogo:[...]}
+   *  - cada título con nombre en titulo|title|name|nombre,
+   *    portada en portada|poster|cover|image|imagen,
+   *    temporadas en temporadas|seasons (lista u objeto por
+   *    número), episodios en episodios|episodes|capitulos|
+   *    chapters, y links en link|url|stream_url|file|video o
+   *    versiones|versions|sources|links (texto u objetos).
+   * Todo pasa por sanitizarFichaImportada: lista blanca, solo
+   * http/https, sin campos raros ni claves.
+   */
+  function primerValor(obj, claves) {
+    for (var i = 0; i < claves.length; i++) {
+      var v = obj && obj[claves[i]];
+      if (v !== undefined && v !== null && v !== '') return v;
+    }
+    return undefined;
+  }
+  function listaDe(valor) {
+    if (Array.isArray(valor)) return valor;
+    if (valor && typeof valor === 'object') {
+      return Object.keys(valor).sort(function (a, b) {
+        return (parseInt(a, 10) || 0) - (parseInt(b, 10) || 0);
+      }).map(function (k) {
+        var v = valor[k];
+        if (v && typeof v === 'object' && !Array.isArray(v) &&
+            v.numero === undefined && v.number === undefined) {
+          v = Object.assign({ numero: parseInt(k, 10) || undefined }, v);
+        }
+        return v;
+      });
+    }
+    return [];
+  }
+  function versionesDesdeJson(obj) {
+    var salida = [];
+    var directas = primerValor(obj,
+      ['versiones', 'versions', 'sources', 'fuentes', 'links', 'urls']);
+    listaDe(directas).forEach(function (v) {
+      if (typeof v === 'string') salida.push({ link: v });
+      else if (v && typeof v === 'object') {
+        salida.push({
+          link: primerValor(v, ['link', 'url', 'stream_url', 'streamUrl',
+            'file', 'video', 'src', 'href']),
+          etiqueta: primerValor(v, ['etiqueta', 'label', 'nombre', 'name',
+            'calidad', 'quality', 'idioma', 'language']),
+          calidad: primerValor(v, ['calidad', 'quality', 'resolucion']),
+          idioma: primerValor(v, ['idioma', 'language', 'audio'])
+        });
+      }
+    });
+    var unico = primerValor(obj,
+      ['link', 'url', 'stream_url', 'streamUrl', 'file', 'video',
+       'src', 'href', 'enlace']);
+    if (typeof unico === 'string' && unico &&
+        !salida.some(function (v) { return v.link === unico; })) {
+      salida.push({ link: unico,
+        calidad: primerValor(obj, ['calidad', 'quality']),
+        idioma: primerValor(obj, ['idioma', 'language', 'audio']) });
+    }
+    return salida;
+  }
+  function episodioDesdeJson(e, indice) {
+    if (!e || typeof e !== 'object') return null;
+    if (typeof e === 'string') return null;
+    var numero = parseInt(primerValor(e,
+      ['numero', 'number', 'episodio', 'episode', 'capitulo', 'chapter',
+       'ep', 'num']), 10);
+    if (!numero && e.title) {
+      var det = detectarEpisodio(String(e.title));
+      if (det) numero = det.episodio;
+    }
+    return {
+      numero: numero > 0 ? numero : indice + 1,
+      titulo: primerValor(e, ['titulo', 'title', 'nombre', 'name']) || '',
+      versiones: versionesDesdeJson(e)
+    };
+  }
+  function temporadasDesdeJson(obj) {
+    var crudas = primerValor(obj, ['temporadas', 'seasons', 'temporada']);
+    var salida = [];
+    listaDe(crudas).forEach(function (t, i) {
+      if (!t || typeof t !== 'object') return;
+      var numero = parseInt(primerValor(t,
+        ['numero', 'number', 'temporada', 'season', 'num']), 10);
+      var episodiosCrudos = primerValor(t,
+        ['episodios', 'episodes', 'capitulos', 'chapters', 'items']);
+      var episodios = listaDe(episodiosCrudos)
+        .map(episodioDesdeJson).filter(Boolean);
+      // Temporada que es lista directa de episodios.
+      if (!episodios.length && Array.isArray(t)) {
+        episodios = t.map(episodioDesdeJson).filter(Boolean);
+      }
+      if (episodios.length) {
+        salida.push({ numero: numero > 0 ? numero : i + 1,
+                      episodios: episodios });
+      }
+    });
+    if (!salida.length) {
+      var episodiosSueltos = primerValor(obj,
+        ['episodios', 'episodes', 'capitulos', 'chapters']);
+      var lista = listaDe(episodiosSueltos);
+      if (lista.length) {
+        var porTemporada = {};
+        lista.forEach(function (e, i) {
+          var ep = episodioDesdeJson(e, i);
+          if (!ep) return;
+          var temp = parseInt(e && primerValor(e,
+            ['temporada', 'season', 'season_number', 'temporada_numero']), 10);
+          temp = temp > 0 ? temp : 1;
+          if (!porTemporada[temp]) porTemporada[temp] = [];
+          porTemporada[temp].push(ep);
+        });
+        Object.keys(porTemporada).forEach(function (k) {
+          salida.push({ numero: parseInt(k, 10),
+                        episodios: porTemporada[k] });
+        });
+      }
+    }
+    return salida;
+  }
+  function fichaDesdeJson(obj, tipoSugerido) {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+    var titulo = primerValor(obj,
+      ['titulo', 'title', 'nombre', 'name', 'serie', 'pelicula']);
+    if (!titulo) return null;
+    var temporadas = temporadasDesdeJson(obj);
+    var tipoCrudo = String(primerValor(obj,
+      ['tipo', 'type', 'categoria_tipo']) || '').toLowerCase();
+    var tipo = /serie|tv|show/.test(tipoCrudo) ? 'serie'
+      : /pelicula|movie|film/.test(tipoCrudo) ? 'pelicula'
+      : (temporadas.length ? 'serie' : (tipoSugerido || 'pelicula'));
+    var anio = parseInt(primerValor(obj,
+      ['anio', 'year', 'ano', 'release_year']), 10);
+    if (!anio) {
+      var fecha = String(primerValor(obj,
+        ['release_date', 'first_air_date', 'fecha', 'estreno']) || '');
+      var m = fecha.match(/(19|20)\d{2}/);
+      if (m) anio = parseInt(m[0], 10);
+    }
+    var generos = primerValor(obj, ['generos', 'genres', 'genero', 'genre']);
+    if (typeof generos === 'string') {
+      generos = generos.split(/[,/|]/).map(function (g) { return g.trim(); });
+    }
+    return {
+      id: obj.id && typeof obj.id === 'string' ? obj.id : undefined,
+      tipo: tipo,
+      titulo: String(titulo),
+      anio: anio || null,
+      portada: primerValor(obj, ['portada', 'poster', 'cover', 'image',
+        'imagen', 'poster_path', 'stream_icon', 'caratula']),
+      fondo: primerValor(obj, ['fondo', 'backdrop', 'backdrop_path',
+        'background', 'fanart']),
+      logo: primerValor(obj, ['logo', 'logoTitulo', 'logo_titulo']),
+      trailer: primerValor(obj, ['trailer', 'trailer_url', 'youtube']),
+      sinopsis: primerValor(obj, ['sinopsis', 'overview', 'descripcion',
+        'description', 'plot', 'resumen']),
+      generos: Array.isArray(generos) ? generos : [],
+      categoria: primerValor(obj, ['categoria', 'category', 'grupo',
+        'group', 'category_name']) || (tipo === 'serie' ? 'Series' : ''),
+      tmdb_id: primerValor(obj, ['tmdb_id', 'tmdbId']),
+      destacada: !!obj.destacada,
+      tendencia: obj.tendencia,
+      versiones: versionesDesdeJson(obj),
+      temporadas: temporadas
+    };
+  }
+  function convertirJsonCatalogo(datos, origen) {
+    if (!datos || typeof datos !== 'object') {
+      return { ok: false, motivo: 'sin-fichas', fichas: [], omitidas: 0 };
+    }
+    if (Array.isArray(datos.fichas)) {
+      return validarCatalogoImportado(datos, origen);
+    }
+    var grupos = [];
+    if (Array.isArray(datos)) grupos.push({ lista: datos, tipo: null });
+    [['series', 'serie'], ['peliculas', 'pelicula'],
+     ['movies', 'pelicula'], ['tv', 'serie'], ['shows', 'serie']
+    ].forEach(function (par) {
+      if (Array.isArray(datos[par[0]])) {
+        grupos.push({ lista: datos[par[0]], tipo: par[1] });
+      }
+    });
+    if (!grupos.length) {
+      ['data', 'items', 'results', 'catalogo', 'contenido', 'lista']
+        .forEach(function (clave) {
+          if (Array.isArray(datos[clave])) {
+            grupos.push({ lista: datos[clave], tipo: null });
+          } else if (datos[clave] && typeof datos[clave] === 'object' &&
+                     !grupos.length) {
+            var dentro = convertirJsonCatalogo(datos[clave], origen);
+            if (dentro.ok) grupos.push({ fichasListas: dentro.fichas });
+          }
+        });
+    }
+    if (!grupos.length && (datos.titulo || datos.title || datos.name)) {
+      grupos.push({ lista: [datos], tipo: null });
+    }
+    var total = grupos.reduce(function (n, g) {
+      return n + (g.lista ? g.lista.length : g.fichasListas.length);
+    }, 0);
+    if (!total) {
+      return { ok: false, motivo: 'sin-fichas', fichas: [], omitidas: 0 };
+    }
+    if (total > 30000) {
+      return { ok: false, motivo: 'muy-grande', fichas: [], omitidas: 0 };
+    }
+    var fichas = [];
+    var omitidas = 0;
+    grupos.forEach(function (g) {
+      if (g.fichasListas) { fichas = fichas.concat(g.fichasListas); return; }
+      g.lista.forEach(function (obj) {
+        var cruda = fichaDesdeJson(obj, g.tipo);
+        var limpia = cruda && sanitizarFichaImportada(cruda, origen);
+        if (limpia && esReproducible(limpia)) fichas.push(limpia);
+        else omitidas++;
+      });
+    });
+    return { ok: fichas.length > 0,
+      motivo: fichas.length ? 'ok' : 'sin-fichas-validas',
+      fichas: fichas, omitidas: omitidas };
+  }
+  function pareceTextoJson(texto) {
+    var t = String(texto || '').trim();
+    return t.charAt(0) === '{' || t.charAt(0) === '[';
+  }
+  function parsearJsonCatalogo(texto, origen) {
+    var datos;
+    try { datos = JSON.parse(String(texto || '')); }
+    catch (e) {
+      return { ok: false, motivo: 'json-invalido', fichas: [], omitidas: 0 };
+    }
+    return convertirJsonCatalogo(datos, origen);
+  }
+
   function validarCatalogoImportado(datos, origen) {
     if (!datos || typeof datos !== 'object' || !Array.isArray(datos.fichas)) {
       return { ok: false, motivo: 'sin-fichas', fichas: [], omitidas: 0 };
@@ -2632,6 +2873,9 @@
     sanitizarUrl: sanitizarUrl,
     sanitizarFichaImportada: sanitizarFichaImportada,
     validarCatalogoImportado: validarCatalogoImportado,
+    convertirJsonCatalogo: convertirJsonCatalogo,
+    pareceTextoJson: pareceTextoJson,
+    parsearJsonCatalogo: parsearJsonCatalogo,
     cacheTmdbVigente: cacheTmdbVigente,
     similitudTitulos: similitudTitulos
   };

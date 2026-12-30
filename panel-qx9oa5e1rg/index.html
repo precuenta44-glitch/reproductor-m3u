@@ -6,7 +6,7 @@
 <title>Razer Max — Panel de mi catálogo</title>
 <meta name="description" content="Panel privado de Razer Max para importar, ordenar y publicar el catálogo.">
 <meta name="theme-color" content="#000000">
-<link rel="stylesheet" href="styles.css?v=19">
+<link rel="stylesheet" href="styles.css?v=20">
 </head>
 <body>
 
@@ -41,7 +41,7 @@
 <header class="cabecera">
   <div class="contenedor">
     <div class="marca">
-      <img class="logo-r" src="logo.png?v=19" alt="" aria-hidden="true">
+      <img class="logo-r" src="logo.png?v=20" alt="" aria-hidden="true">
       <div class="marca-texto">
         <h1>RAZER MAX</h1>
         <p class="marca-sub">Panel de mi catálogo</p>
@@ -78,7 +78,7 @@
       <span class="numero">1</span>
       <div>
         <h2>Importar tu lista</h2>
-        <p class="ayuda">Elige una forma. Con tu clave TMDb guardada, las destacadas van primero y el resto se completa solo.</p>
+        <p class="ayuda">Tu lista .m3u8 y el JSON de tus series entran aquí igual: por link, archivo o pegando el texto. Se suma sin duplicar y se publica en tu app.</p>
       </div>
       <svg class="icono-seccion" aria-hidden="true"><use href="#i-subir"/></svg>
     </div>
@@ -96,7 +96,7 @@
         </div>
         <label class="campo">
           <span>Link http o https</span>
-          <input type="url" id="link-lista" placeholder="https://ejemplo.com/mi-lista.m3u" autocomplete="off">
+          <input type="url" id="link-lista" placeholder="https://ejemplo.com/mi-lista.m3u o series.json" autocomplete="off">
         </label>
         <button type="button" class="boton principal" id="btn-importar-link">Importar link</button>
       </div>
@@ -107,8 +107,8 @@
           <h3>Desde un archivo</h3>
         </div>
         <label class="campo">
-          <span>Archivo de tu lista</span>
-          <input type="file" id="archivo-lista" accept=".m3u,.m3u8,.cac,.txt">
+          <span>Archivo .m3u, .m3u8 o JSON de series</span>
+          <input type="file" id="archivo-lista" accept=".m3u,.m3u8,.cac,.txt,.json,application/json">
         </label>
         <button type="button" class="boton principal" id="btn-importar-archivo">Importar archivo</button>
       </div>
@@ -119,7 +119,7 @@
           <h3>Pegando el texto</h3>
         </div>
         <label class="campo">
-          <span>Contenido de la lista</span>
+          <span>Contenido de la lista o del JSON</span>
           <textarea id="texto-lista" rows="4" placeholder="#EXTM3U&#10;#EXTINF:-1,Mi película (2024)&#10;https://ejemplo.com/pelicula.mp4"></textarea>
         </label>
         <button type="button" class="boton principal" id="btn-importar-texto">Importar texto</button>
@@ -503,8 +503,8 @@
   </footer>
 </main>
 
-<script src="agrupador.js?v=19"></script>
-<script src="config.js?v=19"></script>
-<script src="panel.js?v=19"></script>
+<script src="agrupador.js?v=20"></script>
+<script src="config.js?v=20"></script>
+<script src="panel.js?v=20"></script>
 </body>
 </html>

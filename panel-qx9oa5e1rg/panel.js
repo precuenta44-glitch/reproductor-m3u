@@ -579,7 +579,7 @@
 
   function nombreLimpio(nombre) {
     return String(nombre || '')
-      .replace(/\.(m3u8\.cac|m3u8|m3u|cac|txt)$/i, '')
+      .replace(/\.(m3u8\.cac|m3u8|m3u|cac|txt|json)$/i, '')
       .trim();
   }
 
@@ -630,6 +630,8 @@
     var entradas = null;
     var nuevas = null;
     var resumenNuevas = null;
+    var esJson = false;
+    var publicarTrasImportar = false;
 
     function progreso(fase, hechas, total) {
       if (fase === 'leyendo') pintarProgresoImportar('Leyendo tu lista…', hechas, total);
@@ -638,7 +640,85 @@
       else if (fase === 'fusionando') pintarProgresoImportar('Sumando a tu catálogo…', hechas, total);
     }
 
+
+    // Fusiona sin duplicar, guarda y avisa. Igual para m3u y
+    // para el JSON de series: lo que ya estaba se completa,
+    // no se repite.
+    function fusionarYGuardar(nuevasFichas, cantidadEntradas, origen) {
+      nuevas = nuevasFichas;
+      resumenNuevas = A.resumen(nuevas);
+      pintarProgresoImportar('Sumando a tu catálogo…', 0, nuevas.length);
+      return A.fusionarFichasEnTandas(estado.fichas, nuevas, progreso)
+        .then(function (fusionadas) {
+          estado.fichas = fusionadas;
+          reconstruirIndice();
+          var nombre = $('nombre-lista').value.trim() || nombreSugerido ||
+            ('Lista del ' + new Date().toLocaleDateString('es-PE'));
+          estado.listas.push({
+            id: origen,
+            nombre: nombre,
+            fecha: new Date().toISOString(),
+            entradas: cantidadEntradas
+          });
+          $('nombre-lista').value = '';
+          mostradas = 50;
+          renderTodo();
+          marcarCambioCatalogo();
+          pintarProgresoImportar('Guardando tu catálogo en este navegador…', 1, 1);
+          return guardarEstado();
+        })
+        .then(function (guardado) {
+          var yaTrabajaba = !!(trabajoTmdb || trabajoTendencias || publicando || secuenciaEnCurso);
+          if (yaTrabajaba) catalogoCambioDuranteTrabajo = true;
+          cantidadAutoAlEmpezar = estado.fichas.length;
+          var tmdbAutomatico = guardado && (yaTrabajaba || arrancarTmdbAutomatico());
+          // JSON de series: si TMDb no va a publicar solo, se
+          // publica completo al terminar de importar.
+          if (esJson && guardado && !tmdbAutomatico) {
+            publicarTrasImportar = true;
+          }
+          var total = A.resumen(estado.fichas);
+          aviso('aviso-importar',
+            (esJson ? 'JSON importado: ' : 'Lista importada: ') +
+            resumenNuevas.peliculas.toLocaleString('es-PE') +
+            ' películas y ' + resumenNuevas.series.toLocaleString('es-PE') + ' series.\n' +
+            'Catálogo total: ' + total.peliculas.toLocaleString('es-PE') + ' películas · ' +
+            total.series.toLocaleString('es-PE') + ' series · ' +
+            total.versiones.toLocaleString('es-PE') + ' versiones.\n' +
+            (guardado
+              ? (tmdbAutomatico
+                ? 'TMDb ya está buscando portadas, fondos sin nombre, logos y tráilers solo, y al terminar publica completo en tu app.'
+                : (publicarTrasImportar
+                  ? 'Publicando el catálogo completo en tu app…'
+                  : (claveTmdb()
+                    ? 'Portadas, fondos, logos y tráilers ya están completos.'
+                    : 'Guarda tu clave TMDb en la sección 4 y la próxima vez busca solo al importar.')))
+              : 'No se pudo guardar aquí. Publica o descarga un respaldo antes de cerrar.'),
+            guardado ? 'ok' : 'error');
+          return true;
+        });
+    }
+
     return Promise.resolve().then(function () {
+      // JSON de series (o catálogo): archivo, link o pegado.
+      if (A.pareceTextoJson(texto)) {
+        esJson = true;
+        pintarProgresoImportar('Leyendo tu JSON…', 0, 1);
+        var origenJson = 'json-' + Date.now().toString(36) + '-' +
+          Math.random().toString(36).slice(2, 7);
+        var leido = A.parsearJsonCatalogo(texto, origenJson);
+        texto = null;
+        if (!leido.ok) {
+          aviso('aviso-importar',
+            leido.motivo === 'muy-grande'
+              ? 'Ese JSON trae demasiadas fichas. Revisa que sea el de tus series.'
+              : 'Ese JSON no trae series con links que pueda leer. Revisa el archivo, el link o el texto pegado.', 'error');
+          return false;
+        }
+        var entradasJson = 0;
+        leido.fichas.forEach(function (f) { entradasJson += A.contarVersiones(f); });
+        return fusionarYGuardar(leido.fichas, entradasJson, origenJson);
+      }
       var validacion = A.validarTextoLista(texto);
       if (!validacion.ok) {
         var mensajes = {
@@ -665,51 +745,7 @@
         pintarProgresoImportar('Agrupando películas y versiones…', 0, entradas.length);
         return A.agruparEnTandas(entradas, { origen: origen }, progreso)
           .then(function (agrupadas) {
-            nuevas = agrupadas;
-            resumenNuevas = A.resumen(nuevas);
-            pintarProgresoImportar('Sumando a tu catálogo…', 0, nuevas.length);
-            return A.fusionarFichasEnTandas(estado.fichas, nuevas, progreso);
-          })
-          .then(function (fusionadas) {
-            estado.fichas = fusionadas;
-            reconstruirIndice();
-            var nombre = $('nombre-lista').value.trim() || nombreSugerido ||
-              ('Lista del ' + new Date().toLocaleDateString('es-PE'));
-            estado.listas.push({
-              id: origen,
-              nombre: nombre,
-              fecha: new Date().toISOString(),
-              entradas: entradas.length
-            });
-            $('nombre-lista').value = '';
-            mostradas = 50;
-            renderTodo();
-            pintarProgresoImportar('Guardando tu catálogo en este navegador…', 1, 1);
-            return guardarEstado();
-          })
-          .then(function (guardado) {
-            // Si TMDb ya trabajaba, no se publica incompleto: queda
-            // marcado y al terminar se completa y publica completo.
-            var yaTrabajaba = !!(trabajoTmdb || trabajoTendencias || publicando || secuenciaEnCurso);
-            if (yaTrabajaba) catalogoCambioDuranteTrabajo = true;
-            cantidadAutoAlEmpezar = estado.fichas.length;
-            var tmdbAutomatico = guardado && (yaTrabajaba || arrancarTmdbAutomatico());
-            var total = A.resumen(estado.fichas);
-            aviso('aviso-importar',
-              'Lista importada: ' + resumenNuevas.peliculas.toLocaleString('es-PE') +
-              ' películas y ' + resumenNuevas.series.toLocaleString('es-PE') + ' series.\n' +
-              'Catálogo total: ' + total.peliculas.toLocaleString('es-PE') + ' películas · ' +
-              total.series.toLocaleString('es-PE') + ' series · ' +
-              total.versiones.toLocaleString('es-PE') + ' versiones.\n' +
-              (guardado
-                ? (tmdbAutomatico
-                  ? 'TMDb ya está buscando portadas, fondos sin nombre, logos y tráilers solo. Puedes seguir en el panel.'
-                  : (claveTmdb()
-                    ? 'Portadas, fondos, logos y tráilers ya están completos.'
-                    : 'Guarda tu clave TMDb en la sección 4 y la próxima vez busca solo al importar.'))
-                : 'No se pudo guardar aquí. Publica o descarga un respaldo antes de cerrar.'),
-              guardado ? 'ok' : 'error');
-            return true;
+            return fusionarYGuardar(agrupadas, entradas.length, origen);
           });
       });
     }).catch(function (error) {
@@ -724,6 +760,10 @@
       ocultarProgresoImportar();
       entradas = null;
       nuevas = null;
+      if (ok && publicarTrasImportar) {
+        publicarTrasImportar = false;
+        publicarSupabase({ automatico: true });
+      }
       return ok;
     });
   }
@@ -793,11 +833,11 @@
       return leerConTope(respuesta);
     }).then(function (texto) {
       importando = false; // procesarTextoLista toma el bloqueo
-      if (!A.validarTextoLista(texto).ok) {
+      if (!A.pareceTextoJson(texto) && !A.validarTextoLista(texto).ok) {
         ocultarProgresoImportar();
         aviso('aviso-importar',
-          'Ese link no devolvió una lista M3U (parece una página web). ' +
-          'Descarga el archivo de la lista y súbelo aquí, o pega su texto.', 'error');
+          'Ese link no devolvió una lista M3U ni un JSON de series (parece una página web). ' +
+          'Descarga el archivo y súbelo aquí, o pega su texto.', 'error');
         return null;
       }
       return procesarTextoLista(texto, 'Lista de ' + (A.hostnameDe(link) || 'link'));
@@ -830,7 +870,7 @@
     if (importando) return;
     var archivo = $('archivo-lista').files[0];
     if (!archivo) {
-      aviso('aviso-importar', 'Primero elige el archivo de tu lista (.m3u, .m3u8 o .m3u8.cac).', 'error');
+      aviso('aviso-importar', 'Primero elige el archivo de tu lista (.m3u, .m3u8, .m3u8.cac o el .json de tus series).', 'error');
       return;
     }
     if (archivo.size > TOPE_LISTA_BYTES) {
