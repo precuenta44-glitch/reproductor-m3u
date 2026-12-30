@@ -741,11 +741,13 @@
             (guardado
               ? (tmdbAutomatico
                 ? 'TMDb ya está buscando portadas, fondos sin nombre, logos y tráilers solo, y al terminar publica completo en tu app.'
-                : (publicarTrasImportar
+                : (ultimoMotivoAutoNoArranca === 'servidor'
+                  ? mensajeServidorCompletando()
+                  : (publicarTrasImportar
                   ? 'Publicando el catálogo completo en tu app…'
                   : (claveTmdb()
                     ? 'Portadas, fondos, logos y tráilers ya están completos.'
-                    : 'Guarda tu clave TMDb en la sección 4 y la próxima vez busca solo al importar.')))
+                    : 'Guarda tu clave TMDb en la sección 4 y la próxima vez busca solo al importar.'))))
               : 'No se pudo guardar aquí. Publica o descarga un respaldo antes de cerrar.'),
             guardado ? 'ok' : 'error');
           return true;
@@ -1849,7 +1851,7 @@
     var arranco = intentarAutoTendenciaAlAbrir();
     if (!arranco &&
         ['ya-semana', 'sin-clave', 'sin-catalogo', 'apagado',
-          'otra-pestana']
+          'otra-pestana', 'servidor']
           .indexOf(ultimoMotivoAutoNoArranca) !== -1) {
       // Ya no hay nada que reintentar; el aviso de la decisión
       // reemplaza al error viejo para que no quede pegado.
@@ -1928,6 +1930,13 @@
       ultimoMotivoAutoNoArranca = 'apagado';
       return false;
     }
+    if (servidorCompletandoSolo()) {
+      // Supabase ya lo hace solo: el panel no arranca encima.
+      ultimoMotivoAutoNoArranca = 'servidor';
+      limpiarErrorAuto();
+      avisoAutomatico(mensajeServidorCompletando(), 'info');
+      return false;
+    }
     if (otraPestanaGuardo) {
       ultimoMotivoAutoNoArranca = 'otra-pestana';
       registrarErrorAuto(crearErrorServicio('otra-pestana', 'el panel'));
@@ -1943,9 +1952,17 @@
       var tendenciasListas = false;
       var tendenciasFallaron = false;
       var falloTrabajo = false;
+      var detenidoPorServidor = false;
       var cadena = Promise.resolve(true);
       plan.forEach(function (paso) {
         cadena = cadena.then(function () {
+          if (detenidoPorServidor) return false;
+          if (servidorCompletandoSolo()) {
+            detenidoPorServidor = true;
+            limpiarErrorAuto();
+            avisoAutomatico(mensajeServidorCompletando(), 'info');
+            return false;
+          }
           if (!autoTendenciaActiva()) {
             falloTrabajo = true;
             return false;
@@ -1961,7 +1978,9 @@
                 automatico: true, interno: true, soloSiCambio: true
               });
             }).then(function (publicado) {
-              if (!publicado) falloTrabajo = true;
+              if (!publicado && ultimaPublicacionOmitidaServidor) {
+                detenidoPorServidor = true;
+              } else if (!publicado) falloTrabajo = true;
               return true;
             });
           }
@@ -1997,7 +2016,9 @@
                 marcarTendenciasSemana();
                 tendenciasListas = false;
               }
-              if (!publicado) falloTrabajo = true;
+              if (!publicado && ultimaPublicacionOmitidaServidor) {
+                detenidoPorServidor = true;
+              } else if (!publicado) falloTrabajo = true;
               if (publicado && paso === 'publicar-final' &&
                   !falloTrabajo) {
                 avisoAutomatico(
@@ -2050,7 +2071,7 @@
 
     vuelta().then(function (ok) {
       secuenciaEnCurso = false;
-      if (ok) {
+      if (ok || servidorCompletandoSolo()) {
         limpiarErrorAuto();
       } else if (autoTendenciaActiva()) {
         // El paso que falló ya registró su error real; aquí solo
@@ -2059,13 +2080,15 @@
       }
     }).catch(function (error) {
       secuenciaEnCurso = false;
-      if (autoTendenciaActiva()) programarReintentoAuto(error);
+      if (servidorCompletandoSolo()) limpiarErrorAuto();
+      else if (autoTendenciaActiva()) programarReintentoAuto(error);
     });
     return true;
   }
 
   function iniciarTrabajoTmdb(modo, automatico, alTerminar) {
     if (trabajoTmdb) return false;
+    if (automatico && servidorCompletandoSolo()) return false;
     if (!claveTmdb()) {
       if (!automatico) {
         aviso('aviso-tmdb', 'Pega tu clave TMDb y toca «Guardar clave».', 'error');
@@ -2468,6 +2491,12 @@
       ultimaSemana = localStorage.getItem(CLAVES.ultimaSemanaAuto) ||
         A.claveSemana(localStorage.getItem(CLAVES.ultimaAutoTendencia) || '');
     } catch (e) { /* sin guardar */ }
+    if (servidorCompletandoSolo()) {
+      ultimoMotivoAutoNoArranca = 'servidor';
+      limpiarErrorAuto();
+      avisoAutomatico(mensajeServidorCompletando(), 'info');
+      return false;
+    }
     var pendientes = claveTmdb() && estado.fichas.length
       ? colaPendienteTmdb('portadas', false).length +
         colaPendienteTmdb('logo-trailer', false).length
@@ -3264,7 +3293,27 @@
    *   y versiones;
    * - nunca queda trabado: timeout y botones siempre se sueltan.
    */
+  // v32: antes de subir NADA se revisa el automático de
+  // Supabase en vivo. Si está completando solo, no se publica
+  // encima (ni a mano ni por tandas): se avisa simple, sin
+  // error 500 y sin reintentos que choquen otra vez.
   function publicarSupabase(opciones) {
+    opciones = (opciones && typeof opciones === 'object' && !opciones.type)
+      ? opciones : {};
+    if (publicando) return Promise.resolve(false);
+    return leerEstadoAutomaticoServidor(true).then(function () {
+      if (servidorCompletandoSolo()) {
+        ultimaPublicacionOmitidaServidor = true;
+        limpiarErrorAuto();
+        aviso('aviso-publicar', mensajeServidorCompletando(), 'info');
+        avisoAutomatico(mensajeServidorCompletando(), 'info');
+        return false;
+      }
+      ultimaPublicacionOmitidaServidor = false;
+      return publicarSupabaseInterno(opciones);
+    });
+  }
+  function publicarSupabaseInterno(opciones) {
     opciones = (opciones && typeof opciones === 'object' && !opciones.type)
       ? opciones : {};
     if (publicando) return Promise.resolve(false);
@@ -3547,32 +3596,88 @@
     return { 'apikey': datos.anon,
       'Authorization': 'Bearer ' + datos.anon };
   }
-  function pintarEstadoAutomaticoServidor() {
+  // v32: estado del automático de Supabase. Mientras trabaja, el
+  // panel no publica ni arranca su automático local encima: eso
+  // chocaba con las tandas del servidor y salía error 500.
+  var estadoAutomaticoServidor = null;
+  var estadoAutomaticoServidorEn = 0;
+  var promesaEstadoAutomaticoServidor = null;
+  var ultimaPublicacionOmitidaServidor = false;
+  function servidorCompletandoSolo() {
+    return A.automaticoServidorTrabajando(estadoAutomaticoServidor);
+  }
+  function mensajeServidorCompletando() {
+    var faltan = estadoAutomaticoServidor
+      ? Number(estadoAutomaticoServidor.faltan || 0) : 0;
+    return 'Supabase está completando solo' +
+      (faltan > 0
+        ? ' (faltan ' + faltan.toLocaleString('es-PE') + ' fichas)'
+        : '') +
+      '. No publico encima para no chocar: puedes cerrar el panel.';
+  }
+  function registrarEstadoAutomaticoServidor(e) {
+    var estaba = servidorCompletandoSolo();
+    estadoAutomaticoServidor = e || null;
+    estadoAutomaticoServidorEn = Date.now();
     var caja = $('estado-automatico-servidor');
-    if (!caja) return Promise.resolve(false);
-    var datos = datosSupabase();
-    var valida = A.validarConexionSupabase(datos.url, datos.anon);
-    if (!valida.ok) { caja.textContent = ''; return Promise.resolve(false); }
-    return fetchConTimeout(valida.url +
-      '/rest/v1/completado_estado?id=eq.1&select=' +
-      encodeURIComponent('pendiente,faltan,hechas,mensaje,actualizado'),
-      { headers: cabecerasSupabase(datos) }, 15000, 'Supabase'
-    ).then(function (r) {
-      if (!r.ok) throw new Error('sin-estado');
-      return r.json();
-    }).then(function (filas) {
-      var e = filas && filas[0];
+    if (caja) {
       caja.textContent = e
         ? (e.mensaje || (e.pendiente
             ? 'Completando solo, sin el panel: faltan ' +
               Number(e.faltan || 0).toLocaleString('es-PE') + ' fichas.'
             : 'Listo: todo completado y publicado solo, sin el panel.'))
         : 'Todavía no activado: sigue «Activarlo una sola vez».';
-      return !!e;
+    }
+    if (servidorCompletandoSolo()) {
+      // Fuera reintentos y error viejo (el 500): no hay nada que
+      // reintentar desde el panel mientras el servidor trabaja.
+      limpiarErrorAuto();
+      if (secuenciaEnCurso ||
+          (trabajoTmdb && trabajoTmdb.automatico)) {
+        detenerAutomatico();
+      }
+      avisoAutomatico(mensajeServidorCompletando(), 'info');
+    }
+    return estaba;
+  }
+  function leerEstadoAutomaticoServidor(forzar) {
+    if (!forzar && estadoAutomaticoServidorEn &&
+        Date.now() - estadoAutomaticoServidorEn < 30000) {
+      return Promise.resolve(estadoAutomaticoServidor);
+    }
+    if (promesaEstadoAutomaticoServidor) {
+      return promesaEstadoAutomaticoServidor;
+    }
+    var datos = datosSupabase();
+    var valida = A.validarConexionSupabase(datos.url, datos.anon);
+    if (!valida.ok) return Promise.resolve(null);
+    promesaEstadoAutomaticoServidor = fetchConTimeout(valida.url +
+      '/rest/v1/completado_estado?id=eq.1&select=' +
+      encodeURIComponent(
+        'pendiente,faltan,hechas,mensaje,actualizado,en_curso'),
+      { headers: cabecerasSupabase(datos) }, 15000, 'Supabase'
+    ).then(function (r) {
+      if (!r.ok) throw new Error('sin-estado');
+      return r.json();
+    }).then(function (filas) {
+      promesaEstadoAutomaticoServidor = null;
+      var e = (filas && filas[0]) || null;
+      registrarEstadoAutomaticoServidor(e);
+      return e;
     }).catch(function () {
-      caja.textContent =
-        'Todavía no activado: sigue «Activarlo una sola vez».';
-      return false;
+      promesaEstadoAutomaticoServidor = null;
+      // Sin tabla/estado (todavía no activado) no se bloquea el
+      // panel: sigue como antes.
+      if (!estadoAutomaticoServidorEn) {
+        registrarEstadoAutomaticoServidor(null);
+      }
+      return estadoAutomaticoServidor;
+    });
+    return promesaEstadoAutomaticoServidor;
+  }
+  function pintarEstadoAutomaticoServidor() {
+    return leerEstadoAutomaticoServidor(false).then(function () {
+      return servidorCompletandoSolo();
     });
   }
   function sincronizarCompletadoServidor() {
@@ -3743,7 +3848,9 @@
       aviso('aviso-tmdb',
         arranco
           ? 'Clave guardada. Todo se está actualizando solo.'
-          : 'Clave guardada en este navegador. Al importar tu lista, TMDb buscará solo.',
+          : (ultimoMotivoAutoNoArranca === 'servidor'
+            ? 'Clave guardada. ' + mensajeServidorCompletando()
+            : 'Clave guardada en este navegador. Al importar tu lista, TMDb buscará solo.'),
         'ok');
     });
     $('btn-borrar-clave').addEventListener('click', function () {
@@ -3798,8 +3905,10 @@
       publicarSupabase({}).then(function (ok) {
         aviso('aviso-manual', ok
           ? 'Listo: publicado. Tus destacadas a mano salen primero en la app.'
-          : 'No se publicó. Revisa el aviso de la sección 6 e inténtalo otra vez.',
-          ok ? 'ok' : 'error');
+          : (ultimaPublicacionOmitidaServidor
+            ? mensajeServidorCompletando()
+            : 'No se publicó. Revisa el aviso de la sección 6 e inténtalo otra vez.'),
+          ok ? 'ok' : (ultimaPublicacionOmitidaServidor ? 'info' : 'error'));
       });
     });
 
@@ -3898,6 +4007,21 @@
       || configPanel.supabaseAnonKey || '';
     pintarEstadoClave();
     pintarInterruptorAuto();
+    var vigilanciaServidor = setInterval(function () {
+      var estaba = servidorCompletandoSolo();
+      leerEstadoAutomaticoServidor(true).then(function () {
+        if (estaba && !servidorCompletandoSolo() &&
+            !secuenciaEnCurso && !trabajoTmdb && !publicando &&
+            !importando) {
+          sincronizarCompletadoServidor().then(function () {
+            intentarAutoTendenciaAlAbrir();
+          });
+        }
+      });
+    }, 60000);
+    if (vigilanciaServidor && vigilanciaServidor.unref) {
+      vigilanciaServidor.unref();
+    }
     pintarEstadoSesion();
     mostrarDatosApp();
 
@@ -3927,17 +4051,21 @@
           : 'Tu trabajo se guarda solo en este navegador.') + '</span>';
       }
       renderTodo();
-      sincronizarCompletadoServidor().then(function () {
-        pintarEstadoAutomaticoServidor();
-        intentarAutoTendenciaAlAbrir();
+      leerEstadoAutomaticoServidor(true).then(function () {
+        if (servidorCompletandoSolo()) return null;
+        return sincronizarCompletadoServidor().then(function () {
+          intentarAutoTendenciaAlAbrir();
+        });
       });
     }).catch(function () {
       $('estado-guardado').innerHTML = icono('alerta') +
         '<span>Este navegador no guarda el trabajo. Descarga un respaldo en la sección 6.</span>';
       renderTodo();
-      sincronizarCompletadoServidor().then(function () {
-        pintarEstadoAutomaticoServidor();
-        intentarAutoTendenciaAlAbrir();
+      leerEstadoAutomaticoServidor(true).then(function () {
+        if (servidorCompletandoSolo()) return null;
+        return sincronizarCompletadoServidor().then(function () {
+          intentarAutoTendenciaAlAbrir();
+        });
       });
     });
   }

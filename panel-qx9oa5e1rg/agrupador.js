@@ -1531,6 +1531,27 @@
       !ficha.logo || !ficha.fondoSinTexto || !ficha.trailer;
   }
 
+  // v32: mientras Supabase completa solo, el panel NO publica ni
+  // arranca su automático local encima (eso chocaba y daba 500).
+  // «Trabajando» = una tanda en curso reciente, o pendiente con
+  // avance reciente (el cron corre cada 15 min). Si el estado
+  // quedó viejo (>45 min sin actualizar), no bloquea para siempre.
+  function automaticoServidorTrabajando(estadoServidor, ahoraMs) {
+    if (!estadoServidor) return false;
+    var ahora = Number(ahoraMs) || Date.now();
+    var enCurso = estadoServidor.en_curso
+      ? new Date(estadoServidor.en_curso).getTime() : NaN;
+    if (isFinite(enCurso) && ahora - enCurso < 15 * 60 * 1000) {
+      return true;
+    }
+    if (!estadoServidor.pendiente) return false;
+    if (!(Number(estadoServidor.faltan) > 0)) return false;
+    var actualizado = estadoServidor.actualizado
+      ? new Date(estadoServidor.actualizado).getTime() : NaN;
+    if (!isFinite(actualizado)) return true;
+    return ahora - actualizado < 45 * 60 * 1000;
+  }
+
   // v31: trae al panel lo que completó Supabase solo, sin pisar
   // nada local: solo rellena lo que falta o cambia la imagen de
   // la lista m3u por la de TMDb (la m3u queda de respaldo).
@@ -3765,6 +3786,7 @@
     guardarRespaldoM3u: guardarRespaldoM3u,
     pendienteTMDb: pendienteTMDb,
     pendienteCompletarServidor: pendienteCompletarServidor,
+    automaticoServidorTrabajando: automaticoServidorTrabajando,
     fusionarCompletadoServidor: fusionarCompletadoServidor,
     similitudTitulos: similitudTitulos
   };
