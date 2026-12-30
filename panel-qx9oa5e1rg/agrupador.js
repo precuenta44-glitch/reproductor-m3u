@@ -1710,10 +1710,19 @@
    * las destacadas en orden de puesto (puesto 1 primero).
    */
   function crearTendenciasJson(fichas, semana, fecha) {
+    var fechaUso = fecha instanceof Date ? fecha : new Date();
+    var anioUso = fechaUso.getFullYear();
+    var mesUso = anioUso + '-' +
+      String(fechaUso.getMonth() + 1).padStart(2, '0');
     function lista(tipo) {
       var vistas = new Set();
       return (fichas || [])
         .filter(function (f) {
+          // v5.7: películas solo de este año; series populares
+          // de este mes (el mes va en el archivo y en cada serie).
+          if (tipo === 'pelicula' && f.anio && Number(f.anio) !== anioUso) {
+            return false;
+          }
           return (f.tipo === 'serie' ? 'serie' : 'pelicula') === tipo &&
             f.tendencia != null && esReproducible(f);
         })
@@ -1736,13 +1745,15 @@
             fondo: f.fondo || '',
             trailer: f.trailer || '',
             portada: f.portada || '',
+            mes: tipo === 'serie' ? mesUso : undefined,
             id: f.id || ''
           };
         });
     }
     return {
-      semana: semana || claveSemana(fecha || new Date()),
-      actualizado: (fecha instanceof Date ? fecha : new Date()).toISOString(),
+      semana: semana || claveSemana(fechaUso),
+      mes: mesUso,
+      actualizado: fechaUso.toISOString(),
       peliculas: lista('pelicula'),
       series: lista('serie')
     };
