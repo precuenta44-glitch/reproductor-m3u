@@ -6,7 +6,7 @@
 <title>Razer Max — Panel de mi catálogo</title>
 <meta name="description" content="Panel privado de Razer Max para importar, ordenar y publicar el catálogo.">
 <meta name="theme-color" content="#000000">
-<link rel="stylesheet" href="styles.css?v=10">
+<link rel="stylesheet" href="styles.css?v=11">
 </head>
 <body>
 
@@ -41,7 +41,7 @@
 <header class="cabecera">
   <div class="contenedor">
     <div class="marca">
-      <img class="logo-r" src="logo.png?v=10" alt="" aria-hidden="true">
+      <img class="logo-r" src="logo.png?v=11" alt="" aria-hidden="true">
       <div class="marca-texto">
         <h1>RAZER MAX</h1>
         <p class="marca-sub">Panel de mi catálogo</p>
@@ -66,6 +66,7 @@
       </div>
     </div>
     <p id="estado-guardado" class="estado-guardado"></p>
+    <div id="aviso-automatico" class="aviso" role="status" aria-live="polite"></div>
   </div>
 </header>
 
@@ -290,7 +291,7 @@
       <span class="numero">4</span>
       <div>
         <h2>Portadas, fondos, logos y tráilers</h2>
-        <p class="ayuda">Guarda tu clave una vez: al importar, TMDb trabaja solo y rápido.</p>
+        <p class="ayuda">Guarda tu clave una vez: TMDb trabaja solo, y al abrir el panel las destacadas en tendencia se actualizan y publican solas una vez al día.</p>
       </div>
       <svg class="icono-seccion" aria-hidden="true"><use href="#i-brillo"/></svg>
     </div>
@@ -305,6 +306,11 @@
         <button type="button" class="boton discreto" id="btn-borrar-clave">Borrar clave</button>
       </div>
       <p id="estado-clave" class="conteo"></p>
+      <label class="campo-check">
+        <input type="checkbox" id="auto-tendencia" checked>
+        <span>Actualizar destacadas y publicar solo al abrir el panel (una vez al día)</span>
+      </label>
+      <p class="ayuda">Con tu clave guardada y tu catálogo cargado, al abrir el panel las películas y series en tendencia quedan destacadas con su logo y su portada/fondo sin nombre, y el catálogo se publica solo en la app. Apágalo si prefieres hacerlo a mano.</p>
     </div>
 
     <div class="bloque bloque-accion">
@@ -434,8 +440,8 @@
   </footer>
 </main>
 
-<script src="agrupador.js?v=10"></script>
-<script src="config.js?v=10"></script>
-<script src="panel.js?v=10"></script>
+<script src="agrupador.js?v=11"></script>
+<script src="config.js?v=11"></script>
+<script src="panel.js?v=11"></script>
 </body>
 </html>

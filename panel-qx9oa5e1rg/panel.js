@@ -34,7 +34,9 @@
     supabaseUrl: 'panel-m3u.supabase-url',
     supabaseAnon: 'panel-m3u.supabase-anon',
     cacheTmdb: 'panel-m3u.cache-tmdb',
-    seccion: 'panel-m3u.seccion'
+    seccion: 'panel-m3u.seccion',
+    autoTendencia: 'panel-m3u.auto-tendencia',
+    ultimaAutoTendencia: 'panel-m3u.ultima-auto-tendencia'
   };
 
   function $(id) { return document.getElementById(id); }
@@ -1151,17 +1153,19 @@
 
   // Arranque solo tras importar (o al guardar la clave): primero las
   // fichas sin TMDb; si ya tienen, completa fondo sin texto,
-  // logo y tráiler que falten.
-  // Publicar sigue siendo manual en la sección 6.
+  // logo y tráiler que falten. Al terminar, destacadas de tendencia
+  // y publicación solas si el interruptor está encendido.
   function arrancarTmdbAutomatico() {
     if (trabajoTmdb || !claveTmdb() || !estado.fichas.length) return false;
+    if (autoTendenciaActiva()) autoPublicarAlTerminarTmdb = true;
     if (colaPendienteTmdb('portadas', false).length) {
-      return iniciarTrabajoTmdb('portadas', true);
+      if (iniciarTrabajoTmdb('portadas', true)) return true;
+    } else if (colaPendienteTmdb('logo-trailer', false).length) {
+      if (iniciarTrabajoTmdb('logo-trailer', true)) return true;
     }
-    if (colaPendienteTmdb('logo-trailer', false).length) {
-      return iniciarTrabajoTmdb('logo-trailer', true);
-    }
-    actualizarDestacadasTendencia({ automatico: true });
+    var publicar = autoPublicarAlTerminarTmdb;
+    autoPublicarAlTerminarTmdb = false;
+    actualizarDestacadasTendencia({ automatico: true, publicar: publicar });
     return true;
   }
 
@@ -1371,8 +1375,13 @@
         '\nAhora publica en la sección 6.';
       terminar(mensajeFinal, 'ok');
       // Con fondo/logo ya completos, las destacadas se actualizan
-      // solas con lo más visto en TMDb.
-      actualizarDestacadasTendencia({ automatico: true, mensajePrevio: mensajeFinal });
+      // solas con lo más visto en TMDb y, si venía del arranque
+      // automático, el catálogo se publica solo.
+      var publicar = autoPublicarAlTerminarTmdb;
+      autoPublicarAlTerminarTmdb = false;
+      actualizarDestacadasTendencia({
+        automatico: true, mensajePrevio: mensajeFinal, publicar: publicar
+      });
     });
     return true;
   }
@@ -1380,6 +1389,58 @@
   /* -------- Destacadas: lo más visto ahora en TMDb -------- */
 
   var trabajoTendencias = false;
+  var autoPublicarAlTerminarTmdb = false;
+
+  function autoTendenciaActiva() {
+    try { return localStorage.getItem(CLAVES.autoTendencia) !== '0'; }
+    catch (e) { return true; }
+  }
+
+  function pintarInterruptorAuto() {
+    var interruptor = $('auto-tendencia');
+    if (interruptor) interruptor.checked = autoTendenciaActiva();
+  }
+
+  function hoyLocal() {
+    var d = new Date();
+    function dos(n) { return (n < 10 ? '0' : '') + n; }
+    return d.getFullYear() + '-' + dos(d.getMonth() + 1) + '-' + dos(d.getDate());
+  }
+
+  function avisoAutomatico(mensaje, tipo) {
+    aviso('aviso-automatico', mensaje, tipo);
+    if (mensaje) aviso('aviso-tmdb', mensaje, tipo);
+  }
+
+  /*
+   * Al abrir el panel: si el interruptor está encendido, la clave
+   * TMDb ya está guardada y hay catálogo, las destacadas en
+   * tendencia (logo + portada/fondo sin nombre) se actualizan y
+   * el catálogo se publica solo, máximo una vez al día.
+   */
+  function intentarAutoTendenciaAlAbrir() {
+    var ultima = null;
+    try { ultima = localStorage.getItem(CLAVES.ultimaAutoTendencia); } catch (e) { /* sin guardar */ }
+    var decision = A.decisionAutoTendencia({
+      activa: autoTendenciaActiva(),
+      tieneClave: !!claveTmdb(),
+      cantidadFichas: estado.fichas.length,
+      ultimaFecha: ultima,
+      hoy: hoyLocal()
+    });
+    if (!decision.hacer) {
+      var mensajes = {
+        'apagado': 'Actualización automática apagada. Puedes encenderla en la sección 4.',
+        'sin-clave': 'Para que las destacadas se actualicen solas, guarda tu clave TMDb una vez en la sección 4.',
+        'sin-catalogo': 'Para que las destacadas se actualicen solas, importa tu lista una vez en la sección 1.',
+        'ya-hoy': 'Las destacadas en tendencia ya se actualizaron y publicaron hoy solas.'
+      };
+      avisoAutomatico(mensajes[decision.motivo], 'info');
+      return false;
+    }
+    avisoAutomatico('Actualizando solas las destacadas en tendencia y publicando en tu app…', 'info');
+    return arrancarTmdbAutomatico();
+  }
 
   // trending de la semana, 3 páginas por tipo (60 películas y 60
   // series): más chance de que algo de su catálogo esté adentro.
@@ -1494,7 +1555,8 @@
       } else if (!r.destacadas) {
         mensaje = previo + r.coincidencias + ' de tu catálogo están en tendencia, ' +
           'pero ninguna tiene todavía logo y fondo sin nombre, así que ninguna ' +
-          'quedó destacada. Toca «Buscar fondo, logo y tráiler que faltan» y vuelve a intentar.';
+          'quedó destacada.' +
+          (opciones.publicar ? '' : ' Toca «Buscar fondo, logo y tráiler que faltan» y vuelve a intentar.');
       } else {
         mensaje = previo + 'Destacadas con lo más visto en TMDb: ' + r.destacadas +
           ' (' + r.peliculas + ' películas · ' + r.series + ' series), ' +
@@ -1502,17 +1564,30 @@
           (r.sinLogoOFondo
             ? ' ' + r.sinLogoOFondo + ' en tendencia quedaron fuera por no tener logo o fondo sin nombre.'
             : '') +
-          '\nAhora publica en la sección 6.';
+          (opciones.publicar ? '' : '\nAhora publica en la sección 6.');
       }
       if (errores) mensaje += '\n' + errores + ' con error al completar: puedes reintentar.';
       aviso('aviso-tmdb', mensaje, r.destacadas ? 'ok' : 'info');
-      return true;
+      if (!opciones.publicar) {
+        if (opciones.automatico) aviso('aviso-automatico', mensaje, r.destacadas ? 'ok' : 'info');
+        return true;
+      }
+      // Arranque automático: publicar solo y marcar el día solo si
+      // la publicación salió bien (si falla, reintenta al reabrir).
+      return publicarSupabase({ automatico: true, mensajePrevio: mensaje })
+        .then(function (publicado) {
+          if (publicado) {
+            try { localStorage.setItem(CLAVES.ultimaAutoTendencia, hoyLocal()); }
+            catch (e) { /* sin guardar */ }
+          }
+          return publicado;
+        });
     }).catch(function (error) {
-      aviso('aviso-tmdb',
-        error.codigo === 'clave-mala'
-          ? 'TMDb rechazó la clave. Revisa que la pegaste completa, sin espacios, y vuelve a guardarla.'
-          : 'No pude consultar lo más visto en TMDb (revisa tu internet). Tus destacadas quedaron como estaban.',
-        'error');
+      var mensajeError = error.codigo === 'clave-mala'
+        ? 'TMDb rechazó la clave. Revisa que la pegaste completa, sin espacios, y vuelve a guardarla.'
+        : 'No pude consultar lo más visto en TMDb (revisa tu internet). Tus destacadas quedaron como estaban.';
+      if (opciones.publicar) avisoAutomatico(mensajeError, 'error');
+      else aviso('aviso-tmdb', mensajeError, 'error');
       return false;
     }).then(function (ok) {
       trabajoTendencias = false;
@@ -1815,19 +1890,30 @@
       'Cabeceras: apikey: <clave anon> · Authorization: Bearer <clave anon>';
   }
 
-  function publicarSupabase() {
+  var publicando = false;
+
+  function publicarSupabase(opciones) {
+    opciones = (opciones && typeof opciones === 'object' && !opciones.type)
+      ? opciones : {};
+    if (publicando) return Promise.resolve(false);
     var datos = datosSupabase();
     if (!/^https?:\/\//i.test(datos.url) || !datos.anon) {
-      aviso('aviso-publicar',
-        'Faltan la URL o la clave anon de Supabase.', 'error');
-      return;
+      var faltaConexion = 'Faltan la URL o la clave anon de Supabase.';
+      if (opciones.automatico) avisoAutomatico(faltaConexion, 'error');
+      aviso('aviso-publicar', faltaConexion, 'error');
+      return Promise.resolve(false);
     }
     if (!estado.fichas.length) {
-      aviso('aviso-publicar', 'Todavía no hay fichas para publicar. Importa tu lista en la sección 1.', 'error');
-      return;
+      var sinFichas = 'Todavía no hay fichas para publicar. Importa tu lista en la sección 1.';
+      if (opciones.automatico) avisoAutomatico(sinFichas, 'info');
+      aviso('aviso-publicar', sinFichas, 'error');
+      return Promise.resolve(false);
     }
-    localStorage.setItem(CLAVES.supabaseUrl, datos.url);
-    localStorage.setItem(CLAVES.supabaseAnon, datos.anon);
+    publicando = true;
+    try {
+      localStorage.setItem(CLAVES.supabaseUrl, datos.url);
+      localStorage.setItem(CLAVES.supabaseAnon, datos.anon);
+    } catch (e) { /* sin guardar */ }
 
     var catalogo = A.crearCatalogo(estado.fichas);
     var boton = $('btn-publicar');
@@ -1835,7 +1921,7 @@
     boton.textContent = 'Publicando…';
     aviso('aviso-publicar', 'Subiendo el catálogo a Supabase…', 'info');
 
-    fetch(datos.url + '/rest/v1/catalogo?on_conflict=id', {
+    return fetch(datos.url + '/rest/v1/catalogo?on_conflict=id', {
       method: 'POST',
       headers: {
         'apikey': datos.anon,
@@ -1859,19 +1945,28 @@
       var conLogo = catalogo.fichas.filter(function (f) { return f.logo; }).length;
       var conTrailer = catalogo.fichas.filter(function (f) { return f.trailer; }).length;
       var resumenPublicado = A.resumen(estado.fichas);
-      aviso('aviso-publicar',
+      var mensaje = (opciones.mensajePrevio ? opciones.mensajePrevio + '\n' : '') +
         'Actualizado desde el panel. ' + catalogo.fichas.length + ' fichas publicadas: ' +
         resumenPublicado.peliculas.toLocaleString('es-PE') + ' películas y ' +
         resumenPublicado.series.toLocaleString('es-PE') + ' series, ' +
         conLogo + ' con logo y ' + conTrailer + ' con tráiler.\n' +
-        'Tu app ya lo descarga sola al abrir.',
-        'ok');
+        'Tu app ya lo descarga sola al abrir.';
+      aviso('aviso-publicar', mensaje, 'ok');
+      if (opciones.automatico) avisoAutomatico(mensaje, 'ok');
+      return true;
     }).catch(function (error) {
-      aviso('aviso-publicar',
-        'No se pudo publicar. Revisa tu internet e inténtalo otra vez.\nDetalle: ' + error.message, 'error');
-    }).then(function () {
+      var mensaje = 'No se pudo publicar. Revisa tu internet e inténtalo otra vez.\nDetalle: ' + error.message;
+      aviso('aviso-publicar', mensaje, 'error');
+      if (opciones.automatico) {
+        avisoAutomatico('Las destacadas se actualizaron, pero no pude publicar solo. ' +
+          'Revisa tu internet y reabre el panel, o publica en la sección 6.', 'error');
+      }
+      return false;
+    }).then(function (ok) {
+      publicando = false;
       boton.disabled = false;
       boton.innerHTML = icono('publicar') + 'Publicar catálogo ahora';
+      return ok;
     });
   }
 
@@ -1985,6 +2080,18 @@
       }
       actualizarDestacadasTendencia({});
     });
+    $('auto-tendencia').addEventListener('change', function () {
+      var encendido = $('auto-tendencia').checked;
+      try { localStorage.setItem(CLAVES.autoTendencia, encendido ? '1' : '0'); }
+      catch (e) { /* sin guardar */ }
+      if (encendido) {
+        avisoAutomatico('Actualización automática encendida.', 'ok');
+        intentarAutoTendenciaAlAbrir();
+      } else {
+        autoPublicarAlTerminarTmdb = false;
+        avisoAutomatico('Actualización automática apagada. Las destacadas y la publicación quedan a mano.', 'info');
+      }
+    });
     $('btn-tmdb-pausa').addEventListener('click', alternarPausaTmdb);
     $('btn-tmdb-pausa-mini').addEventListener('click', alternarPausaTmdb);
 
@@ -2054,6 +2161,7 @@
     $('supabase-anon').value = localStorage.getItem(CLAVES.supabaseAnon)
       || configPanel.supabaseAnonKey || '';
     pintarEstadoClave();
+    pintarInterruptorAuto();
     mostrarDatosApp();
     cargarConfigOpcional();
 
@@ -2075,10 +2183,12 @@
           : 'Tu trabajo se guarda solo en este navegador.') + '</span>';
       }
       renderTodo();
+      intentarAutoTendenciaAlAbrir();
     }).catch(function () {
       $('estado-guardado').innerHTML = icono('alerta') +
         '<span>Este navegador no guarda el trabajo. Descarga un respaldo en la sección 6.</span>';
       renderTodo();
+      intentarAutoTendenciaAlAbrir();
     });
   }
 

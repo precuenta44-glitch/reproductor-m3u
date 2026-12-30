@@ -1345,6 +1345,25 @@
     return r;
   }
 
+  /*
+   * decisionAutoTendencia({ activa, tieneClave, cantidadFichas,
+   *                         ultimaFecha, hoy })
+   * Al abrir el panel, las destacadas de tendencia se actualizan y
+   * se publican solas como máximo una vez al día. Función pura para
+   * poder probarla sin navegador ni red.
+   */
+  function decisionAutoTendencia(opciones) {
+    opciones = opciones || {};
+    if (opciones.activa === false) return { hacer: false, motivo: 'apagado' };
+    if (!opciones.tieneClave) return { hacer: false, motivo: 'sin-clave' };
+    if (!opciones.cantidadFichas) return { hacer: false, motivo: 'sin-catalogo' };
+    if (opciones.ultimaFecha && opciones.hoy &&
+        opciones.ultimaFecha === opciones.hoy) {
+      return { hacer: false, motivo: 'ya-hoy' };
+    }
+    return { hacer: true, motivo: 'toca' };
+  }
+
   /* ------------------------------------------------------------------ */
   /* TMDb: ayudas puras (la búsqueda con fetch vive en panel.js)         */
   /* ------------------------------------------------------------------ */
@@ -1615,7 +1634,8 @@
     datosDesdeTMDb: datosDesdeTMDb,
     elegibleDestacadaTendencia: elegibleDestacadaTendencia,
     recalcularDestacada: recalcularDestacada,
-    aplicarTendenciasTMDb: aplicarTendenciasTMDb
+    aplicarTendenciasTMDb: aplicarTendenciasTMDb,
+    decisionAutoTendencia: decisionAutoTendencia
   };
 
   if (typeof module !== 'undefined' && module.exports) {

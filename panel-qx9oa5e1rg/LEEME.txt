@@ -58,7 +58,13 @@ CÓMO SE USA, PASO A PASO
    y fondo sin nombre. Si ninguna de tu catálogo está en
    tendencia, te avisa y no marca ninguna al azar. Tus
    destacadas manuales (botón Destacar) no se tocan.
-   Después publica en el paso 6.
+   AUTOMÁTICO: con tu clave guardada y tu catálogo cargado,
+   cada vez que abras el panel las destacadas en tendencia
+   se actualizan solas (con su logo y su portada/fondo sin
+   nombre, como Avengers) y el catálogo se publica solo en
+   tu app, máximo una vez al día. No tienes que tocar
+   botones. Si quieres apagarlo, desmarca el interruptor
+   de actualización automática en esta sección 4.
    Ojo: TMDb no tiene logo ni tráiler de todas. En esas, la
    app muestra el nombre en texto y puedes pegar los links
    a mano en el paso 3. El resumen te dice cuántas van con
@@ -73,8 +79,10 @@ CÓMO SE USA, PASO A PASO
    Tu proyecto Supabase YA está creado y conectado: no tienes
    que pegar ningún dato. La sección 6 ya sale con los datos
    puestos y tu app ya viene conectada al mismo proyecto.
-   Solo toca "Publicar catálogo ahora" y tu app lo descarga
-   sola al abrir. (También puedes descargar catalogo.json
+   Normalmente no tocas nada: al abrir el panel se publica
+   solo una vez al día con las destacadas en tendencia.
+   Si quieres publicar ya, toca "Publicar catálogo ahora"
+   y tu app lo descarga sola al abrir. (También puedes descargar catalogo.json
    como archivo de respaldo.)
 
 OJO, IMPORTANTE
