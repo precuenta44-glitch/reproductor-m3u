@@ -6,7 +6,7 @@
 <title>Razer Max — Panel de mi catálogo</title>
 <meta name="description" content="Panel privado de Razer Max para importar, ordenar y publicar el catálogo.">
 <meta name="theme-color" content="#000000">
-<link rel="stylesheet" href="styles.css?v=30">
+<link rel="stylesheet" href="styles.css?v=31">
 </head>
 <body>
 
@@ -41,7 +41,7 @@
 <header class="cabecera">
   <div class="contenedor">
     <div class="marca">
-      <img class="logo-r" src="logo.png?v=30" alt="" aria-hidden="true">
+      <img class="logo-r" src="logo.png?v=31" alt="" aria-hidden="true">
       <div class="marca-texto">
         <h1>RAZER MAX</h1>
         <p class="marca-sub">Mi panel · simple y en orden</p>
@@ -441,6 +441,16 @@
         <svg class="icono" aria-hidden="true"><use href="#i-publicar"/></svg>Publicar en mi app
       </button>
 
+      <div class="bloque bloque-automatico">
+        <h3>Sin dejar el panel abierto</h3>
+        <p class="ayuda">Supabase completa solo las portadas, fondos sin nombre, logos y tráilers que faltan, y los publica en tu app por tandas. Puedes cerrar el panel y usar otras aplicaciones.</p>
+        <p id="estado-automatico-servidor" class="conteo" aria-live="polite">Revisando el automático…</p>
+        <details class="opcional">
+          <summary>Activarlo una sola vez</summary>
+          <p class="ayuda">1. En Supabase, Edge Functions, crea «completar-catalogo» con el archivo del código fuente. 2. En Secrets pon tu clave TMDb y una clave inventada. 3. Corre supabase-automatico.sql en el SQL Editor. Después ya no haces nada: trabaja solo cada 15 minutos y cuida tus 5 GB gratis.</p>
+        </details>
+      </div>
+
       <details class="opcional">
         <summary>Avanzado: no tocar</summary>
       <div class="grilla-campos conexion-campos">
@@ -525,12 +535,12 @@
   </section>
 
   <footer class="pie">
-    <p>Razer Max · Panel privado de Erick · v30</p>
+    <p>Razer Max · Panel privado de Erick · v31</p>
   </footer>
 </main>
 
-<script src="agrupador.js?v=30"></script>
-<script src="config.js?v=30"></script>
-<script src="panel.js?v=30"></script>
+<script src="agrupador.js?v=31"></script>
+<script src="config.js?v=31"></script>
+<script src="panel.js?v=31"></script>
 </body>
 </html>

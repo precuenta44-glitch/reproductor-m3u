@@ -1522,6 +1522,71 @@
         !ficha._busquedaCompletaV27) return true;
     return !ficha._sinCoincidencia && !ficha._tmdbRevisado;
   }
+  // v31: ¿le falta algo que el automático de Supabase debe
+  // buscar sin el panel abierto? Con rev=1 ya se buscó completo
+  // (todos los idiomas) y no se repite, aunque no haya logo.
+  function pendienteCompletarServidor(ficha) {
+    if (!ficha || ficha.rev) return false;
+    return !ficha.tmdb_id || !esImagenTMDb(ficha.portada) ||
+      !ficha.logo || !ficha.fondoSinTexto || !ficha.trailer;
+  }
+
+  // v31: trae al panel lo que completó Supabase solo, sin pisar
+  // nada local: solo rellena lo que falta o cambia la imagen de
+  // la lista m3u por la de TMDb (la m3u queda de respaldo).
+  // Devuelve cuántas fichas cambiaron.
+  function fusionarCompletadoServidor(locales, publicadas) {
+    var porId = new Map();
+    var porClave = new Map();
+    (publicadas || []).forEach(function (f) {
+      if (!f) return;
+      if (f.id) porId.set(f.id, f);
+      porClave.set((f.tipo || 'pelicula') + '|' +
+        claveTitulo(f.titulo) + '|' + (f.anio || ''), f);
+    });
+    var cambiadas = 0;
+    (locales || []).forEach(function (f) {
+      var s = (f.id && porId.get(f.id)) || porClave.get(
+        (f.tipo || 'pelicula') + '|' + claveTitulo(f.titulo) +
+        '|' + (f.anio || ''));
+      if (!s) return;
+      var antes = JSON.stringify([f.tmdb_id, f.portada, f.fondo,
+        f.logo, f.trailer, f.sinopsis, f._fondoSinTextoTmdb]);
+      if (!f.tmdb_id && s.tmdb_id) f.tmdb_id = s.tmdb_id;
+      if (esImagenTMDb(s.portada) && !esImagenTMDb(f.portada) &&
+          !f._portadaManual) guardarRespaldoM3u(f, 'portada', '_portadaM3u', s.portada);
+      if (esImagenTMDb(s.fondo) && s.fondoSinTexto &&
+          !f._fondoSinTextoTmdb && !f._fondoManual) {
+        guardarRespaldoM3u(f, 'fondo', '_fondoM3u', s.fondo);
+        f._fondoSinTextoTmdb = true;
+      } else if (esImagenTMDb(s.fondo) && !esImagenTMDb(f.fondo) &&
+          !f._fondoManual) {
+        guardarRespaldoM3u(f, 'fondo', '_fondoM3u', s.fondo);
+      }
+      if (!f.logo && s.logo && !f._logoManual) f.logo = s.logo;
+      if (!f.trailer && s.trailer) f.trailer = s.trailer;
+      if (!f.sinopsis && s.sinopsis) f.sinopsis = s.sinopsis;
+      if ((!f.generos || !f.generos.length) &&
+          Array.isArray(s.generos) && s.generos.length) {
+        f.generos = s.generos.slice();
+      }
+      if (s.rev) {
+        f.rev = 1;
+        f._tmdbRevisado = true;
+        f._tmdbCompletoRevisado = true;
+        f._busquedaCompletaV27 = true;
+        f._busquedaAmpliaLogo = true;
+        f._busquedaAmpliaFondo = true;
+        if (!s.tmdb_id) f._sinCoincidencia = true;
+      }
+      if (JSON.stringify([f.tmdb_id, f.portada, f.fondo, f.logo,
+          f.trailer, f.sinopsis, f._fondoSinTextoTmdb]) !== antes) {
+        cambiadas++;
+      }
+    });
+    return cambiadas;
+  }
+
   function resumen(fichas) {
     var r = {
       fichas: fichas.length,
@@ -1604,6 +1669,12 @@
       tendencia: (typeof f.tendencia === 'number' && f.tendencia > 0)
         ? f.tendencia : null,
       fondoSinTexto: !!f._fondoSinTextoTmdb,
+      // v31: marca compacta de búsqueda TMDb completa. El
+      // automático de Supabase la usa para no repetir fichas
+      // ya revisadas (aunque TMDb no tenga logo/tráiler).
+      rev: (f.rev || f._busquedaCompletaV27 ||
+        (f._tmdbCompletoRevisado && f._busquedaAmpliaLogo &&
+         f._busquedaAmpliaFondo)) ? 1 : null,
       versiones: (f.versiones || []).map(versionPublicable),
       temporadas: (f.temporadas || []).map(function (t) {
         return {
@@ -3693,6 +3764,8 @@
     imagenVisibleTMDb: imagenVisibleTMDb,
     guardarRespaldoM3u: guardarRespaldoM3u,
     pendienteTMDb: pendienteTMDb,
+    pendienteCompletarServidor: pendienteCompletarServidor,
+    fusionarCompletadoServidor: fusionarCompletadoServidor,
     similitudTitulos: similitudTitulos
   };
 

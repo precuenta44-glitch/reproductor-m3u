@@ -306,6 +306,10 @@
     });
     try { localStorage.setItem(CLAVES.seccion, nombre); } catch (e) { /* sin guardar */ }
     if (typeof renderTodo === 'function') renderTodo();
+    if (nombre === 'publicar' &&
+        typeof pintarEstadoAutomaticoServidor === 'function') {
+      pintarEstadoAutomaticoServidor();
+    }
     if (desplazar !== false) {
       var barra = document.querySelector('.barra-fija');
       if (barra) barra.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -3534,6 +3538,103 @@
   }
 
 
+  /* v31: automático en Supabase sin panel abierto. Al abrir,
+   * si Supabase completó y publicó mientras el panel estaba
+   * cerrado, se trae eso una vez (solo si el hash cambió) y se
+   * fusiona sin pisar lo local. Así publicar desde el panel
+   * nunca borra lo que el servidor ya completó. */
+  function cabecerasSupabase(datos) {
+    return { 'apikey': datos.anon,
+      'Authorization': 'Bearer ' + datos.anon };
+  }
+  function pintarEstadoAutomaticoServidor() {
+    var caja = $('estado-automatico-servidor');
+    if (!caja) return Promise.resolve(false);
+    var datos = datosSupabase();
+    var valida = A.validarConexionSupabase(datos.url, datos.anon);
+    if (!valida.ok) { caja.textContent = ''; return Promise.resolve(false); }
+    return fetchConTimeout(valida.url +
+      '/rest/v1/completado_estado?id=eq.1&select=' +
+      encodeURIComponent('pendiente,faltan,hechas,mensaje,actualizado'),
+      { headers: cabecerasSupabase(datos) }, 15000, 'Supabase'
+    ).then(function (r) {
+      if (!r.ok) throw new Error('sin-estado');
+      return r.json();
+    }).then(function (filas) {
+      var e = filas && filas[0];
+      caja.textContent = e
+        ? (e.mensaje || (e.pendiente
+            ? 'Completando solo, sin el panel: faltan ' +
+              Number(e.faltan || 0).toLocaleString('es-PE') + ' fichas.'
+            : 'Listo: todo completado y publicado solo, sin el panel.'))
+        : 'Todavía no activado: sigue «Activarlo una sola vez».';
+      return !!e;
+    }).catch(function () {
+      caja.textContent =
+        'Todavía no activado: sigue «Activarlo una sola vez».';
+      return false;
+    });
+  }
+  function sincronizarCompletadoServidor() {
+    if (!estado.fichas.length) return Promise.resolve(false);
+    var datos = datosSupabase();
+    var valida = A.validarConexionSupabase(datos.url, datos.anon);
+    if (!valida.ok) return Promise.resolve(false);
+    var ultimo = ultimoPublicado();
+    var cambiosLocales = hayCambiosSinPublicar();
+    var select = encodeURIComponent(
+      'hash:datos->>hash,cantidad:datos->cantidad');
+    return fetchConTimeout(valida.url +
+      '/rest/v1/catalogo?id=eq.1&select=' + select,
+      { headers: cabecerasSupabase(datos) }, 30000, 'Supabase'
+    ).then(function (r) {
+      if (!r.ok) throw new Error('lectura');
+      return r.json();
+    }).then(function (filas) {
+      var fila = filas && filas[0];
+      // Sin cambio de hash no se baja nada (cuota).
+      if (!fila || !fila.hash || (ultimo && ultimo.hash === fila.hash)) {
+        return false;
+      }
+      return fetchConTimeout(valida.url +
+        '/rest/v1/catalogo?id=eq.1&select=' +
+        encodeURIComponent('datos'),
+        { headers: cabecerasSupabase(datos) }, 120000, 'Supabase'
+      ).then(function (r) {
+        if (!r.ok) throw new Error('lectura');
+        return r.json();
+      }).then(function (filas2) {
+        var catalogo = filas2 && filas2[0] && filas2[0].datos;
+        if (!catalogo || !Array.isArray(catalogo.fichas)) return false;
+        var cambiadas = A.fusionarCompletadoServidor(
+          estado.fichas, catalogo.fichas);
+        if (!cambiosLocales) {
+          // Lo local ya era lo publicado: tras fusionar, el
+          // panel queda igual que la app y no vuelve a subir
+          // las 11 mil fichas.
+          try {
+            localStorage.setItem(CLAVES.ultimoPublicado, JSON.stringify({
+              cantidad: catalogo.fichas.length,
+              fecha: catalogo.actualizado,
+              hash: A.crearCatalogo(estado.fichas).hash,
+              semana: semanaActual()
+            }));
+          } catch (e) { /* sin guardar */ }
+        }
+        if (cambiadas) {
+          avisoAutomatico('Supabase completó ' +
+            cambiadas.toLocaleString('es-PE') +
+            ' fichas mientras el panel estaba cerrado. Ya están en tu app.',
+            'ok');
+        }
+        return guardarEstado().then(function () {
+          renderTodo();
+          return cambiadas > 0;
+        });
+      });
+    }).catch(function () { return false; });
+  }
+
   function conectarEventos() {
     document.querySelectorAll('.pasos button[data-seccion]').forEach(function (boton) {
       boton.addEventListener('click', function () {
@@ -3826,12 +3927,18 @@
           : 'Tu trabajo se guarda solo en este navegador.') + '</span>';
       }
       renderTodo();
-      intentarAutoTendenciaAlAbrir();
+      sincronizarCompletadoServidor().then(function () {
+        pintarEstadoAutomaticoServidor();
+        intentarAutoTendenciaAlAbrir();
+      });
     }).catch(function () {
       $('estado-guardado').innerHTML = icono('alerta') +
         '<span>Este navegador no guarda el trabajo. Descarga un respaldo en la sección 6.</span>';
       renderTodo();
-      intentarAutoTendenciaAlAbrir();
+      sincronizarCompletadoServidor().then(function () {
+        pintarEstadoAutomaticoServidor();
+        intentarAutoTendenciaAlAbrir();
+      });
     });
   }
 
