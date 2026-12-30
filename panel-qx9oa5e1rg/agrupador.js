@@ -1329,8 +1329,11 @@
     });
     var r = {
       coincidencias: 0, destacadas: 0, peliculas: 0, series: 0,
-      sinLogoOFondo: 0, quitadas: 0
+      sinLogoOFondo: 0, quitadas: 0, fueraDeTop: 0
     };
+    // Primero se juntan las elegibles y solo quedan las 3 mejores
+    // películas y las 3 mejores series de la semana.
+    var elegibles = { pelicula: [], serie: [] };
     (fichas || []).forEach(function (ficha) {
       var tipo = ficha.tipo === 'serie' ? 'serie' : 'pelicula';
       var puesto = ficha.tmdb_id != null
@@ -1347,9 +1350,8 @@
       if (puesto !== undefined) {
         r.coincidencias++;
         if (elegibleDestacadaTendencia(ficha)) {
-          ficha.tendencia = puesto;
-          r.destacadas++;
-          if (tipo === 'serie') r.series++; else r.peliculas++;
+          elegibles[tipo].push({ ficha: ficha, puesto: puesto });
+          ficha.tendencia = null; // se marca abajo, solo el top 3
         } else {
           ficha.tendencia = null;
           r.sinLogoOFondo++;
@@ -1357,7 +1359,23 @@
       } else {
         ficha.tendencia = null;
       }
-      if (antes && ficha.tendencia == null) r.quitadas++;
+      ficha._tendenciaAntes = antes;
+    });
+    ['pelicula', 'serie'].forEach(function (tipo) {
+      elegibles[tipo].sort(function (x, y) { return x.puesto - y.puesto; });
+      elegibles[tipo].forEach(function (item, i) {
+        if (i < 3) {
+          item.ficha.tendencia = item.puesto;
+          r.destacadas++;
+          if (tipo === 'serie') r.series++; else r.peliculas++;
+        } else {
+          r.fueraDeTop++;
+        }
+      });
+    });
+    (fichas || []).forEach(function (ficha) {
+      if (ficha._tendenciaAntes && ficha.tendencia == null) r.quitadas++;
+      delete ficha._tendenciaAntes;
       recalcularDestacada(ficha);
     });
     return r;
@@ -1370,6 +1388,7 @@
   function puedePublicarAutomatico(o) {
     o = o || {};
     if (o.tmdbTrabajando || o.importando) return { puede: false, motivo: 'trabajando' };
+    if (o.errores) return { puede: false, motivo: 'errores' };
     if (!o.cantidadFichas) return { puede: false, motivo: 'sin-catalogo' };
     if (o.cantidadPublicar !== o.cantidadFichas) return { puede: false, motivo: 'incompleto' };
     if (o.cantidadAlEmpezar != null && o.cantidadAlEmpezar !== o.cantidadFichas) {
@@ -1378,23 +1397,65 @@
     return { puede: true, motivo: 'completo' };
   }
 
+  // Semana ISO (lunes a domingo) de una fecha 'YYYY-MM-DD' o Date.
+  function claveSemana(fecha) {
+    var d;
+    if (fecha instanceof Date) d = new Date(fecha.getTime());
+    else {
+      var m = String(fecha || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (!m) return null;
+      d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+    }
+    var dia = (d.getUTCDay() + 6) % 7; // lunes = 0
+    d.setUTCDate(d.getUTCDate() - dia + 3); // jueves de esta semana
+    var anio = d.getUTCFullYear();
+    var primerJueves = new Date(Date.UTC(anio, 0, 4));
+    var diaPJ = (primerJueves.getUTCDay() + 6) % 7;
+    primerJueves.setUTCDate(primerJueves.getUTCDate() - diaPJ + 3);
+    var semana = 1 + Math.round((d - primerJueves) / (7 * 86400000));
+    return anio + '-S' + (semana < 10 ? '0' : '') + semana;
+  }
+
   /*
    * decisionAutoTendencia({ activa, tieneClave, cantidadFichas,
-   *                         ultimaFecha, hoy })
-   * Al abrir el panel, las destacadas de tendencia se actualizan y
-   * se publican solas como máximo una vez al día. Función pura para
-   * poder probarla sin navegador ni red.
+   *   pendientes, ultimaSemana, semanaActual, ultimaFecha, hoy })
+   * Al abrir: si falta completar algo, se completa y publica; si ya
+   * está completo, las tendencias se renuevan una vez por semana.
    */
   function decisionAutoTendencia(opciones) {
     opciones = opciones || {};
     if (opciones.activa === false) return { hacer: false, motivo: 'apagado' };
     if (!opciones.tieneClave) return { hacer: false, motivo: 'sin-clave' };
     if (!opciones.cantidadFichas) return { hacer: false, motivo: 'sin-catalogo' };
-    if (opciones.ultimaFecha && opciones.hoy &&
-        opciones.ultimaFecha === opciones.hoy) {
-      return { hacer: false, motivo: 'ya-hoy' };
+    if (opciones.pendientes > 0) return { hacer: true, motivo: 'pendientes' };
+    var ultima = opciones.ultimaSemana ||
+      (opciones.ultimaFecha ? claveSemana(opciones.ultimaFecha) : null);
+    var actual = opciones.semanaActual ||
+      (opciones.hoy ? claveSemana(opciones.hoy) : null);
+    if (ultima && actual && ultima === actual) {
+      return { hacer: false, motivo: 'ya-semana' };
     }
     return { hacer: true, motivo: 'toca' };
+  }
+
+  // Orden del automático, siempre el mismo y sin saltarse pasos.
+  function planAutomatico(o) {
+    o = o || {};
+    var pasos = [];
+    if (o.pendientesPortadas > 0) pasos.push('portadas');
+    if (o.pendientesCompletar > 0 || o.pendientesPortadas > 0) pasos.push('completar');
+    pasos.push('tendencias', 'publicar');
+    return pasos;
+  }
+
+  // Reintento solo ante fallos pasajeros: sin internet, límite
+  // (429) o servidor caído (5xx). Clave mala o 4xx no se reintentan.
+  function debeReintentar(codigo, intento) {
+    if (intento >= 3) return false;
+    return codigo === 'red' || codigo === 'limite' || codigo === 'servidor';
+  }
+  function esperaReintentoMs(intento) {
+    return [2000, 5000, 10000][Math.min(intento, 2)] || 10000;
   }
 
   /* ------------------------------------------------------------------ */
@@ -1670,6 +1731,10 @@
     recalcularDestacada: recalcularDestacada,
     aplicarTendenciasTMDb: aplicarTendenciasTMDb,
     decisionAutoTendencia: decisionAutoTendencia,
+    claveSemana: claveSemana,
+    planAutomatico: planAutomatico,
+    debeReintentar: debeReintentar,
+    esperaReintentoMs: esperaReintentoMs,
     puedePublicarAutomatico: puedePublicarAutomatico
   };
 

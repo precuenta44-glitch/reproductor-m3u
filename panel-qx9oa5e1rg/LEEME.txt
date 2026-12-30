@@ -59,11 +59,13 @@ CÓMO SE USA, PASO A PASO
    tendencia, te avisa y no marca ninguna al azar. Tus
    destacadas manuales (botón Destacar) no se tocan.
    AUTOMÁTICO: con tu clave guardada y tu catálogo cargado,
-   cada vez que abras el panel las destacadas en tendencia
-   se actualizan solas (con su logo y su portada/fondo sin
-   nombre, como Avengers) y el catálogo se publica solo en
-   tu app, máximo una vez al día. No tienes que tocar
-   botones. Si quieres apagarlo, desmarca el interruptor
+   al abrir el panel todo se actualiza solo y en orden:
+   portadas, fondos, logos y tráilers que falten, luego
+   3 películas y 3 series en tendencia (con su logo y su
+   portada, como Avengers) y el catálogo completo se
+   publica solo en tu app. Las tendencias se renuevan
+   cada semana. Si falla internet, reintenta solo y no
+   publica a medias. No tienes que tocar botones. Si quieres apagarlo, desmarca el interruptor
    de actualización automática en esta sección 4.
    Ojo: TMDb no tiene logo ni tráiler de todas. En esas, la
    app muestra el nombre en texto y puedes pegar los links
@@ -80,7 +82,7 @@ CÓMO SE USA, PASO A PASO
    que pegar ningún dato. La sección 6 ya sale con los datos
    puestos y tu app ya viene conectada al mismo proyecto.
    Normalmente no tocas nada: al abrir el panel se publica
-   solo una vez al día con las destacadas en tendencia.
+   solo, con las destacadas en tendencia de la semana.
    Si quieres publicar ya, toca "Publicar catálogo ahora"
    y tu app lo descarga sola al abrir. (También puedes descargar catalogo.json
    como archivo de respaldo.)

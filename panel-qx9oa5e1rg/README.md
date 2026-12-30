@@ -27,8 +27,7 @@ portada solo se ve chica al corregir una ficha. Si la clave TMDb ya
 está guardada, al importar la búsqueda de portadas/fondo/logo/tráiler
 arranca sola en paralelo (3 fichas a la vez, caché, espera ante 429)
 con progreso discreto en la barra fija y botón Pausar. Al abrir el panel
-con la clave guardada y catálogo cargado, las destacadas en tendencia
-se actualizan y el catálogo se publica solo, máximo una vez al día
+con la clave guardada y catálogo cargado, todo se actualiza solo en orden (portadas, fondos, logos y tráilers que falten, 3 películas y 3 series en tendencia) y el catálogo completo se publica solo; las tendencias se renuevan cada semana y si falla internet se reintenta solo, sin publicar a medias
 (interruptor en la sección 4 para apagarlo).
 
 1. **Importar tu lista** — tres formas: pegar el link http/https, subir el
