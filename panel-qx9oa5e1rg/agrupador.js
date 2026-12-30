@@ -2173,7 +2173,10 @@
             anio: f.anio || null,
             tmdb_id: f.tmdb_id != null ? Number(f.tmdb_id) : null,
             logo: f.logo || '',
-            fondo: f.fondo || '',
+            // Solo fondo sin nombre; el nombre logo queda igual.
+            fondo: (f._fondoSinTextoTmdb || f.fondoSinTexto)
+              ? (f.fondo || '') : '',
+            fondoSinTexto: !!(f._fondoSinTextoTmdb || f.fondoSinTexto),
             trailer: f.trailer || '',
             portada: f.portada || '',
             mes: tipo === 'serie' ? mesUso : undefined,
