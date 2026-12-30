@@ -1230,7 +1230,7 @@
       }
       mostrarDatosApp();
       aviso('aviso-publicar',
-        '✅ Catálogo publicado en Supabase con ' + catalogo.fichas.length + ' fichas.\n' +
+        '✅ Actualizado desde el panel. Catálogo publicado en Supabase con ' + catalogo.fichas.length + ' fichas.\n' +
         'Tu app ya puede leerlo sola al abrir (datos para conectar la app, abajo).\n' +
         'Recuerda: la clave anon es pública y va en la app; tu clave TMDb nunca salió de este navegador.',
         'ok');

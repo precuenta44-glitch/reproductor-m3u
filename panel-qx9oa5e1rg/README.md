@@ -184,11 +184,15 @@ por tandas con progreso (`parsearM3UEnTandas`, `agruparEnTandas`,
 
 ## Publicar el panel en GitHub Pages
 
+Estilo visual Razer Max (fondo negro, verde/lima, logo R + RAZER MAX,
+avatar naranja E), mismo panel vinculado a la app: solo cambia cómo
+se ve, no las funciones ni la conexión.
+
 Publicado y verificado en vivo el 2026-12-30 en el repo
 `precuenta44-glitch/reproductor-m3u`, carpeta privada `panel-qx9oa5e1rg`
 (link en privado, no compartir). Para republicar una corrección se suben
 los archivos cambiados a esa misma carpeta; `index.html` referencia
-`styles.css`, `agrupador.js`, `config.js` y `panel.js` con `?v=2` para
+`styles.css`, `agrupador.js`, `config.js` y `panel.js` con `?v=3` para
 que el navegador no se quede con la copia vieja en caché.
 
 Nota: en GitHub Pages (https) importar listas por link `http://` puede ser

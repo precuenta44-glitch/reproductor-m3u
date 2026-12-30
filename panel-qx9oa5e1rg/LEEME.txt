@@ -1,4 +1,4 @@
-PANEL DE MI CATÁLOGO — Reproductor M3U
+PANEL DE MI CATÁLOGO — Razer Max
 =====================================
 
 Este panel arma el catálogo de tu app: una sola portada por película,

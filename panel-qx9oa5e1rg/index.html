@@ -3,15 +3,23 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Panel Reproductor M3U — Catálogo de películas y series</title>
+<title>Razer Max — Panel de mi catálogo</title>
 <meta name="description" content="Panel privado para armar el catálogo: importar listas M3U, agrupar versiones, buscar portadas y publicar.">
-<link rel="stylesheet" href="styles.css?v=2">
+<meta name="theme-color" content="#000000">
+<link rel="stylesheet" href="styles.css?v=3">
 </head>
 <body>
 
 <header class="cabecera">
   <div class="contenedor">
-    <h1>🎬 Panel de mi catálogo</h1>
+    <div class="marca">
+      <span class="logo-r" aria-hidden="true">R</span>
+      <div class="marca-texto">
+        <h1>RAZER MAX</h1>
+        <p class="marca-sub">Panel de mi catálogo</p>
+      </div>
+      <span class="avatar-e" aria-hidden="true">E</span>
+    </div>
     <p class="subtitulo">Importa tu lista, el panel agrupa las versiones repetidas en una sola portada por película, busca las portadas y publica el catálogo para tu app.</p>
     <div id="resumen-general" class="resumen-general" aria-live="polite"></div>
     <p id="estado-guardado" class="estado-guardado"></p>
@@ -267,13 +275,13 @@
   </section>
 
   <footer class="pie">
-    <p>Panel privado de Erick — Reproductor M3U. Tu clave TMDb se queda en este navegador; la clave anon de Supabase es la única que va en la app.</p>
+    <p>Panel privado de Erick — Razer Max. Tu clave TMDb se queda en este navegador; la clave anon de Supabase es la única que va en la app.</p>
   </footer>
 
 </main>
 
-<script src="agrupador.js?v=2"></script>
-<script src="config.js?v=2"></script>
-<script src="panel.js?v=2"></script>
+<script src="agrupador.js?v=3"></script>
+<script src="config.js?v=3"></script>
+<script src="panel.js?v=3"></script>
 </body>
 </html>
