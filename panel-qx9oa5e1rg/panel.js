@@ -41,7 +41,8 @@
     ultimoPublicado: 'panel-m3u.ultimo-publicado',
     versionEstado: 'panel-m3u.version-estado',
     bloqueoActivo: 'panel-m3u.bloqueo-activo',
-    sesionSupabase: 'panel-m3u.sesion-supabase'
+    sesionSupabase: 'panel-m3u.sesion-supabase',
+    authRequerida: 'panel-m3u.auth-requerida'
   };
 
   // Dos pestañas abiertas no se pisan: cada guardado avisa a las
@@ -52,11 +53,16 @@
     Math.random().toString(36).slice(2, 8);
   var otraPestanaGuardo = false;
   var catalogoCambioDuranteTrabajo = false;
+  // Revisión del catálogo: sube con cada cambio. Publicar toma
+  // una foto y si la revisión cambió mientras subía, no da el
+  // publicado por completo: avisa y hay que publicar otra vez.
+  var revisionCatalogo = 0;
   var bloqueoPropio = null;
   var conteoBloqueo = 0;
   var latidoBloqueo = null;
 
   function marcarCambioCatalogo() {
+    revisionCatalogo++;
     if (typeof trabajoTmdb !== 'undefined' && trabajoTmdb ||
         typeof trabajoTendencias !== 'undefined' && trabajoTendencias ||
         typeof secuenciaEnCurso !== 'undefined' && secuenciaEnCurso ||
@@ -670,6 +676,7 @@
         .then(function (guardado) {
           var yaTrabajaba = !!(trabajoTmdb || trabajoTendencias || publicando || secuenciaEnCurso);
           if (yaTrabajaba) catalogoCambioDuranteTrabajo = true;
+          else catalogoCambioDuranteTrabajo = false;
           cantidadAutoAlEmpezar = estado.fichas.length;
           var tmdbAutomatico = guardado && (yaTrabajaba || arrancarTmdbAutomatico());
           // JSON de series: si TMDb no va a publicar solo, se
@@ -1230,6 +1237,7 @@
       ficha.versiones.splice(indice, 1);
       A.etiquetarVersiones(ficha.versiones);
     }
+    marcarCambioCatalogo();
     guardarEstado();
     renderTodo();
     renderVersionesEditor(ficha);
@@ -1771,7 +1779,7 @@
       return ejecutarPlan(plan).then(function (ok) {
         // Importó/editó mientras trabajaba: se completa lo nuevo
         // y se publica completo (sin repetir tendencias ya marcadas).
-        if ((ok && catalogoCambioDuranteTrabajo || reiniciarPorCambio) &&
+        if ((catalogoCambioDuranteTrabajo || reiniciarPorCambio) &&
             vueltas < 2 && autoTendenciaActiva()) {
           reiniciarPorCambio = false;
           vueltas++;
@@ -2387,6 +2395,7 @@
       if (ficha.anio) $('editor-anio').value = ficha.anio;
       pintarPortadaEditor(ficha.portada);
       pintarLogoEditor(ficha.logo);
+      marcarCambioCatalogo();
       guardarEstado();
       renderTodo();
       aviso('aviso-editor',
@@ -2481,16 +2490,17 @@
       return;
     }
     var catalogo = A.crearCatalogo(estado.fichas);
-    if (!catalogo.fichas.length) {
+    if (catalogo.fichas.length !== estado.fichas.length) {
+      var sinLink = estado.fichas.length - catalogo.fichas.length;
       aviso('aviso-publicar',
-        'Ninguna ficha tiene link reproducible. No descargué un catálogo vacío.', 'error');
+        'No descargué un catálogo incompleto: ' + sinLink +
+        ' ficha(s) no tienen link. Corrígelas o elimínalas y vuelve a intentarlo.',
+        'error');
       return;
     }
     descargarJson('catalogo.json', catalogo);
-    var omitidas = estado.fichas.length - catalogo.fichas.length;
     aviso('aviso-publicar',
-      'catalogo.json descargado con ' + catalogo.fichas.length + ' fichas.' +
-      (omitidas ? ' ' + omitidas + ' sin link no salieron.' : ''), 'ok');
+      'catalogo.json descargado con ' + catalogo.fichas.length + ' fichas.', 'ok');
   }
 
   // tendencias.json de la semana: para actualizar destacadas
@@ -2590,15 +2600,32 @@
 
   function guardarDatosSupabase() {
     var datos = datosSupabase();
-    localStorage.setItem(CLAVES.supabaseUrl, datos.url);
+    var valida = A.validarConexionSupabase(datos.url, datos.anon);
+    if (!valida.ok) {
+      aviso('aviso-publicar', mensajeConexionInvalida(valida.motivo), 'error');
+      return;
+    }
+    localStorage.setItem(CLAVES.supabaseUrl, valida.url);
     localStorage.setItem(CLAVES.supabaseAnon, datos.anon);
     mostrarDatosApp();
     aviso('aviso-publicar', 'Datos de Supabase guardados en este navegador.', 'ok');
   }
 
+  function mensajeConexionInvalida(motivo) {
+    if (motivo === 'clave-secreta') {
+      return 'Esa es la clave secreta de Supabase. No la pongas aquí: ' +
+        'usa solo la clave anon pública.';
+    }
+    if (motivo === 'url-no-segura' || motivo === 'url-con-clave' ||
+        motivo === 'url-invalida') {
+      return 'La URL de Supabase debe ser https y sin claves adentro.';
+    }
+    return 'Faltan la URL o la clave anon de Supabase.';
+  }
+
   function mostrarDatosApp() {
     var datos = datosSupabase();
-    if (!datos.url || !datos.anon) {
+    if (!A.validarConexionSupabase(datos.url, datos.anon).ok) {
       $('datos-app').hidden = true;
       return;
     }
@@ -2613,20 +2640,43 @@
   }
 
   /*
-   * Seguridad de publicación (modo compatible):
-   * - Hoy cualquiera con la clave anon puede publicar. Por eso el
-   *   link del panel es privado.
+   * Seguridad de publicación (v21, modo compatible sin romper):
    * - Con sesión de Erick (Supabase Auth, sección 6) el panel
    *   publica con SU cuenta y la app sigue leyendo con anon.
+   * - Si la seguridad está activada —casilla «Ya activé publicar
+   *   solo yo», supabaseAuthRequerida en config.js, o Supabase ya
+   *   rechazó una publicación anon— sin sesión NO se publica.
+   * - Una sesión vencida nunca cae en silencio a anon: se renueva
+   *   o se pide iniciar sesión otra vez.
    * - Cuando Erick corra supabase-seguro.sql (pasos en README),
-   *   anon solo lee y solo su cuenta publica. Hasta entonces
-   *   todo sigue funcionando como antes, con aviso claro.
+   *   anon solo lee en el servidor y solo su cuenta publica.
    * La contraseña no se guarda; la sesión vive en esta pestaña.
    */
+  function authRequerida() {
+    var config = window.CONFIG_PANEL || {};
+    if (config.supabaseAuthRequerida || config.authRequerida) return true;
+    try {
+      return localStorage.getItem(CLAVES.authRequerida) === '1';
+    } catch (e) { return false; }
+  }
+  function marcarAuthRequerida() {
+    try { localStorage.setItem(CLAVES.authRequerida, '1'); }
+    catch (e) { /* sin guardar */ }
+    pintarEstadoSesion();
+  }
   function sesionSupabase() {
     try {
-      return JSON.parse(sessionStorage.getItem(CLAVES.sesionSupabase) || 'null');
+      var sesion = JSON.parse(
+        sessionStorage.getItem(CLAVES.sesionSupabase) || 'null');
+      if (!sesion || typeof sesion.accessToken !== 'string' ||
+          !sesion.accessToken) return null;
+      return sesion;
     } catch (e) { return null; }
+  }
+  function sesionVigente() {
+    var sesion = sesionSupabase();
+    return !!(sesion && sesion.vence &&
+      Date.now() < sesion.vence - 60000);
   }
 
   function pintarEstadoSesion() {
@@ -2635,9 +2685,13 @@
     var sesion = sesionSupabase();
     caja.textContent = sesion && sesion.email
       ? 'Sesión iniciada como ' + sesion.email + '. Publicas con tu cuenta.'
-      : 'Sin sesión: publicas en modo compatible (anon). Inicia sesión para publicar solo tú.';
+      : authRequerida()
+        ? 'Publicar solo tú está activado: inicia sesión para publicar.'
+        : 'Sin sesión: publicas en modo compatible (anon). Inicia sesión para publicar solo tú.';
     $('btn-cerrar-sesion').hidden = !sesion;
     $('btn-iniciar-sesion').hidden = !!sesion;
+    var casilla = $('auth-requerida');
+    if (casilla) casilla.checked = authRequerida();
   }
 
   function guardarSesion(datos, email) {
@@ -2654,8 +2708,9 @@
     var datos = datosSupabase();
     var email = $('supabase-email').value.trim();
     var clave = $('supabase-clave').value;
-    if (!datos.url || !datos.anon) {
-      aviso('aviso-publicar', 'Falta la conexión de Supabase.', 'error');
+    var valida = A.validarConexionSupabase(datos.url, datos.anon);
+    if (!valida.ok) {
+      aviso('aviso-publicar', mensajeConexionInvalida(valida.motivo), 'error');
       return;
     }
     if (!email || !clave) {
@@ -2664,7 +2719,7 @@
     }
     var boton = $('btn-iniciar-sesion');
     boton.disabled = true;
-    fetchConTimeout(datos.url + '/auth/v1/token?grant_type=password', {
+    fetchConTimeout(valida.url + '/auth/v1/token?grant_type=password', {
       method: 'POST',
       headers: { 'apikey': datos.anon, 'Content-Type': 'application/json' },
       body: JSON.stringify({ email: email, password: clave })
@@ -2687,18 +2742,35 @@
   function cerrarSesionSupabase() {
     sessionStorage.removeItem(CLAVES.sesionSupabase);
     pintarEstadoSesion();
-    aviso('aviso-publicar', 'Sesión cerrada en esta pestaña.', 'info');
+    aviso('aviso-publicar', authRequerida()
+      ? 'Sesión cerrada. Para publicar, inicia sesión otra vez.'
+      : 'Sesión cerrada en esta pestaña.', 'info');
   }
 
-  // Token para publicar: el de la sesión si hay (refrescado si
-  // venció); si no, anon en modo compatible.
+  /*
+   * Token para publicar: el de la sesión si hay (renovado si
+   * venció). Sin sesión solo anon en modo compatible; con la
+   * seguridad activada, sin sesión no hay token y no se publica.
+   * Una sesión que no se pudo renovar tampoco cae a anon.
+   */
   function tokenPublicacion(datos) {
     var sesion = sesionSupabase();
-    if (!sesion || !sesion.accessToken) return Promise.resolve(datos.anon);
-    if (sesion.vence && Date.now() < sesion.vence - 60000) {
-      return Promise.resolve(sesion.accessToken);
+    if (!sesion) {
+      if (authRequerida()) {
+        var eSin = new Error('sin-sesion');
+        eSin.codigo = 'sin-sesion';
+        return Promise.reject(eSin);
+      }
+      return Promise.resolve(datos.anon);
     }
-    if (!sesion.refreshToken) return Promise.resolve(datos.anon);
+    if (sesionVigente()) return Promise.resolve(sesion.accessToken);
+    if (!sesion.refreshToken) {
+      sessionStorage.removeItem(CLAVES.sesionSupabase);
+      pintarEstadoSesion();
+      var eVencida = new Error('sin-sesion');
+      eVencida.codigo = 'sin-sesion';
+      return Promise.reject(eVencida);
+    }
     return fetchConTimeout(datos.url + '/auth/v1/token?grant_type=refresh_token', {
       method: 'POST',
       headers: { 'apikey': datos.anon, 'Content-Type': 'application/json' },
@@ -2712,7 +2784,9 @@
     }).catch(function () {
       sessionStorage.removeItem(CLAVES.sesionSupabase);
       pintarEstadoSesion();
-      return datos.anon;
+      var e = new Error('sin-sesion');
+      e.codigo = 'sin-sesion';
+      throw e;
     });
   }
 
@@ -2724,72 +2798,87 @@
     } catch (e) { return null; }
   }
 
+  function mensajeNoPublica(motivo, datos) {
+    datos = datos || {};
+    if (motivo === 'trabajando') {
+      return 'Espera a que termine el trabajo en curso. No publico a medias.';
+    }
+    if (motivo === 'cambio') {
+      return 'El catálogo cambió mientras trabajaba. No publiqué: ' +
+        'espera a que termine y publica otra vez.';
+    }
+    if (motivo === 'incompleto') {
+      return 'No publiqué un catálogo incompleto: ' +
+        (datos.sinLink || 0) + ' ficha(s) no tienen link. ' +
+        'Corrígelas o elimínalas y vuelve a intentarlo.';
+    }
+    if (motivo === 'menor-que-publicado') {
+      return 'No publiqué: este catálogo (' + datos.cantidad +
+        ' fichas) es mucho más chico que el publicado (' +
+        datos.yaPublicado + '). Revisa que sea el catálogo completo.';
+    }
+    if (motivo === 'sin-sesion') {
+      return 'No publiqué: inicia sesión con tu cuenta en la sección 6.';
+    }
+    if (motivo === 'otra-pestana') {
+      return 'Otra pestaña guardó cambios. Recarga esta antes de publicar.';
+    }
+    return 'No hay fichas con link para publicar. Importa tu lista en la sección 1.';
+  }
+
   /*
-   * Publicar completo o nada, verificando la subida:
-   * - no publica mientras importa/TMDb trabaja (salvo paso interno
-   *   de la vía rápida, ya con destacadas listas);
-   * - solo fichas reproducibles, conteo exacto;
-   * - un catálogo chico viejo (28 fichas) nunca pisa el grande;
-   * - tras subir, lee de vuelta y comprueba conteo y fecha;
+   * Publicar completo o nada, verificando la subida (v21):
+   * - no publica mientras TMDb/tendencias/importación trabajan,
+   *   ni siquiera desde el paso interno de la vía rápida;
+   * - conteos reales: si alguna ficha quedaría fuera (sin link),
+   *   si el catálogo cambió o si es mucho más chico que el ya
+   *   publicado (leído en vivo), no publica y avisa simple;
+   * - sin sesión no publica si la seguridad está activada;
+   * - tras subir, lee de vuelta y comprueba conteo, fecha, ids
+   *   y versiones; si el catálogo cambió mientras subía, no lo
+   *   da por completo;
    * - nunca queda trabado: timeout y botones siempre se sueltan.
    */
   function publicarSupabase(opciones) {
     opciones = (opciones && typeof opciones === 'object' && !opciones.type)
       ? opciones : {};
     if (publicando) return Promise.resolve(false);
-    if (otraPestanaGuardo) {
-      avisoAutomatico('Otra pestaña guardó cambios. Recarga esta antes de publicar.', 'error');
-      return Promise.resolve(false);
-    }
-    if ((trabajoTmdb || trabajoTendencias || importando) && !opciones.interno) {
-      aviso('aviso-publicar',
-        'Espera a que termine el trabajo en curso. No publico a medias.', 'info');
-      return Promise.resolve(false);
-    }
     var datos = datosSupabase();
-    if (!/^https?:\/\//i.test(datos.url) || !datos.anon) {
-      var faltaConexion = 'Faltan la URL o la clave anon de Supabase.';
+    var valida = A.validarConexionSupabase(datos.url, datos.anon);
+    if (!valida.ok) {
+      var faltaConexion = mensajeConexionInvalida(valida.motivo);
       if (opciones.automatico) avisoAutomatico(faltaConexion, 'error');
       aviso('aviso-publicar', faltaConexion, 'error');
       return Promise.resolve(false);
     }
+    datos.url = valida.url;
     var catalogo = A.crearCatalogo(estado.fichas);
-    var reproducibles = estado.fichas.filter(A.esReproducible).length;
-    if (!catalogo.fichas.length || catalogo.fichas.length !== reproducibles) {
-      var sinFichas = 'No hay fichas con link para publicar. Importa tu lista en la sección 1.';
-      if (opciones.automatico) avisoAutomatico(sinFichas, 'info');
-      aviso('aviso-publicar', sinFichas, 'error');
-      return Promise.resolve(false);
-    }
-    if (opciones.automatico) {
-      var permiso = A.puedePublicarAutomatico({
-        cantidadFichas: estado.fichas.length,
-        cantidadPublicar: estado.fichas.length,
-        cantidadAlEmpezar: cantidadAutoAlEmpezar,
-        tmdbTrabajando: !!trabajoTmdb,
-        importando: importando
-      });
-      if (!permiso.puede) {
-        avisoAutomatico('No publiqué: el catálogo cambió o sigue trabajando.', 'info');
-        return Promise.resolve(false);
-      }
-    }
-    // Nunca pisar el catálogo grande con uno chico viejo.
+    var revisionInicio = revisionCatalogo;
+    var cantidadInicio = estado.fichas.length;
     var ultimo = ultimoPublicado();
-    if (ultimo && ultimo.cantidad >= 100 &&
-        catalogo.fichas.length < ultimo.cantidad * 0.5) {
-      if (opciones.automatico) {
-        avisoAutomatico(
-          'No publiqué: este catálogo es mucho más chico que el publicado (' +
-          catalogo.fichas.length + ' contra ' + ultimo.cantidad + ').', 'error');
-        return Promise.resolve(false);
-      }
-      if (!window.confirm(
-        'Ojo: vas a publicar ' + catalogo.fichas.length +
-        ' fichas y lo publicado tenía ' + ultimo.cantidad +
-        '. ¿Seguro que este catálogo chico reemplaza al grande?')) {
-        return Promise.resolve(false);
-      }
+    var decision = A.decisionPublicacion({
+      otraPestana: otraPestanaGuardo,
+      tmdbTrabajando: !!trabajoTmdb,
+      tendenciasTrabajando: !!trabajoTendencias,
+      importando: importando,
+      secuenciaTrabajando: !!secuenciaEnCurso && !opciones.interno,
+      cantidadFichas: cantidadInicio,
+      cantidadPublicar: catalogo.fichas.length,
+      cantidadAlEmpezar: opciones.automatico ? cantidadAutoAlEmpezar : null,
+      catalogoCambio: !!opciones.automatico && catalogoCambioDuranteTrabajo,
+      cantidadUltimoPublicado: ultimo && ultimo.cantidad,
+      authRequerida: authRequerida(),
+      tieneSesion: !!sesionSupabase()
+    });
+    if (!decision.puede) {
+      var mensaje = mensajeNoPublica(decision.motivo, {
+        sinLink: cantidadInicio - catalogo.fichas.length,
+        cantidad: catalogo.fichas.length,
+        yaPublicado: decision.yaPublicado
+      });
+      if (opciones.automatico) avisoAutomatico(mensaje, 'info');
+      aviso('aviso-publicar', mensaje, 'error');
+      return Promise.resolve(false);
     }
     if (!adquirirBloqueo('publicar')) {
       avisoAutomatico('Otra pestaña del panel está trabajando. Espera.', 'error');
@@ -2804,9 +2893,39 @@
     boton.disabled = true;
     boton.textContent = 'Publicando…';
     aviso('aviso-publicar', 'Subiendo el catálogo completo…', 'info');
-    var omitidas = estado.fichas.length - catalogo.fichas.length;
+
+    function cambioMientrasPublica() {
+      return revisionCatalogo !== revisionInicio ||
+        estado.fichas.length !== cantidadInicio || otraPestanaGuardo;
+    }
+    function errorCambio() {
+      var e = new Error('cambio');
+      e.codigo = 'cambio';
+      return e;
+    }
+    // Lee lo publicado ahora (anon solo lee): sirve para no pisar
+    // el catálogo grande con uno chico y para verificar al final.
+    function leerPublicado() {
+      return fetchConTimeout(
+        datos.url + '/rest/v1/catalogo?id=eq.1&select=actualizado,datos',
+        { headers: {
+            'apikey': datos.anon,
+            'Authorization': 'Bearer ' + datos.anon
+        } }, 60000
+      ).then(function (respuesta) {
+        if (!respuesta.ok) {
+          var e = new Error('lectura');
+          e.codigo = 'lectura';
+          throw e;
+        }
+        return respuesta.json();
+      }).then(function (filas) {
+        return (filas && filas[0]) || null;
+      });
+    }
 
     function subir(token, intento) {
+      if (cambioMientrasPublica()) return Promise.reject(errorCambio());
       return fetchConTimeout(datos.url + '/rest/v1/catalogo?on_conflict=id', {
         method: 'POST',
         headers: {
@@ -2844,21 +2963,25 @@
     }
 
     function verificar() {
-      return fetchConTimeout(
-        datos.url + '/rest/v1/catalogo?id=eq.1&select=actualizado,datos',
-        { headers: {
-            'apikey': datos.anon,
-            'Authorization': 'Bearer ' + datos.anon
-        } }, 60000
-      ).then(function (respuesta) {
-        if (!respuesta.ok) throw new Error('verificar');
-        return respuesta.json();
-      }).then(function (filas) {
-        var fila = filas && filas[0];
-        var cantidad = fila && fila.datos && Array.isArray(fila.datos.fichas)
-          ? fila.datos.fichas.length : -1;
-        if (cantidad !== catalogo.fichas.length ||
-            !fila.datos || fila.datos.actualizado !== catalogo.actualizado) {
+      return leerPublicado().then(function (fila) {
+        var leido = fila && fila.datos;
+        var fichasLeidas = leido && Array.isArray(leido.fichas)
+          ? leido.fichas : null;
+        var idsEsperados = catalogo.fichas.map(function (f) { return f.id; });
+        var idsLeidos = fichasLeidas
+          ? fichasLeidas.map(function (f) { return f && f.id; }) : [];
+        var versionesEsperadas = catalogo.fichas.reduce(function (n, f) {
+          return n + A.contarVersiones(f);
+        }, 0);
+        var versionesLeidas = fichasLeidas
+          ? fichasLeidas.reduce(function (n, f) {
+              return n + A.contarVersiones(f || {});
+            }, 0) : -1;
+        if (!fichasLeidas ||
+            fichasLeidas.length !== catalogo.fichas.length ||
+            leido.actualizado !== catalogo.actualizado ||
+            idsLeidos.join('|') !== idsEsperados.join('|') ||
+            versionesLeidas !== versionesEsperadas) {
           var e = new Error('verificacion');
           e.codigo = 'verificacion';
           throw e;
@@ -2868,8 +2991,27 @@
     }
 
     return tokenPublicacion(datos).then(function (token) {
-      return subir(token, 0);
+      // Antes de subir: lo publicado en vivo manda. Si este
+      // catálogo es mucho más chico, no se pisa el grande.
+      return leerPublicado().then(function (fila) {
+        var cantidadViva = fila && fila.datos &&
+          Array.isArray(fila.datos.fichas) ? fila.datos.fichas.length : 0;
+        var decisionViva = A.decisionPublicacion({
+          cantidadFichas: cantidadInicio,
+          cantidadPublicar: catalogo.fichas.length,
+          cantidadPublicadaActual: cantidadViva,
+          catalogoCambio: cambioMientrasPublica()
+        });
+        if (!decisionViva.puede) {
+          var e = new Error(decisionViva.motivo);
+          e.codigo = decisionViva.motivo;
+          e.yaPublicado = decisionViva.yaPublicado;
+          throw e;
+        }
+        return subir(token, 0);
+      });
     }).then(verificar).then(function () {
+      if (cambioMientrasPublica()) throw errorCambio();
       try {
         localStorage.setItem(CLAVES.ultimoPublicado, JSON.stringify({
           cantidad: catalogo.fichas.length,
@@ -2879,17 +3021,33 @@
       } catch (e) { /* sin guardar */ }
       mostrarDatosApp();
       var mensaje = 'Listo: catálogo completo publicado y verificado (' +
-        catalogo.fichas.length.toLocaleString('es-PE') + ' fichas). Tu app lo baja sola.' +
-        (omitidas ? ' ' + omitidas + ' sin link no salieron.' : '');
+        catalogo.fichas.length.toLocaleString('es-PE') + ' fichas). Tu app lo baja sola.';
       aviso('aviso-publicar', mensaje, 'ok');
       if (opciones.automatico) avisoAutomatico(mensaje, 'ok');
       return true;
     }).catch(function (error) {
-      var mensaje = error.codigo === 'sin-permiso'
-        ? 'Supabase no dejó publicar. Inicia sesión con tu cuenta en la sección 6.'
-        : error.codigo === 'verificacion'
-          ? 'Subió pero no pude verificarlo. Revisa tu internet y publica otra vez.'
-          : 'No se pudo publicar. Revisa tu internet e inténtalo otra vez.';
+      var mensaje;
+      if (error.codigo === 'sin-permiso') {
+        // Supabase ya cerró la puerta a anon: desde ahora el
+        // panel exige sesión antes de intentar publicar.
+        if (!sesionSupabase()) marcarAuthRequerida();
+        mensaje = 'Supabase no dejó publicar. Inicia sesión con tu cuenta en la sección 6.';
+      } else if (error.codigo === 'sin-sesion') {
+        mensaje = mensajeNoPublica('sin-sesion');
+      } else if (error.codigo === 'cambio') {
+        mensaje = 'El catálogo cambió mientras publicaba. ' +
+          'Publica otra vez para que salga completo.';
+      } else if (error.codigo === 'menor-que-publicado') {
+        mensaje = mensajeNoPublica('menor-que-publicado', {
+          cantidad: catalogo.fichas.length,
+          yaPublicado: error.yaPublicado
+        });
+      } else if (error.codigo === 'verificacion' ||
+                 error.codigo === 'lectura') {
+        mensaje = 'No pude verificar lo publicado. Revisa tu internet y publica otra vez.';
+      } else {
+        mensaje = 'No se pudo publicar. Revisa tu internet e inténtalo otra vez.';
+      }
       aviso('aviso-publicar', mensaje, 'error');
       if (opciones.automatico) avisoAutomatico(mensaje, 'error');
       return false;
@@ -2901,6 +3059,7 @@
       return ok;
     });
   }
+
 
   function conectarEventos() {
     document.querySelectorAll('.pasos button[data-seccion]').forEach(function (boton) {
@@ -3079,6 +3238,18 @@
     $('btn-descargar').addEventListener('click', descargarCatalogo);
     $('btn-descargar-tendencias').addEventListener('click', descargarTendencias);
     $('btn-iniciar-sesion').addEventListener('click', iniciarSesionSupabase);
+    $('auth-requerida').addEventListener('change', function () {
+      var activada = $('auth-requerida').checked;
+      try {
+        if (activada) localStorage.setItem(CLAVES.authRequerida, '1');
+        else localStorage.removeItem(CLAVES.authRequerida);
+      } catch (e) { /* sin guardar */ }
+      pintarEstadoSesion();
+      aviso('aviso-publicar', activada
+        ? 'Listo: sin tu sesión ya no se publica desde este navegador.'
+        : 'Modo compatible: sin sesión se publica con anon, como antes.',
+        'info');
+    });
     $('btn-cerrar-sesion').addEventListener('click', cerrarSesionSupabase);
     $('btn-importar-catalogo').addEventListener('click', importarCatalogo);
     $('btn-guardar-supabase').addEventListener('click', guardarDatosSupabase);

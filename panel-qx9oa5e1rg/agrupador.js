@@ -2024,19 +2024,89 @@
     };
   }
 
-  // Publicación automática: catálogo COMPLETO o nada. Nunca un
-  // subconjunto, nunca mientras TMDb/importación siguen trabajando,
-  // nunca si el catálogo cambió desde que empezó el automático.
-  function puedePublicarAutomatico(o) {
+  /*
+   * Publicar: catálogo COMPLETO o nada (v21). Nunca un subconjunto,
+   * nunca mientras TMDb/tendencias/importación siguen trabajando,
+   * nunca si el catálogo cambió, nunca un catálogo mucho más chico
+   * que el ya publicado y nunca sin sesión cuando la seguridad
+   * «publicar solo Erick» está activada. El panel pasa los conteos
+   * REALES (fichas en el panel contra fichas que saldrían).
+   */
+  function decisionPublicacion(o) {
     o = o || {};
-    if (o.tmdbTrabajando || o.importando) return { puede: false, motivo: 'trabajando' };
+    if (o.otraPestana) return { puede: false, motivo: 'otra-pestana' };
+    if (o.tmdbTrabajando || o.tendenciasTrabajando || o.importando ||
+        o.secuenciaTrabajando) {
+      return { puede: false, motivo: 'trabajando' };
+    }
     if (o.errores) return { puede: false, motivo: 'errores' };
     if (!o.cantidadFichas) return { puede: false, motivo: 'sin-catalogo' };
-    if (o.cantidadPublicar !== o.cantidadFichas) return { puede: false, motivo: 'incompleto' };
-    if (o.cantidadAlEmpezar != null && o.cantidadAlEmpezar !== o.cantidadFichas) {
+    if (o.cantidadPublicar !== o.cantidadFichas) {
+      return { puede: false, motivo: 'incompleto' };
+    }
+    if (o.catalogoCambio ||
+        (o.cantidadAlEmpezar != null &&
+         o.cantidadAlEmpezar !== o.cantidadFichas)) {
       return { puede: false, motivo: 'cambio' };
     }
+    var yaPublicado = Math.max(
+      Number(o.cantidadUltimoPublicado) || 0,
+      Number(o.cantidadPublicadaActual) || 0);
+    if (yaPublicado >= 100 && o.cantidadPublicar < yaPublicado * 0.5) {
+      return { puede: false, motivo: 'menor-que-publicado',
+               yaPublicado: yaPublicado };
+    }
+    if (o.authRequerida && !o.tieneSesion) {
+      return { puede: false, motivo: 'sin-sesion' };
+    }
     return { puede: true, motivo: 'completo' };
+  }
+
+  // Compatibilidad: la vía rápida usa la misma decisión.
+  function puedePublicarAutomatico(o) {
+    return decisionPublicacion(o);
+  }
+
+  /*
+   * Conexión Supabase segura: solo https (http solo en localhost
+   * para pruebas), sin credenciales en la URL y jamás la clave
+   * secreta/service_role en el panel: solo la anon pública.
+   * Las claves nuevas sb_publishable_… sí valen; sb_secret_… no.
+   */
+  function rolDeClaveJwt(clave) {
+    var partes = String(clave || '').split('.');
+    if (partes.length !== 3) return '';
+    try {
+      var b64 = partes[1].replace(/-/g, '+').replace(/_/g, '/');
+      while (b64.length % 4) b64 += '=';
+      var texto = typeof atob === 'function'
+        ? atob(b64)
+        : Buffer.from(b64, 'base64').toString('utf8');
+      var datos = JSON.parse(texto);
+      return String(datos.role || '');
+    } catch (e) { return ''; }
+  }
+  function validarConexionSupabase(url, anon) {
+    var u = String(url || '').trim().replace(/\/+$/, '');
+    var clave = String(anon || '').trim();
+    if (!u || !clave) return { ok: false, motivo: 'faltan-datos' };
+    var parsed;
+    try { parsed = new URL(u); } catch (e) {
+      return { ok: false, motivo: 'url-invalida' };
+    }
+    var local = parsed.hostname === 'localhost' ||
+      parsed.hostname === '127.0.0.1';
+    if (parsed.protocol !== 'https:' && !(local && parsed.protocol === 'http:')) {
+      return { ok: false, motivo: 'url-no-segura' };
+    }
+    if (parsed.username || parsed.password) {
+      return { ok: false, motivo: 'url-con-clave' };
+    }
+    if (/^sb_secret_/i.test(clave) ||
+        rolDeClaveJwt(clave) === 'service_role') {
+      return { ok: false, motivo: 'clave-secreta' };
+    }
+    return { ok: true, motivo: 'ok', url: u };
   }
 
   // Semana ISO (lunes a domingo) de una fecha 'YYYY-MM-DD' o Date.
@@ -2411,28 +2481,46 @@
 
   // Solo http/https, sin credenciales en la URL y con tope de
   // largo: nada de javascript:, data: ni trucos importados.
+  // Un link «//servidor/…» (sin protocolo) se completa a https.
   function sanitizarUrl(valor) {
-    var texto = String(valor == null ? '' : valor).trim().slice(0, 4000);
-    if (!/^https?:\/\/\S+$/i.test(texto)) return '';
+    if (valor && typeof valor === 'object') {
+      valor = primerValor(valor,
+        ['url', 'link', 'src', 'href', 'path', 'file']);
+    }
+    var texto = String(valor == null ? '' : valor).trim()
+      .replace(/^["']|["']$/g, '').slice(0, 4000);
+    if (texto.indexOf('//') === 0) texto = 'https:' + texto;
+    if (!/^https?:\/\//i.test(texto)) return '';
+    if (/[\u0000-\u001f\u007f]/.test(texto)) return '';
     try {
       var url = new URL(texto);
       if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
       if (url.username || url.password) return '';
+      if (!url.hostname) return '';
       return url.href;
     } catch (e) {
       return '';
     }
   }
 
+  var CAMPOS_LINK = ['link', 'url', 'stream_url', 'streamUrl',
+    'video_url', 'videoUrl', 'playback_url', 'playbackUrl',
+    'source', 'src', 'href', 'file', 'video', 'stream', 'm3u8',
+    'mp4', 'enlace', 'archivo', 'url_stream'];
+
   function sanitizarVersionImportada(v, origen) {
-    if (!v || typeof v !== 'object') return null;
-    var link = sanitizarUrl(v.link);
+    if (typeof v === 'string') v = { link: v };
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+    var link = sanitizarUrl(primerValor(v, CAMPOS_LINK));
     if (!link) return null;
     return {
-      etiqueta: sanitizarTexto(v.etiqueta, 80),
+      etiqueta: sanitizarTexto(primerValor(v,
+        ['etiqueta', 'label', 'nombre', 'name', 'servidor', 'server']), 80),
       link: link,
-      calidad: sanitizarTexto(v.calidad, 30),
-      idioma: sanitizarTexto(v.idioma, 30),
+      calidad: sanitizarTexto(primerValor(v,
+        ['calidad', 'quality', 'resolucion', 'resolution']), 30),
+      idioma: sanitizarTexto(primerValor(v,
+        ['idioma', 'language', 'audio', 'lang']), 30),
       origen: origen
     };
   }
@@ -2447,33 +2535,43 @@
     if (!f || typeof f !== 'object' || Array.isArray(f)) return null;
     var tipo = f.tipo === 'serie' ? 'serie' : 'pelicula';
     var titulo = sanitizarTexto(f.titulo, 300) || 'Sin título';
-    var anio = parseInt(f.anio, 10);
-    anio = (anio >= 1900 && anio <= 2039) ? anio : null;
+    var anioTexto = String(f.anio == null ? '' : f.anio);
+    var anio = parseInt(anioTexto, 10);
+    if (!(anio >= 1900 && anio <= 2039)) {
+      var mAnio = anioTexto.match(/(19|20)\d{2}/);
+      anio = mAnio ? parseInt(mAnio[0], 10) : null;
+    }
     var id = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(String(f.id || ''))
       ? String(f.id) : hashId(tipo, titulo, anio);
     function versiones(lista) {
-      return (Array.isArray(lista) ? lista.slice(0, 5000) : [])
+      var vistas = new Set();
+      return versionesDeValor(lista, 5000)
         .map(function (v) { return sanitizarVersionImportada(v, origen); })
-        .filter(Boolean);
+        .filter(function (v) {
+          if (!v || vistas.has(v.link)) return false;
+          vistas.add(v.link);
+          return true;
+        });
     }
-    var temporadas = (Array.isArray(f.temporadas) ? f.temporadas.slice(0, 100) : [])
+    // Temporadas/episodios en cualquiera de sus formas comunes
+    // (lista, objeto por número, campos en inglés, links sueltos):
+    // se normalizan y después se sanitiza cada link.
+    var temporadas = temporadasDesdeJson(f).slice(0, 100)
       .map(function (t) {
-        if (!t || typeof t !== 'object') return null;
         return {
           numero: numeroEntero(t.numero, 1),
-          episodios: (Array.isArray(t.episodios) ? t.episodios.slice(0, 2000) : [])
+          episodios: (t.episodios || []).slice(0, 2000)
             .map(function (e) {
-              if (!e || typeof e !== 'object') return null;
               return {
                 numero: numeroEntero(e.numero, 1),
                 titulo: sanitizarTexto(e.titulo, 300),
                 versiones: versiones(e.versiones)
               };
             })
-            .filter(function (e) { return e && e.versiones.length; })
+            .filter(function (e) { return e.versiones.length; })
         };
       })
-      .filter(function (t) { return t && t.episodios.length; });
+      .filter(function (t) { return t.episodios.length; });
     var tmdbId = parseInt(f.tmdb_id, 10);
     var tendencia = parseInt(f.tendencia, 10);
     var ficha = {
@@ -2487,10 +2585,16 @@
       trailer: normalizarTrailerYoutube(f.trailer || ''),
       sinopsis: sanitizarTexto(f.sinopsis, 5000),
       _sinopsisManual: !!f._sinopsisManual,
-      generos: (Array.isArray(f.generos) ? f.generos.slice(0, 20) : [])
-        .map(function (g) { return sanitizarTexto(g, 50); })
+      generos: (typeof f.generos === 'string'
+          ? f.generos.split(/[,/|]/) : listaDe(f.generos, 20))
+        .map(function (g) {
+          return sanitizarTexto(g && typeof g === 'object'
+            ? primerValor(g, ['nombre', 'name', 'titulo', 'title']) : g, 50);
+        })
         .filter(Boolean),
-      categoria: sanitizarTexto(f.categoria, 100),
+      categoria: sanitizarTexto(f.categoria && typeof f.categoria === 'object'
+        ? primerValor(f.categoria, ['nombre', 'name', 'titulo', 'title'])
+        : f.categoria, 100),
       tmdb_id: tmdbId > 0 ? tmdbId : null,
       destacada: !!f.destacada,
       _destacadaManual: !!(f._destacadaManual || f.destacadaManual) ||
@@ -2504,12 +2608,12 @@
       _logoManual: !!f._logoManual || !!sanitizarUrl(f.logo),
       _trailerManual: !!f._trailerManual || !!normalizarTrailerYoutube(f.trailer || ''),
       _fondoSinTextoTmdb: !!(f._fondoSinTextoTmdb || f.fondoSinTexto),
-      versiones: tipo === 'serie' ? [] : versiones(f.versiones),
+      versiones: tipo === 'serie' ? [] : versiones(versionesDesdeJson(f)),
       temporadas: tipo === 'serie' ? temporadas : []
     };
     // Serie con versiones sueltas importadas: van a T1 E1, no se pierden.
     if (tipo === 'serie' && !ficha.temporadas.length) {
-      var sueltas = versiones(f.versiones);
+      var sueltas = versiones(versionesDesdeJson(f));
       if (sueltas.length) {
         ficha.temporadas = [{ numero: 1, episodios: [
           { numero: 1, titulo: 'Episodio 1', versiones: sueltas }] }];
@@ -2527,22 +2631,29 @@
   }
 
   /*
-   * JSON de series/catálogo (v20): el m3u8 de Erick trae las
+   * JSON de series/catálogo (v21): el m3u8 de Erick trae las
    * películas y las series vienen en un JSON aparte. Se aceptan
-   * las formas comunes sin pedirle que lo convierta:
-   *  - {fichas:[...]} (catalogo.json de siempre)
-   *  - [...] de series/películas sueltas
-   *  - {series:[...]}, {peliculas:[...], series:[...]},
-   *    {data|items|results|catalogo:[...]}
-   *  - cada título con nombre en titulo|title|name|nombre,
-   *    portada en portada|poster|cover|image|imagen,
-   *    temporadas en temporadas|seasons (lista u objeto por
-   *    número), episodios en episodios|episodes|capitulos|
-   *    chapters, y links en link|url|stream_url|file|video o
-   *    versiones|versions|sources|links (texto u objetos).
+   * las formas comunes y sus variantes sin pedirle convertir nada:
+   *  - {fichas:[...]} o {fichas:{...}} (catalogo.json)
+   *  - [...] de series/películas, o episodios planos con su serie
+   *  - {series|peliculas|movies|tv|shows|animes: [...] u objeto}
+   *  - envoltorios anidados {data|items|results|catalogo|catalog|
+   *    contenido|content|payload|response|result: ...}
+   *  - mapa por título/id {"Mi Serie": {seasons: ...}}
+   *  - título en titulo|title|name|nombre|show_name|original_title…,
+   *    portada en portada|poster|cover|image|imagen o images{…},
+   *    temporadas en temporadas|seasons (lista u objeto por número,
+   *    «season2», «T2»), episodios en episodios|episodes|capitulos|
+   *    chapters (lista, objeto por número o links sueltos), número
+   *    en numero|episode_number|ep|index… o en el título S01E02,
+   *    y links en link|url|stream_url|video_url|source|file… o
+   *    versiones|versions|sources|streams|servers|links|qualities
+   *    (texto, objetos, objeto por calidad/idioma o anidados).
    * Todo pasa por sanitizarFichaImportada: lista blanca, solo
-   * http/https, sin campos raros ni claves.
+   * http/https sin credenciales, sin campos raros ni claves, con
+   * topes y sin claves peligrosas (__proto__ y compañía).
    */
+  var CLAVES_PELIGROSAS = { '__proto__': 1, 'constructor': 1, 'prototype': 1 };
   function primerValor(obj, claves) {
     for (var i = 0; i < claves.length; i++) {
       var v = obj && obj[claves[i]];
@@ -2550,185 +2661,445 @@
     }
     return undefined;
   }
-  function listaDe(valor) {
-    if (Array.isArray(valor)) return valor;
+  // Número escondido en una clave: "2", "season2", "temporada_2", "T2".
+  function numeroDeClave(clave) {
+    var m = String(clave == null ? '' : clave).match(/(\d{1,3})\s*$/);
+    return m ? parseInt(m[1], 10) : null;
+  }
+  function copiaSegura(obj) {
+    var salida = {};
+    Object.keys(obj || {}).forEach(function (k) {
+      if (!CLAVES_PELIGROSAS[k]) salida[k] = obj[k];
+    });
+    return salida;
+  }
+  // Lista u objeto-mapa -> lista. En el mapa, la clave aporta el
+  // número si el valor no lo trae; claves peligrosas fuera.
+  function listaDe(valor, tope) {
+    var limite = tope || 30000;
+    if (Array.isArray(valor)) return valor.slice(0, limite);
     if (valor && typeof valor === 'object') {
-      return Object.keys(valor).sort(function (a, b) {
-        return (parseInt(a, 10) || 0) - (parseInt(b, 10) || 0);
-      }).map(function (k) {
-        var v = valor[k];
-        if (v && typeof v === 'object' && !Array.isArray(v) &&
-            v.numero === undefined && v.number === undefined) {
-          v = Object.assign({ numero: parseInt(k, 10) || undefined }, v);
-        }
-        return v;
-      });
+      return Object.keys(valor)
+        .filter(function (k) { return !CLAVES_PELIGROSAS[k]; })
+        .sort(function (a, b) {
+          var na = numeroDeClave(a), nb = numeroDeClave(b);
+          if (na != null && nb != null) return na - nb;
+          return a < b ? -1 : (a > b ? 1 : 0);
+        })
+        .slice(0, limite)
+        .map(function (k) {
+          var v = valor[k];
+          if (v && typeof v === 'object' && !Array.isArray(v) &&
+              v.numero === undefined && v.number === undefined) {
+            var n = numeroDeClave(k);
+            v = copiaSegura(v);
+            if (n != null) v.numero = n;
+            v._claveMapa = k;
+          } else if (Array.isArray(v)) {
+            // {"2": [episodios]}: la clave es el número de temporada.
+            v = v.slice();
+            v._numeroMapa = numeroDeClave(k);
+          }
+          return v;
+        });
     }
     return [];
   }
-  function versionesDesdeJson(obj) {
+  // Versiones desde cualquier valor: texto, lista, objeto-mapa por
+  // calidad/idioma/servidor u objetos con sources anidados.
+  function versionesDeValor(valor, tope, profundidad) {
     var salida = [];
-    var directas = primerValor(obj,
-      ['versiones', 'versions', 'sources', 'fuentes', 'links', 'urls']);
-    listaDe(directas).forEach(function (v) {
-      if (typeof v === 'string') salida.push({ link: v });
-      else if (v && typeof v === 'object') {
+    var nivel = profundidad || 0;
+    if (nivel > 3 || valor == null) return salida;
+    if (typeof valor === 'string') {
+      if (valor.trim()) salida.push({ link: valor.trim() });
+      return salida;
+    }
+    if (Array.isArray(valor)) {
+      valor.slice(0, tope || 5000).forEach(function (v) {
+        salida = salida.concat(versionesDeValor(v, tope, nivel + 1));
+      });
+      return salida.slice(0, tope || 5000);
+    }
+    if (typeof valor === 'object') {
+      var link = primerValor(valor, CAMPOS_LINK);
+      if (typeof link === 'string' && link.trim()) {
         salida.push({
-          link: primerValor(v, ['link', 'url', 'stream_url', 'streamUrl',
-            'file', 'video', 'src', 'href']),
-          etiqueta: primerValor(v, ['etiqueta', 'label', 'nombre', 'name',
-            'calidad', 'quality', 'idioma', 'language']),
-          calidad: primerValor(v, ['calidad', 'quality', 'resolucion']),
-          idioma: primerValor(v, ['idioma', 'language', 'audio'])
+          link: link.trim(),
+          etiqueta: primerValor(valor,
+            ['etiqueta', 'label', 'nombre', 'name', 'servidor', 'server']),
+          calidad: primerValor(valor,
+            ['calidad', 'quality', 'resolucion', 'resolution']),
+          idioma: primerValor(valor,
+            ['idioma', 'language', 'audio', 'lang'])
         });
       }
-    });
-    var unico = primerValor(obj,
-      ['link', 'url', 'stream_url', 'streamUrl', 'file', 'video',
-       'src', 'href', 'enlace']);
-    if (typeof unico === 'string' && unico &&
-        !salida.some(function (v) { return v.link === unico; })) {
-      salida.push({ link: unico,
-        calidad: primerValor(obj, ['calidad', 'quality']),
-        idioma: primerValor(obj, ['idioma', 'language', 'audio']) });
+      // Anidados: {sources:[...]}, {streams:{HD:url}} dentro de uno.
+      ['versiones', 'versions', 'sources', 'fuentes', 'streams',
+       'servers', 'servidores', 'links', 'urls', 'qualities',
+       'calidades', 'opciones'].forEach(function (campo) {
+        if (valor[campo] != null) {
+          salida = salida.concat(
+            versionesDeValor(valor[campo], tope, nivel + 1));
+        }
+      });
+      if (!salida.length) {
+        // Objeto-mapa: {"HD": "https://…", "Latino": {url: "…"}}.
+        Object.keys(valor).forEach(function (k) {
+          if (CLAVES_PELIGROSAS[k]) return;
+          var v = valor[k];
+          if (typeof v === 'string' && /^(https?:)?\/\//i.test(v.trim())) {
+            salida.push({ link: v.trim(), etiqueta: k });
+          } else if (v && typeof v === 'object') {
+            versionesDeValor(v, tope, nivel + 1).forEach(function (x) {
+              if (!x.etiqueta) x.etiqueta = k;
+              salida.push(x);
+            });
+          }
+        });
+      }
     }
-    return salida;
+    // Sin duplicar el mismo link dentro de la misma ficha/episodio.
+    var vistas = new Set();
+    return salida.filter(function (v) {
+      if (!v.link || vistas.has(v.link)) return false;
+      vistas.add(v.link);
+      return true;
+    }).slice(0, tope || 5000);
+  }
+  function versionesDesdeJson(obj) {
+    if (!obj || typeof obj !== 'object') return [];
+    var salida = [];
+    ['versiones', 'versions', 'sources', 'fuentes', 'streams',
+     'servers', 'servidores', 'links', 'urls', 'qualities',
+     'calidades', 'opciones'].forEach(function (campo) {
+      if (obj[campo] != null) {
+        salida = salida.concat(versionesDeValor(obj[campo], 5000));
+      }
+    });
+    var unico = primerValor(obj, CAMPOS_LINK);
+    if (typeof unico === 'string' && unico.trim()) {
+      salida.push({
+        link: unico.trim(),
+        calidad: primerValor(obj, ['calidad', 'quality']),
+        idioma: primerValor(obj, ['idioma', 'language', 'audio'])
+      });
+    } else if (unico && typeof unico === 'object') {
+      salida = salida.concat(versionesDeValor(unico, 5000));
+    }
+    var vistas = new Set();
+    return salida.filter(function (v) {
+      if (!v.link || vistas.has(v.link)) return false;
+      vistas.add(v.link);
+      return true;
+    });
+  }
+  var CAMPOS_NUMERO_EPISODIO = ['numero', 'number', 'episodio',
+    'episode', 'episode_number', 'episodeNumber', 'ep_number',
+    'capitulo', 'capitulo_numero', 'chapter', 'ep', 'num', 'index',
+    'order', 'position', 'orden'];
+  var CAMPOS_TITULO_EPISODIO = ['titulo', 'title', 'nombre', 'name',
+    'episode_title', 'titulo_episodio', 'nombre_episodio'];
+  function numeroEpisodioDe(valor, titulo) {
+    if (typeof valor === 'string') {
+      var det = detectarEpisodio(valor);
+      if (det && det.episodio) return det;
+      var m = valor.match(/(\d{1,3})\s*$/);
+      if (m) return { temporada: null, episodio: parseInt(m[1], 10) };
+    }
+    var n = parseInt(valor, 10);
+    if (n > 0) return { temporada: null, episodio: n };
+    if (titulo) {
+      var d = detectarEpisodio(String(titulo));
+      if (d && d.episodio) return d;
+    }
+    return { temporada: null, episodio: null };
   }
   function episodioDesdeJson(e, indice) {
-    if (!e || typeof e !== 'object') return null;
-    if (typeof e === 'string') return null;
-    var numero = parseInt(primerValor(e,
-      ['numero', 'number', 'episodio', 'episode', 'capitulo', 'chapter',
-       'ep', 'num']), 10);
-    if (!numero && e.title) {
-      var det = detectarEpisodio(String(e.title));
-      if (det) numero = det.episodio;
+    if (typeof e === 'string') {
+      return e.trim()
+        ? { numero: indice + 1, titulo: '',
+            versiones: [{ link: e.trim() }] }
+        : null;
     }
+    if (!e || typeof e !== 'object' || Array.isArray(e)) return null;
+    var titulo = primerValor(e, CAMPOS_TITULO_EPISODIO) || '';
+    var det = numeroEpisodioDe(primerValor(e, CAMPOS_NUMERO_EPISODIO), titulo);
+    var temporada = parseInt(primerValor(e,
+      ['temporada', 'season', 'season_number', 'seasonNumber',
+       'temporada_numero', '_temporada']), 10);
     return {
-      numero: numero > 0 ? numero : indice + 1,
-      titulo: primerValor(e, ['titulo', 'title', 'nombre', 'name']) || '',
+      numero: det.episodio > 0 ? det.episodio : indice + 1,
+      titulo: String(titulo),
+      _temporada: temporada > 0 ? temporada
+        : (det.temporada > 0 ? det.temporada : null),
       versiones: versionesDesdeJson(e)
     };
   }
+  var CAMPOS_EPISODIOS = ['episodios', 'episodes', 'capitulos',
+    'chapters', 'caps', 'items', 'data'];
+  function episodiosDeValor(valor) {
+    return listaDe(valor, 2000).map(episodioDesdeJson).filter(Boolean);
+  }
   function temporadasDesdeJson(obj) {
-    var crudas = primerValor(obj, ['temporadas', 'seasons', 'temporada']);
+    if (!obj || typeof obj !== 'object') return [];
+    var crudas = primerValor(obj,
+      ['temporadas', 'seasons', 'temporada', 'season', 'series_seasons']);
     var salida = [];
-    listaDe(crudas).forEach(function (t, i) {
+    listaDe(crudas, 100).forEach(function (t, i) {
+      if (typeof t === 'string') return;
       if (!t || typeof t !== 'object') return;
       var numero = parseInt(primerValor(t,
-        ['numero', 'number', 'temporada', 'season', 'num']), 10);
-      var episodiosCrudos = primerValor(t,
-        ['episodios', 'episodes', 'capitulos', 'chapters', 'items']);
-      var episodios = listaDe(episodiosCrudos)
-        .map(episodioDesdeJson).filter(Boolean);
-      // Temporada que es lista directa de episodios.
-      if (!episodios.length && Array.isArray(t)) {
-        episodios = t.map(episodioDesdeJson).filter(Boolean);
+        ['numero', 'number', 'temporada', 'season', 'season_number',
+         'seasonNumber', 'num']), 10);
+      if (!(numero > 0) && t._numeroMapa) numero = t._numeroMapa;
+      var episodios = [];
+      if (Array.isArray(t)) {
+        episodios = episodiosDeValor(t);
+      } else {
+        episodios = episodiosDeValor(primerValor(t, CAMPOS_EPISODIOS));
+        if (!episodios.length) {
+          // Temporada con un solo link o mapa de episodios suelto.
+          var directas = versionesDesdeJson(t);
+          if (directas.length) {
+            episodios = [{ numero: 1, titulo: '', versiones: directas }];
+          }
+        }
       }
+      episodios = episodios.filter(function (e) {
+        return e.versiones && e.versiones.length;
+      });
       if (episodios.length) {
         salida.push({ numero: numero > 0 ? numero : i + 1,
                       episodios: episodios });
       }
     });
     if (!salida.length) {
-      var episodiosSueltos = primerValor(obj,
-        ['episodios', 'episodes', 'capitulos', 'chapters']);
-      var lista = listaDe(episodiosSueltos);
+      var lista = episodiosDeValor(primerValor(obj, CAMPOS_EPISODIOS));
       if (lista.length) {
-        var porTemporada = {};
-        lista.forEach(function (e, i) {
-          var ep = episodioDesdeJson(e, i);
-          if (!ep) return;
-          var temp = parseInt(e && primerValor(e,
-            ['temporada', 'season', 'season_number', 'temporada_numero']), 10);
-          temp = temp > 0 ? temp : 1;
-          if (!porTemporada[temp]) porTemporada[temp] = [];
-          porTemporada[temp].push(ep);
+        var porTemporada = new Map();
+        lista.forEach(function (ep) {
+          if (!ep.versiones.length) return;
+          var temp = ep._temporada > 0 ? ep._temporada : 1;
+          if (!porTemporada.has(temp)) porTemporada.set(temp, []);
+          porTemporada.get(temp).push(ep);
         });
-        Object.keys(porTemporada).forEach(function (k) {
-          salida.push({ numero: parseInt(k, 10),
-                        episodios: porTemporada[k] });
+        Array.from(porTemporada.keys()).sort(function (a, b) {
+          return a - b;
+        }).forEach(function (temp) {
+          salida.push({ numero: temp,
+                        episodios: porTemporada.get(temp) });
         });
       }
     }
+    // Fuera la marca interna antes de sanitizar/publicar.
+    salida.forEach(function (t) {
+      t.episodios.forEach(function (e) { delete e._temporada; });
+    });
     return salida;
+  }
+  function textoDeValor(v) {
+    if (v && typeof v === 'object') {
+      return primerValor(v, ['nombre', 'name', 'titulo', 'title',
+        'url', 'link', 'src', 'path']);
+    }
+    return v;
   }
   function fichaDesdeJson(obj, tipoSugerido) {
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
-    var titulo = primerValor(obj,
-      ['titulo', 'title', 'nombre', 'name', 'serie', 'pelicula']);
-    if (!titulo) return null;
+    // Anidado {info|data|details:{...}, episodes:[...]}: se junta
+    // sin pisar lo de afuera.
+    var anidado = primerValor(obj, ['info', 'details', 'detalle']);
+    if (!anidado && obj.data && typeof obj.data === 'object' &&
+        !Array.isArray(obj.data) &&
+        (obj.data.title || obj.data.name || obj.data.titulo ||
+         obj.data.seasons || obj.data.temporadas)) {
+      anidado = obj.data;
+    }
+    if (anidado && typeof anidado === 'object' && !Array.isArray(anidado)) {
+      var junto = copiaSegura(anidado);
+      Object.keys(copiaSegura(obj)).forEach(function (k) {
+        if (k !== 'info' && k !== 'details' && k !== 'detalle' &&
+            k !== 'data') junto[k] = obj[k];
+      });
+      obj = junto;
+    }
+    var titulo = textoDeValor(primerValor(obj,
+      ['titulo', 'title', 'nombre', 'name', 'titulo_es', 'name_es',
+       'show_name', 'series_name', 'movie_title', 'original_title',
+       'original_name', 'serie', 'pelicula', '_claveMapa']));
+    if (!titulo || typeof titulo !== 'string' && typeof titulo !== 'number') {
+      return null;
+    }
     var temporadas = temporadasDesdeJson(obj);
-    var tipoCrudo = String(primerValor(obj,
-      ['tipo', 'type', 'categoria_tipo']) || '').toLowerCase();
-    var tipo = /serie|tv|show/.test(tipoCrudo) ? 'serie'
+    var tipoCrudo = sinAcentos(String(textoDeValor(primerValor(obj,
+      ['tipo', 'type', 'categoria_tipo', 'media_type'])) || '')).toLowerCase();
+    var tipo = /serie|tv|show|anime|dorama|novela|telenovela/.test(tipoCrudo)
+      ? 'serie'
       : /pelicula|movie|film/.test(tipoCrudo) ? 'pelicula'
       : (temporadas.length ? 'serie' : (tipoSugerido || 'pelicula'));
-    var anio = parseInt(primerValor(obj,
-      ['anio', 'year', 'ano', 'release_year']), 10);
-    if (!anio) {
-      var fecha = String(primerValor(obj,
-        ['release_date', 'first_air_date', 'fecha', 'estreno']) || '');
-      var m = fecha.match(/(19|20)\d{2}/);
-      if (m) anio = parseInt(m[0], 10);
-    }
+    var anioCrudo = primerValor(obj,
+      ['anio', 'year', 'ano', 'release_year', 'release_date',
+       'first_air_date', 'fecha', 'estreno', 'date']);
+    var mAnio = String(anioCrudo == null ? '' : anioCrudo)
+      .match(/(19|20)\d{2}/);
+    var anio = mAnio ? parseInt(mAnio[0], 10) : null;
     var generos = primerValor(obj, ['generos', 'genres', 'genero', 'genre']);
     if (typeof generos === 'string') {
       generos = generos.split(/[,/|]/).map(function (g) { return g.trim(); });
+    } else {
+      generos = listaDe(generos, 20).map(textoDeValor);
     }
+    var imagenes = (obj.images && typeof obj.images === 'object')
+      ? obj.images : {};
     return {
       id: obj.id && typeof obj.id === 'string' ? obj.id : undefined,
       tipo: tipo,
       titulo: String(titulo),
-      anio: anio || null,
-      portada: primerValor(obj, ['portada', 'poster', 'cover', 'image',
-        'imagen', 'poster_path', 'stream_icon', 'caratula']),
-      fondo: primerValor(obj, ['fondo', 'backdrop', 'backdrop_path',
-        'background', 'fanart']),
-      logo: primerValor(obj, ['logo', 'logoTitulo', 'logo_titulo']),
-      trailer: primerValor(obj, ['trailer', 'trailer_url', 'youtube']),
-      sinopsis: primerValor(obj, ['sinopsis', 'overview', 'descripcion',
-        'description', 'plot', 'resumen']),
+      anio: anio,
+      portada: textoDeValor(primerValor(obj, ['portada', 'poster',
+        'cover', 'image', 'imagen', 'poster_path', 'stream_icon',
+        'caratula', 'thumbnail']) ||
+        primerValor(imagenes, ['poster', 'portada', 'cover', 'image'])),
+      fondo: textoDeValor(primerValor(obj, ['fondo', 'backdrop',
+        'backdrop_path', 'background', 'fanart']) ||
+        primerValor(imagenes, ['backdrop', 'fondo', 'background', 'fanart'])),
+      logo: textoDeValor(primerValor(obj,
+        ['logo', 'logoTitulo', 'logo_titulo']) ||
+        primerValor(imagenes, ['logo'])),
+      trailer: textoDeValor(primerValor(obj,
+        ['trailer', 'trailer_url', 'youtube'])),
+      sinopsis: textoDeValor(primerValor(obj, ['sinopsis', 'overview',
+        'descripcion', 'description', 'plot', 'resumen'])),
       generos: Array.isArray(generos) ? generos : [],
-      categoria: primerValor(obj, ['categoria', 'category', 'grupo',
-        'group', 'category_name']) || (tipo === 'serie' ? 'Series' : ''),
-      tmdb_id: primerValor(obj, ['tmdb_id', 'tmdbId']),
+      categoria: textoDeValor(primerValor(obj, ['categoria', 'category',
+        'grupo', 'group', 'category_name'])) ||
+        (tipo === 'serie' ? 'Series' : ''),
+      tmdb_id: primerValor(obj, ['tmdb_id', 'tmdbId', 'id_tmdb']),
       destacada: !!obj.destacada,
       tendencia: obj.tendencia,
       versiones: versionesDesdeJson(obj),
       temporadas: temporadas
     };
   }
-  function convertirJsonCatalogo(datos, origen) {
-    if (!datos || typeof datos !== 'object') {
+  // ¿Es un episodio plano? {serie:"X", temporada:1, episodio:2, url}
+  function esEpisodioPlano(obj) {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+    if (primerValor(obj, ['temporadas', 'seasons'])) return false;
+    var tieneSerie = !!primerValor(obj,
+      ['serie', 'series_name', 'show_name', 'nombre_serie', 'show']);
+    var tieneTemp = primerValor(obj,
+      ['temporada', 'season', 'season_number']) != null;
+    var tieneEp = primerValor(obj, CAMPOS_NUMERO_EPISODIO) != null;
+    return tieneSerie || (tieneTemp && tieneEp);
+  }
+  function fichasDesdeEpisodiosPlanos(lista, origen) {
+    var porSerie = new Map();
+    var omitidas = 0;
+    lista.forEach(function (obj, i) {
+      var tituloSerie = textoDeValor(primerValor(obj,
+        ['serie', 'series_name', 'show_name', 'nombre_serie', 'show',
+         'titulo', 'title', 'name', 'nombre']));
+      var ep = episodioDesdeJson(obj, i);
+      if (!tituloSerie || !ep || !ep.versiones.length) {
+        omitidas++;
+        return;
+      }
+      var anioCrudo = primerValor(obj, ['anio', 'year', 'ano']);
+      var mAnio = String(anioCrudo == null ? '' : anioCrudo)
+        .match(/(19|20)\d{2}/);
+      var clave = claveTitulo(String(tituloSerie)) + '|' +
+        (mAnio ? mAnio[0] : '');
+      if (!porSerie.has(clave)) {
+        porSerie.set(clave, {
+          titulo: String(tituloSerie),
+          anio: mAnio ? parseInt(mAnio[0], 10) : null,
+          portada: textoDeValor(primerValor(obj,
+            ['portada', 'poster', 'cover', 'image', 'imagen'])),
+          episodios: []
+        });
+      }
+      // El título del episodio no es el de la serie.
+      if (ep.titulo && claveTitulo(ep.titulo) === claveTitulo(String(tituloSerie))) {
+        ep.titulo = 'Episodio ' + ep.numero;
+      }
+      porSerie.get(clave).episodios.push(ep);
+    });
+    var fichas = [];
+    porSerie.forEach(function (grupo) {
+      var cruda = {
+        tipo: 'serie', titulo: grupo.titulo, anio: grupo.anio,
+        portada: grupo.portada, categoria: 'Series',
+        episodios: grupo.episodios, versiones: []
+      };
+      cruda.temporadas = temporadasDesdeJson(cruda);
+      delete cruda.episodios;
+      var limpia = sanitizarFichaImportada(cruda, origen);
+      if (limpia && esReproducible(limpia)) fichas.push(limpia);
+      else omitidas++;
+    });
+    return { fichas: fichas, omitidas: omitidas };
+  }
+  function convertirJsonCatalogo(datos, origen, profundidad) {
+    var nivel = profundidad || 0;
+    if (!datos || typeof datos !== 'object' || nivel > 6) {
       return { ok: false, motivo: 'sin-fichas', fichas: [], omitidas: 0 };
     }
-    if (Array.isArray(datos.fichas)) {
+    if (!Array.isArray(datos) && datos.fichas != null &&
+        typeof datos.fichas === 'object') {
       return validarCatalogoImportado(datos, origen);
     }
     var grupos = [];
-    if (Array.isArray(datos)) grupos.push({ lista: datos, tipo: null });
-    [['series', 'serie'], ['peliculas', 'pelicula'],
-     ['movies', 'pelicula'], ['tv', 'serie'], ['shows', 'serie']
-    ].forEach(function (par) {
-      if (Array.isArray(datos[par[0]])) {
-        grupos.push({ lista: datos[par[0]], tipo: par[1] });
+    if (Array.isArray(datos)) {
+      grupos.push({ lista: datos, tipo: null });
+    } else {
+      [['series', 'serie'], ['peliculas', 'pelicula'],
+       ['movies', 'pelicula'], ['tv', 'serie'], ['shows', 'serie'],
+       ['animes', 'serie'], ['doramas', 'serie'], ['novelas', 'serie'],
+       ['telenovelas', 'serie']
+      ].forEach(function (par) {
+        var lista = listaDe(datos[par[0]], 30000);
+        if (lista.length) grupos.push({ lista: lista, tipo: par[1] });
+      });
+      if (!grupos.length) {
+        var planos = listaDe(primerValor(datos,
+          ['episodios', 'episodes', 'capitulos', 'chapters']), 30000);
+        if (planos.length && planos.some(esEpisodioPlano)) {
+          grupos.push({ lista: planos, tipo: 'serie', planos: true });
+        }
       }
-    });
-    if (!grupos.length) {
-      ['data', 'items', 'results', 'catalogo', 'contenido', 'lista']
-        .forEach(function (clave) {
-          if (Array.isArray(datos[clave])) {
+      if (!grupos.length) {
+        ['data', 'items', 'results', 'catalogo', 'catalog',
+         'contenido', 'content', 'lista', 'list', 'payload',
+         'response', 'result', 'body'].forEach(function (clave) {
+          if (grupos.length || datos[clave] == null ||
+              typeof datos[clave] !== 'object') return;
+          var dentro = convertirJsonCatalogo(datos[clave], origen, nivel + 1);
+          if (dentro.ok) {
+            grupos.push({ fichasListas: dentro.fichas,
+                          omitidas: dentro.omitidas });
+          } else if (Array.isArray(datos[clave]) && datos[clave].length) {
             grupos.push({ lista: datos[clave], tipo: null });
-          } else if (datos[clave] && typeof datos[clave] === 'object' &&
-                     !grupos.length) {
-            var dentro = convertirJsonCatalogo(datos[clave], origen);
-            if (dentro.ok) grupos.push({ fichasListas: dentro.fichas });
           }
         });
-    }
-    if (!grupos.length && (datos.titulo || datos.title || datos.name)) {
-      grupos.push({ lista: [datos], tipo: null });
+      }
+      if (!grupos.length &&
+          (datos.titulo || datos.title || datos.name || datos.nombre)) {
+        grupos.push({ lista: [datos], tipo: null });
+      }
+      if (!grupos.length) {
+        // Mapa por título/id: {"Mi Serie": {seasons: [...]}, ...}
+        var valores = listaDe(datos, 30000).filter(function (v) {
+          return v && typeof v === 'object';
+        });
+        if (valores.length && valores.some(function (v) {
+          return v.titulo || v.title || v.name || v.nombre ||
+            v._claveMapa || v.temporadas || v.seasons ||
+            versionesDesdeJson(v).length;
+        })) {
+          grupos.push({ lista: valores, tipo: null });
+        }
+      }
     }
     var total = grupos.reduce(function (n, g) {
       return n + (g.lista ? g.lista.length : g.fichasListas.length);
@@ -2742,7 +3113,17 @@
     var fichas = [];
     var omitidas = 0;
     grupos.forEach(function (g) {
-      if (g.fichasListas) { fichas = fichas.concat(g.fichasListas); return; }
+      if (g.fichasListas) {
+        fichas = fichas.concat(g.fichasListas);
+        omitidas += g.omitidas || 0;
+        return;
+      }
+      if (g.planos || (g.lista.length && g.lista.every(esEpisodioPlano))) {
+        var planos = fichasDesdeEpisodiosPlanos(g.lista, origen);
+        fichas = fichas.concat(planos.fichas);
+        omitidas += planos.omitidas;
+        return;
+      }
       g.lista.forEach(function (obj) {
         var cruda = fichaDesdeJson(obj, g.tipo);
         var limpia = cruda && sanitizarFichaImportada(cruda, origen);
@@ -2768,16 +3149,40 @@
   }
 
   function validarCatalogoImportado(datos, origen) {
-    if (!datos || typeof datos !== 'object' || !Array.isArray(datos.fichas)) {
+    if (!datos || typeof datos !== 'object' || datos.fichas == null ||
+        typeof datos.fichas !== 'object') {
       return { ok: false, motivo: 'sin-fichas', fichas: [], omitidas: 0 };
     }
-    if (datos.fichas.length > 30000) {
+    var lista = listaDe(datos.fichas, 30001);
+    if (lista.length > 30000) {
       return { ok: false, motivo: 'muy-grande', fichas: [], omitidas: 0 };
     }
     var fichas = [];
     var omitidas = 0;
-    datos.fichas.forEach(function (f) {
+    lista.forEach(function (f) {
+      // Forma canónica y variantes: se queda la que traiga más
+      // versiones, conservando las marcas manuales del respaldo.
       var limpia = sanitizarFichaImportada(f, origen);
+      var cruda = fichaDesdeJson(f, f && f.tipo);
+      var variante = cruda && sanitizarFichaImportada(cruda, origen);
+      if (variante && (!limpia ||
+          contarVersiones(variante) > contarVersiones(limpia) ||
+          (variante.temporadas.length && !limpia.temporadas.length) ||
+          (limpia.titulo === 'Sin título' &&
+           variante.titulo !== 'Sin título'))) {
+        if (limpia) {
+          ['_sinopsisManual', '_destacadaManual',
+           '_ordenDestacadaManual', '_tipoManual', '_tipoExplicito',
+           '_portadaManual', '_fondoManual', '_logoManual',
+           '_trailerManual', '_fondoSinTextoTmdb'].forEach(function (k) {
+            if (limpia[k]) variante[k] = limpia[k];
+          });
+          if (limpia.sinopsis && !variante.sinopsis) {
+            variante.sinopsis = limpia.sinopsis;
+          }
+        }
+        limpia = variante;
+      }
       if (limpia && esReproducible(limpia)) fichas.push(limpia);
       else omitidas++;
     });
@@ -2788,6 +3193,7 @@
       omitidas: omitidas
     };
   }
+
 
   /*
    * Caché TMDb con vencimiento: lo que no se encontró se vuelve
@@ -2868,6 +3274,8 @@
     debeReintentar: debeReintentar,
     esperaReintentoMs: esperaReintentoMs,
     puedePublicarAutomatico: puedePublicarAutomatico,
+    decisionPublicacion: decisionPublicacion,
+    validarConexionSupabase: validarConexionSupabase,
     validarTextoLista: validarTextoLista,
     sanitizarTexto: sanitizarTexto,
     sanitizarUrl: sanitizarUrl,

@@ -6,7 +6,7 @@
 <title>Razer Max — Panel de mi catálogo</title>
 <meta name="description" content="Panel privado de Razer Max para importar, ordenar y publicar el catálogo.">
 <meta name="theme-color" content="#000000">
-<link rel="stylesheet" href="styles.css?v=20">
+<link rel="stylesheet" href="styles.css?v=21">
 </head>
 <body>
 
@@ -41,7 +41,7 @@
 <header class="cabecera">
   <div class="contenedor">
     <div class="marca">
-      <img class="logo-r" src="logo.png?v=20" alt="" aria-hidden="true">
+      <img class="logo-r" src="logo.png?v=21" alt="" aria-hidden="true">
       <div class="marca-texto">
         <h1>RAZER MAX</h1>
         <p class="marca-sub">Panel de mi catálogo</p>
@@ -444,7 +444,7 @@
 
       <div class="bloque bloque-seguridad">
         <h3>Publicar solo tú</h3>
-        <p class="ayuda">Inicia sesión con tu cuenta de Supabase y publicas con tu cuenta. La app sigue leyendo sola. Sin sesión se publica en modo compatible, como antes.</p>
+        <p class="ayuda">Inicia sesión con tu cuenta de Supabase y publicas con tu cuenta. La app sigue leyendo sola. Sin sesión se publica en modo compatible, como antes, salvo que actives la casilla de abajo.</p>
         <p id="estado-sesion" class="conteo" aria-live="polite"></p>
         <div class="grilla-campos">
           <label class="campo">
@@ -460,7 +460,11 @@
           <button type="button" class="boton" id="btn-iniciar-sesion">Iniciar sesión</button>
           <button type="button" class="boton discreto" id="btn-cerrar-sesion" hidden>Cerrar sesión</button>
         </div>
-        <p class="ayuda">Tu contraseña no se guarda. Cuando quieras cerrar la publicación a solo tu cuenta, sigue los pasos del README (supabase-seguro.sql).</p>
+        <label class="campo-check">
+          <input type="checkbox" id="auth-requerida">
+          <span>Ya activé publicar solo yo: sin mi sesión no se publica</span>
+        </label>
+        <p class="ayuda">Tu contraseña no se guarda. Marca la casilla solo después de correr supabase-seguro.sql en Supabase (pasos en el README): desde ahí, sin tu sesión el panel no publica y la app sigue leyendo sola.</p>
       </div>
 
       <div id="datos-app" class="datos-app" hidden>
@@ -503,8 +507,8 @@
   </footer>
 </main>
 
-<script src="agrupador.js?v=20"></script>
-<script src="config.js?v=20"></script>
-<script src="panel.js?v=20"></script>
+<script src="agrupador.js?v=21"></script>
+<script src="config.js?v=21"></script>
+<script src="panel.js?v=21"></script>
 </body>
 </html>

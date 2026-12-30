@@ -19,5 +19,10 @@
  */
 window.CONFIG_PANEL = {
   supabaseUrl: '',      // Ejemplo: 'https://tuproyecto.supabase.co'
-  supabaseAnonKey: ''   // La clave "anon public" de Project Settings -> API
+  supabaseAnonKey: '',  // La clave "anon public" de Project Settings -> API
+  // Pon true SOLO después de correr supabase-seguro.sql: desde
+  // ahí el panel no publica sin la sesión de Erick. En false
+  // sigue el modo compatible de siempre. Nunca pongas aquí la
+  // clave secreta/service_role ni la clave de TMDb.
+  supabaseAuthRequerida: false
 };
