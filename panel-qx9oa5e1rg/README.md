@@ -161,7 +161,7 @@ tabla en otro proyecto; en ese caso se cambian los datos en `config.js`
 | Archivo | Qué es |
 |---|---|
 | `index.html` | La página del panel (secciones numeradas 1–6). |
-| `styles.css` | Estilos: controles grandes, tema cine oscuro. |
+| `styles.css` | Estilos elegantes tipo Netflix/Razer Max: poco texto, tarjetas, iconos SVG y animaciones fluidas con respeto a `prefers-reduced-motion`. |
 | `agrupador.js` | Lógica pura: parsear M3U + agrupar + ayudas TMDb. |
 | `panel.js` | La interfaz: importar, fichas, editor, TMDb, IndexedDB, publicar. |
 | `supabase.sql` | SQL para crear la tabla del catálogo (con pasos en español). |
@@ -199,15 +199,17 @@ por tandas con progreso (`parsearM3UEnTandas`, `agruparEnTandas`,
 
 ## Publicar el panel en GitHub Pages
 
-Estilo visual Razer Max (fondo negro, verde/lima, logo R + RAZER MAX,
-avatar naranja E), mismo panel vinculado a la app: solo cambia cómo
-se ve, no las funciones ni la conexión.
+Estilo visual Razer Max elegante tipo Netflix (fondo negro, verde/lima,
+logo R + RAZER MAX, avatar naranja E, resumen en cifras grandes,
+navegación por pasos, iconos SVG sin emojis y animaciones fluidas),
+mismo panel vinculado a la app: solo cambia cómo se ve, no las
+funciones ni la conexión.
 
 Publicado y verificado en vivo el 2026-12-30 en el repo
 `precuenta44-glitch/reproductor-m3u`, carpeta privada `panel-qx9oa5e1rg`
 (link en privado, no compartir). Para republicar una corrección se suben
 los archivos cambiados a esa misma carpeta; `index.html` referencia
-`styles.css`, `agrupador.js`, `config.js` y `panel.js` con `?v=4` para
+`styles.css`, `agrupador.js`, `config.js` y `panel.js` con `?v=5` para
 que el navegador no se quede con la copia vieja en caché.
 
 Nota: en GitHub Pages (https) importar listas por link `http://` puede ser
