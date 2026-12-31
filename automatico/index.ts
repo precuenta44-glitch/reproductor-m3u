@@ -1,6 +1,7 @@
-// completar-catalogo — Razer Max v37 (v34 cuota CDN/delta +
+// completar-catalogo — Razer Max v38 (v34 cuota CDN/delta +
 // publicar por partes sin error 500 + memoria permanente de
-// metadatos aparte del catálogo, fila oculta id=3)
+// metadatos fila oculta id=3 + panel guardado en el servidor
+// fila oculta id=5, igual en cualquier dispositivo)
 // Completa portadas/fondos sin nombre/logos/tráilers en TMDb y
 // publica en la app SIN que el panel esté abierto. Lo despierta
 // pg_cron cada 15 minutos (ver supabase-automatico.sql).
@@ -782,7 +783,7 @@ async function memoriaObtener(body: any): Promise<Response> {
     }
   }
   return json({
-    ok: true, version: 37, memoriaMetadatos: true,
+    ok: true, version: 38, memoriaMetadatos: true, panelServidor: true,
     cantidad: Object.keys(entradas).length, entradas,
   });
 }
@@ -1020,6 +1021,217 @@ async function publicarFinalizar(body: any): Promise<Response> {
   });
 }
 
+// ---------- v38: panel guardado en el servidor ----------
+// El estado completo del panel (fichas con sus marcas, listas
+// y ajustes seguros) vive aparte del catálogo publicado, en la
+// fila oculta catalogo id=5 + partes chicas. Abrir el panel en
+// cualquier celular/computadora baja ese estado y se ve igual:
+// todo importado, sin volver a poner la lista. Solo suben las
+// partes que cambiaron. La clave TMDb, la contraseña y la
+// sesión nunca viajan. Si dos dispositivos cambian desde la
+// misma revisión, el segundo recibe 409 conflicto-panel y no
+// se pisa nada hasta que Erick elija.
+const ID_PANEL = 5;
+function idPartePanel(sesion: string, parte: number): number {
+  let h = 0;
+  for (let i = 0; i < sesion.length; i++) {
+    h = (Math.imul(h, 31) + sesion.charCodeAt(i)) >>> 0;
+  }
+  return 2000000 + (h % 8000) * 200 + parte;
+}
+function textoCorto(v: unknown, max: number): string {
+  return String(v || "").slice(0, max);
+}
+function listasPanelValidas(listas: any): Ficha[] | null {
+  if (!Array.isArray(listas) || listas.length > 200) return null;
+  const salida: Ficha[] = [];
+  for (const l of listas) {
+    if (!l || !l.id) return null;
+    salida.push({
+      id: textoCorto(l.id, 120),
+      nombre: textoCorto(l.nombre || "Lista", 200),
+      fecha: textoCorto(l.fecha, 60),
+      entradas: Number(l.entradas) || 0,
+    });
+  }
+  return salida;
+}
+function ajustesPanelValidos(ajustes: any): Ficha {
+  const a = ajustes && typeof ajustes === "object" ? ajustes : {};
+  const ultimo = a.ultimoPublicado &&
+      typeof a.ultimoPublicado === "object" &&
+      a.ultimoPublicado.hash
+    ? {
+      cantidad: Number(a.ultimoPublicado.cantidad) || 0,
+      fecha: textoCorto(a.ultimoPublicado.fecha, 60),
+      hash: textoCorto(a.ultimoPublicado.hash, 120),
+      semana: textoCorto(a.ultimoPublicado.semana, 20),
+    }
+    : null;
+  return {
+    autoTendencia: a.autoTendencia !== false,
+    authRequerida: !!a.authRequerida,
+    ultimoPublicado: ultimo,
+  };
+}
+async function leerPanelServidor(): Promise<any> {
+  const filas = await rest(
+    "catalogo?id=eq." + ID_PANEL + "&select=datos");
+  const datos = filas && filas[0] && filas[0].datos;
+  return datos && datos.tipo === "panel-estado" ? datos : null;
+}
+async function panelEstadoObtener(): Promise<Response> {
+  const estado = await leerPanelServidor();
+  const ligero = await rest(
+    "catalogo?id=eq.1&select=" + encodeURIComponent(
+      "hash:datos->>hash,cantidad:datos->cantidad," +
+      "actualizado:datos->>actualizado"));
+  const publicado = (ligero && ligero[0] && ligero[0].hash)
+    ? {
+      hash: ligero[0].hash,
+      cantidad: Number(ligero[0].cantidad) || 0,
+      actualizado: ligero[0].actualizado || "",
+    }
+    : null;
+  return json({
+    ok: true, version: 38, panelServidor: true,
+    memoriaMetadatos: true, estado, publicado,
+  });
+}
+async function panelEstadoParte(body: any): Promise<Response> {
+  const sesion = String(body.sesion || "");
+  const parte = Number(body.parte);
+  const totalPartes = Number(body.totalPartes);
+  if (!/^[a-zA-Z0-9-]{8,80}$/.test(sesion) ||
+      !Number.isInteger(parte) || !Number.isInteger(totalPartes) ||
+      totalPartes < 1 || totalPartes > 200 ||
+      parte < 0 || parte >= totalPartes ||
+      typeof body.hash !== "string" || !body.hash ||
+      !Array.isArray(body.fichas) || body.fichas.length > 1000 ||
+      body.fichas.some((f: any) => !f || f.id == null || !f.titulo) ||
+      firmaCatalogo(body.fichas) !== body.hash) {
+    return json({ error: "parte de panel invalida" }, 400);
+  }
+  await guardarCatalogo(idPartePanel(sesion, parte), {
+    tipo: "panel-estado-parte",
+    sesion,
+    parte,
+    totalPartes,
+    hash: body.hash,
+    cantidad: body.fichas.length,
+    fichas: body.fichas,
+    actualizado: new Date().toISOString(),
+  });
+  return json({ ok: true, parte, totalPartes });
+}
+async function panelEstadoObtenerParte(body: any): Promise<Response> {
+  const sesion = String(body.sesion || "");
+  const parte = Number(body.parte);
+  if (!/^[a-zA-Z0-9-]{8,80}$/.test(sesion) ||
+      !Number.isInteger(parte) || parte < 0 || parte >= 200) {
+    return json({ error: "parte de panel invalida" }, 400);
+  }
+  const filas = await rest(
+    "catalogo?id=eq." + idPartePanel(sesion, parte) +
+    "&select=datos");
+  const datos = filas && filas[0] && filas[0].datos;
+  if (!datos || datos.tipo !== "panel-estado-parte" ||
+      datos.sesion !== sesion || Number(datos.parte) !== parte ||
+      !Array.isArray(datos.fichas)) {
+    return json({ error: "parte de panel no encontrada" }, 404);
+  }
+  return json({
+    ok: true, parte, hash: datos.hash,
+    cantidad: datos.fichas.length, fichas: datos.fichas,
+  });
+}
+async function panelEstadoFinalizar(body: any): Promise<Response> {
+  const baseRevision = Number(body.baseRevision);
+  const e = body.estado;
+  const listas = e ? listasPanelValidas(e.listas) : null;
+  if (!Number.isInteger(baseRevision) || baseRevision < 0 ||
+      !e || e.version !== 1 ||
+      typeof e.actualizado !== "string" || !e.actualizado ||
+      !Number.isInteger(Number(e.cantidad)) ||
+      Number(e.cantidad) < 0 || Number(e.cantidad) > 100000 ||
+      typeof e.hash !== "string" || e.hash.length < 4 ||
+      typeof e.hashFichas !== "string" || e.hashFichas.length < 4 ||
+      typeof e.hashPublicado !== "string" ||
+      !listas || !Array.isArray(e.partes) ||
+      e.partes.length < 1 || e.partes.length > 200 ||
+      e.partes.some((r: any) => !r ||
+        !/^[a-zA-Z0-9-]{8,80}$/.test(String(r.sesion || "")) ||
+        !Number.isInteger(Number(r.parte)) ||
+        Number(r.parte) < 0 || Number(r.parte) >= 200 ||
+        typeof r.hash !== "string" || !r.hash ||
+        !Number.isInteger(Number(r.cantidad)) ||
+        Number(r.cantidad) < 0 || Number(r.cantidad) > 1000)) {
+    return json({ error: "estado de panel invalido" }, 400);
+  }
+  const actual = await leerPanelServidor();
+  const revisionActual = actual ? Number(actual.revision) || 0 : 0;
+  if (revisionActual !== baseRevision) {
+    return json({
+      error: "otro dispositivo guardo cambios",
+      codigo: "conflicto-panel",
+      estado: actual,
+    }, 409);
+  }
+  const ids = e.partes.map((r: any) =>
+    idPartePanel(String(r.sesion), Number(r.parte)));
+  const filas = await rest(
+    "catalogo?id=in.(" + ids.join(",") + ")&select=id,datos");
+  const porId = new Map<number, any>();
+  for (const fila of filas || []) {
+    if (fila && fila.datos) porId.set(Number(fila.id), fila.datos);
+  }
+  const fichas: Ficha[] = [];
+  for (let i = 0; i < e.partes.length; i++) {
+    const ref = e.partes[i];
+    const datos = porId.get(ids[i]);
+    if (!datos || datos.tipo !== "panel-estado-parte" ||
+        datos.sesion !== String(ref.sesion) ||
+        Number(datos.parte) !== Number(ref.parte) ||
+        datos.hash !== ref.hash ||
+        !Array.isArray(datos.fichas) ||
+        datos.fichas.length !== Number(ref.cantidad)) {
+      return json({
+        error: "falta una parte del panel",
+        codigo: "faltan-partes-panel", parte: i,
+      }, 409);
+    }
+    fichas.push(...datos.fichas);
+  }
+  if (fichas.length !== Number(e.cantidad) ||
+      firmaCatalogo(fichas) !== e.hashFichas) {
+    return json({
+      error: "panel no calza", codigo: "panel-no-calza",
+      cantidad: fichas.length,
+    }, 409);
+  }
+  const estado = {
+    tipo: "panel-estado",
+    version: 1,
+    revision: revisionActual + 1,
+    actualizado: e.actualizado,
+    completo: true,
+    cantidad: fichas.length,
+    hash: e.hash,
+    hashFichas: e.hashFichas,
+    hashPublicado: e.hashPublicado,
+    listas,
+    ajustes: ajustesPanelValidos(e.ajustes),
+    partes: e.partes.map((r: any) => ({
+      sesion: String(r.sesion),
+      parte: Number(r.parte),
+      hash: r.hash,
+      cantidad: Number(r.cantidad),
+    })),
+  };
+  await guardarCatalogo(ID_PANEL, estado);
+  return json({ ok: true, version: 38, panelServidor: true, estado });
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: CORS });
@@ -1031,19 +1243,35 @@ Deno.serve(async (req: Request) => {
   if (cuerpo && (cuerpo.accion === "publicar-parte" ||
       cuerpo.accion === "publicar-finalizar" ||
       cuerpo.accion === "publicar-estado" ||
-      cuerpo.accion === "memoria-obtener")) {
+      cuerpo.accion === "memoria-obtener" ||
+      cuerpo.accion === "panel-estado-obtener" ||
+      cuerpo.accion === "panel-estado-parte" ||
+      cuerpo.accion === "panel-estado-obtener-parte" ||
+      cuerpo.accion === "panel-estado-finalizar")) {
     if (!(await autorizarPanel(req))) {
       return json({ error: PUBLICAR_SOLO_EMAIL ? "solo-erick" : "no autorizado" }, 401);
     }
     try {
       if (cuerpo.accion === "publicar-estado") {
         return json({
-          ok: true, version: 37, publicarPorPartes: true,
-          memoriaMetadatos: true,
+          ok: true, version: 38, publicarPorPartes: true,
+          memoriaMetadatos: true, panelServidor: true,
         });
       }
       if (cuerpo.accion === "memoria-obtener") {
         return await memoriaObtener(cuerpo);
+      }
+      if (cuerpo.accion === "panel-estado-obtener") {
+        return await panelEstadoObtener();
+      }
+      if (cuerpo.accion === "panel-estado-parte") {
+        return await panelEstadoParte(cuerpo);
+      }
+      if (cuerpo.accion === "panel-estado-obtener-parte") {
+        return await panelEstadoObtenerParte(cuerpo);
+      }
+      if (cuerpo.accion === "panel-estado-finalizar") {
+        return await panelEstadoFinalizar(cuerpo);
       }
       return cuerpo.accion === "publicar-parte"
         ? await publicarParte(cuerpo)
