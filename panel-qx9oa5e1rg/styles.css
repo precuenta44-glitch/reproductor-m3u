@@ -685,3 +685,45 @@ body{overscroll-behavior-y:none}
 }
 .tmdb-mini-barra span{width:100%;transform:scaleX(0);transform-origin:left center;transition:transform .35s var(--curva)}
 .seccion.activa{will-change:transform,opacity}
+
+/* v46: galería completa de portadas TMDb en Corregir */
+.resultado-tmdb{flex-direction:column}
+.resultado-tmdb-principal{
+  display:flex;gap:13px;align-items:flex-start;width:100%;padding:0;
+  border:0;background:transparent;color:#fff;text-align:left;cursor:pointer;font:inherit;
+}
+.resultado-tmdb-principal img{width:58px;height:87px;flex:0 0 58px;object-fit:cover;border-radius:11px;background:#000}
+.resultado-tmdb-principal .titulo{display:block;font-weight:850}
+.resultado-tmdb-principal .meta{color:var(--suave);font-size:.9rem}
+.galeria-portadas-tmdb{margin-top:18px;animation:aparecer .42s var(--curva) both}
+.galeria-portadas-cabecera{
+  display:flex;gap:16px;align-items:flex-end;justify-content:space-between;flex-wrap:wrap;
+}
+.galeria-portadas-cabecera h4{margin:0 0 6px;font-size:1.08rem}
+.galeria-portadas-cabecera .ayuda{margin:0}
+.galeria-portadas-filtro{min-width:min(260px,100%)}
+.grilla-portadas-tmdb{
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(128px,1fr));
+  gap:14px;margin-top:16px;
+}
+.portada-tmdb{
+  position:relative;display:block;width:100%;padding:0;overflow:hidden;
+  border:2px solid var(--borde);border-radius:16px;background:#000;color:#fff;
+  cursor:pointer;font:inherit;text-align:left;
+  transition:transform .24s var(--curva),border-color .24s,box-shadow .24s;
+}
+.portada-tmdb:hover{transform:translateY(-3px);border-color:var(--borde-verde)}
+.portada-tmdb.elegida{border-color:var(--verde);box-shadow:0 0 0 2px rgba(0,224,101,.35)}
+.portada-tmdb img{display:block;width:100%;aspect-ratio:2/3;object-fit:cover;background:#000}
+.portada-tmdb-meta{
+  display:block;padding:8px 10px;background:rgba(0,0,0,.82);
+  color:var(--suave);font-size:.82rem;font-weight:750;line-height:1.3;
+}
+.portada-tmdb-marca{
+  position:absolute;top:8px;left:8px;padding:4px 9px;border-radius:999px;
+  background:var(--verde);color:#06130a;font-size:.78rem;font-weight:900;
+}
+@media (max-width:640px){
+  .grilla-portadas-tmdb{grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:10px}
+  .resultado-tmdb-principal img{width:44px;height:66px;flex-basis:44px}
+}

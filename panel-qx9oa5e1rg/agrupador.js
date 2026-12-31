@@ -3575,6 +3575,49 @@
     return mejor ? 'https://image.tmdb.org/t/p/original' + mejor.file_path : '';
   }
 
+  /*
+   * v46: TODAS las portadas de una película/serie para elegir a
+   * mano en Corregir (como la galería de carteles de TMDb: una
+   * película puede tener 100+). Sin duplicados y ordenadas para
+   * Erick: primero la que ya tiene puesta, luego español, inglés,
+   * sin idioma y demás; dentro de cada idioma, mejor votación y
+   * resolución. La miniatura va en w342 y la elegida en w500,
+   * el tamaño de portada que ya usa la app.
+   */
+  function ordenarPortadasTMDb(images, portadaActual) {
+    var posters = Array.isArray(images) ? images
+      : ((images && images.posters) || []);
+    var actual = String(portadaActual || '')
+      .match(/image\.tmdb\.org\/t\/p\/[^/]+(\/.+)$/i);
+    var rutaActual = actual ? actual[1] : '';
+    var vistas = {};
+    var lista = [];
+    posters.forEach(function (poster) {
+      if (!poster || !poster.file_path || vistas[poster.file_path]) return;
+      vistas[poster.file_path] = true;
+      lista.push({
+        file_path: poster.file_path,
+        url: 'https://image.tmdb.org/t/p/w500' + poster.file_path,
+        miniatura: 'https://image.tmdb.org/t/p/w342' + poster.file_path,
+        idioma: poster.iso_639_1 || '',
+        ancho: poster.width || 0,
+        alto: poster.height || 0,
+        voto: poster.vote_average || 0,
+        votos: poster.vote_count || 0,
+        actual: !!rutaActual && poster.file_path === rutaActual
+      });
+    });
+    lista.sort(function (a, b) {
+      if (a.actual !== b.actual) return a.actual ? -1 : 1;
+      var idioma = puntajeIdioma(b.idioma) - puntajeIdioma(a.idioma);
+      if (idioma) return idioma;
+      if (b.voto !== a.voto) return b.voto - a.voto;
+      if (b.votos !== a.votos) return b.votos - a.votos;
+      return (b.ancho * b.alto) - (a.ancho * a.alto);
+    });
+    return lista;
+  }
+
   // Deja cualquier link de YouTube como https://www.youtube.com/watch?v=ID.
   // Devuelve '' si no se reconoce (para avisar en el editor manual).
   function normalizarTrailerYoutube(valor) {
@@ -4718,6 +4761,7 @@
     elegirMejorTMDb: elegirMejorTMDb,
     elegirFondoTMDb: elegirFondoTMDb,
     elegirLogoTMDb: elegirLogoTMDb,
+    ordenarPortadasTMDb: ordenarPortadasTMDb,
     IDIOMAS_IMAGENES_TMDB: IDIOMAS_IMAGENES_TMDB,
     elegirTrailerTMDb: elegirTrailerTMDb,
     normalizarTrailerYoutube: normalizarTrailerYoutube,

@@ -6,7 +6,7 @@
 <title>Razer Max — Panel de mi catálogo</title>
 <meta name="description" content="Panel privado de Razer Max para importar, ordenar y publicar el catálogo.">
 <meta name="theme-color" content="#000000">
-<link rel="stylesheet" href="styles.css?v=45">
+<link rel="stylesheet" href="styles.css?v=46">
 </head>
 <body>
 
@@ -41,7 +41,7 @@
 <header class="cabecera">
   <div class="contenedor">
     <div class="marca">
-      <img class="logo-r" src="logo.png?v=45" alt="" aria-hidden="true">
+      <img class="logo-r" src="logo.png?v=46" alt="" aria-hidden="true">
       <div class="marca-texto">
         <h1>RAZER MAX</h1>
         <p class="marca-sub">Mi panel · simple y en orden</p>
@@ -279,13 +279,19 @@
         <div class="bloque-cabecera">
           <div>
             <h3>Buscar la correcta en TMDb</h3>
-            <p class="ayuda">Toca Buscar y elige la que sea igual a esta.</p>
+            <p class="ayuda">Toca Buscar y elige la que sea igual a esta. Para cambiar solo la portada, toca <strong>Ver todas las portadas</strong> y escoge entre todas las de TMDb.</p>
           </div>
-          <button type="button" class="boton" id="btn-buscar-tmdb-ficha">
-            <svg class="icono" aria-hidden="true"><use href="#i-buscar"/></svg>Buscar
-          </button>
+          <div class="fila-botones">
+            <button type="button" class="boton" id="btn-portadas-tmdb-ficha" hidden>
+              <svg class="icono" aria-hidden="true"><use href="#i-imagen"/></svg>Ver todas las portadas
+            </button>
+            <button type="button" class="boton" id="btn-buscar-tmdb-ficha">
+              <svg class="icono" aria-hidden="true"><use href="#i-buscar"/></svg>Buscar
+            </button>
+          </div>
         </div>
         <div id="resultados-tmdb" class="resultados-tmdb"></div>
+        <div id="galeria-portadas-tmdb" class="galeria-portadas-tmdb" hidden></div>
       </div>
 
       <div class="bloque">
@@ -556,12 +562,12 @@
   </section>
 
   <footer class="pie">
-    <p>Razer Max · Panel privado de Erick · v45</p>
+    <p>Razer Max · Panel privado de Erick · v46</p>
   </footer>
 </main>
 
-<script src="agrupador.js?v=45"></script>
-<script src="config.js?v=45"></script>
-<script src="panel.js?v=45"></script>
+<script src="agrupador.js?v=46"></script>
+<script src="config.js?v=46"></script>
+<script src="panel.js?v=46"></script>
 </body>
 </html>

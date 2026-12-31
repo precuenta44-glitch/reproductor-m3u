@@ -57,6 +57,12 @@
     estado.fichas.forEach(function (f) { indiceFichas.set(f.id, f); });
   }
   var resultadosManuales = [];
+  // v46: galería completa de portadas TMDb de la ficha en Corregir.
+  var portadasManuales = [];
+  var portadasContexto = null;
+  var portadasFiltroIdioma = 'todos';
+  var portadasVisibles = 60;
+  var portadasToken = 0;
 
   var CLAVES = {
     tmdb: 'panel-m3u.clave-tmdb',
@@ -1122,6 +1128,8 @@
     $('editor-destacada').checked = !!ficha._destacadaManual ||
       (!!ficha.destacada && ficha.tendencia == null);
     $('resultados-tmdb').innerHTML = '';
+    limpiarGaleriaPortadas();
+    $('btn-portadas-tmdb-ficha').hidden = !ficha.tmdb_id;
     aviso('aviso-editor', '');
     pintarPortadaEditor(ficha.portada);
     pintarLogoEditor(ficha.logo);
@@ -1131,6 +1139,7 @@
 
   function cerrarEditor() {
     editorId = null;
+    limpiarGaleriaPortadas();
     $('editor-contenido').hidden = true;
     $('editor-vacio').hidden = false;
   }
@@ -3035,6 +3044,211 @@
     });
   }
 
+  // v46: elegir entre TODAS las portadas de TMDb, no solo la
+  // principal del resultado. La ruta /images sin parámetro de
+  // idioma devuelve los carteles de todos los idiomas (como la
+  // galería de themoviedb.org: Doomsday tiene 100+). Se pintan
+  // de 60 en 60 con miniaturas lazy para no trabar el panel.
+  function limpiarGaleriaPortadas() {
+    portadasToken++;
+    portadasManuales = [];
+    portadasContexto = null;
+    portadasFiltroIdioma = 'todos';
+    portadasVisibles = 60;
+    var galeria = $('galeria-portadas-tmdb');
+    if (galeria) {
+      galeria.innerHTML = '';
+      galeria.hidden = true;
+    }
+  }
+  var NOMBRES_IDIOMA_PORTADA = {
+    es: 'Español', en: 'Inglés', pt: 'Portugués', fr: 'Francés',
+    it: 'Italiano', de: 'Alemán', nl: 'Holandés', ca: 'Catalán',
+    gl: 'Gallego', eu: 'Euskera', pl: 'Polaco', cs: 'Checo',
+    sk: 'Eslovaco', hu: 'Húngaro', ro: 'Rumano', tr: 'Turco',
+    id: 'Indonesio', vi: 'Vietnamita', ms: 'Malayo', tl: 'Tagalo',
+    sv: 'Sueco', da: 'Danés', no: 'Noruego', fi: 'Finés',
+    hr: 'Croata', sl: 'Esloveno', lt: 'Lituano', lv: 'Letón',
+    et: 'Estonio', sq: 'Albanés', bs: 'Bosnio', af: 'Afrikáans',
+    sw: 'Suajili', hi: 'Hindi', ja: 'Japonés', ko: 'Coreano',
+    zh: 'Chino', ru: 'Ruso', uk: 'Ucraniano', ar: 'Árabe',
+    fa: 'Persa', he: 'Hebreo', th: 'Tailandés', el: 'Griego',
+    bg: 'Búlgaro', sr: 'Serbio', mk: 'Macedonio', be: 'Bielorruso',
+    ka: 'Georgiano', hy: 'Armenio', az: 'Azerí', kk: 'Kazajo',
+    uz: 'Uzbeko', mn: 'Mongol', ps: 'Pastún', ku: 'Kurdo',
+    am: 'Amárico', ha: 'Hausa', yo: 'Yoruba', ig: 'Igbo',
+    zu: 'Zulú', xh: 'Xhosa', ur: 'Urdu', bn: 'Bengalí',
+    ta: 'Tamil', te: 'Telugu', ml: 'Malayalam', kn: 'Canarés',
+    mr: 'Maratí', pa: 'Panyabí', gu: 'Guyaratí', ne: 'Nepalí',
+    si: 'Cingalés', km: 'Jemer', my: 'Birmano', lo: 'Lao',
+    la: 'Latín', eo: 'Esperanto', an: 'Aragonés', ast: 'Asturiano'
+  };
+  function nombreIdiomaPortada(codigo) {
+    if (!codigo) return 'Sin idioma';
+    return NOMBRES_IDIOMA_PORTADA[codigo] || codigo.toUpperCase();
+  }
+  function rutaPortadaActual() {
+    var ficha = buscarFicha(editorId);
+    var m = String((ficha && ficha.portada) || '')
+      .match(/image\.tmdb\.org\/t\/p\/[^/]+(\/.+)$/i);
+    return m ? m[1] : '';
+  }
+  function pintarGaleriaPortadas() {
+    var galeria = $('galeria-portadas-tmdb');
+    if (!galeria || !portadasContexto) return;
+    var conteos = {};
+    var ordenIdiomas = [];
+    portadasManuales.forEach(function (poster) {
+      var clave = poster.idioma || 'sin-idioma';
+      if (!conteos[clave]) ordenIdiomas.push(clave);
+      conteos[clave] = (conteos[clave] || 0) + 1;
+    });
+    var filtradas = portadasManuales
+      .map(function (poster, indice) {
+        return { poster: poster, indice: indice };
+      })
+      .filter(function (item) {
+        return portadasFiltroIdioma === 'todos' ||
+          (item.poster.idioma || 'sin-idioma') === portadasFiltroIdioma;
+      });
+    var visibles = filtradas.slice(0, portadasVisibles);
+    var rutaActual = rutaPortadaActual();
+    var opciones = '<option value="todos"' +
+      (portadasFiltroIdioma === 'todos' ? ' selected' : '') +
+      '>Todos los idiomas (' + portadasManuales.length + ')</option>' +
+      ordenIdiomas.map(function (clave) {
+        return '<option value="' + esc(clave) + '"' +
+          (portadasFiltroIdioma === clave ? ' selected' : '') + '>' +
+          esc(nombreIdiomaPortada(clave === 'sin-idioma' ? '' : clave)) +
+          ' (' + conteos[clave] + ')</option>';
+      }).join('');
+    galeria.innerHTML =
+      '<div class="galeria-portadas-cabecera"><div>' +
+      '<h4>Portadas de «' + esc(portadasContexto.titulo) + '»</h4>' +
+      '<p class="ayuda">' + portadasManuales.length +
+      ' portadas en TMDb. Toca la que quieras: se guarda sola y ' +
+      'se sube sola a tu app.</p></div>' +
+      '<label class="campo galeria-portadas-filtro"><span>Idioma</span>' +
+      '<select id="filtro-idioma-portadas">' + opciones +
+      '</select></label></div>' +
+      (filtradas.length
+        ? '<div class="grilla-portadas-tmdb">' + visibles.map(function (item) {
+            var poster = item.poster;
+            var elegida = !!rutaActual && poster.file_path === rutaActual;
+            return '<button type="button" class="portada-tmdb' +
+              (elegida ? ' elegida' : '') + '" data-portada-tmdb="' +
+              item.indice + '" aria-pressed="' + (elegida ? 'true' : 'false') +
+              '"><img src="' + esc(poster.miniatura) + '" alt="" loading="lazy">' +
+              (elegida ? '<span class="portada-tmdb-marca">Actual</span>' : '') +
+              '<span class="portada-tmdb-meta">' +
+              esc(nombreIdiomaPortada(poster.idioma)) +
+              (poster.ancho && poster.alto
+                ? ' · ' + poster.ancho + '×' + poster.alto : '') +
+              '</span></button>';
+          }).join('') + '</div>' +
+          '<p class="conteo">Mostrando ' + visibles.length + ' de ' +
+          filtradas.length + ' portadas' +
+          (portadasFiltroIdioma === 'todos' ? '' : ' en este idioma') +
+          '.</p>' +
+          (filtradas.length > visibles.length
+            ? '<button type="button" class="boton" data-ver-mas-portadas>' +
+              'Ver más portadas</button>' : '')
+        : '<p class="conteo">No hay portadas en este idioma.</p>');
+    galeria.hidden = false;
+  }
+  function cargarPortadasTmdb(contexto) {
+    var ficha = buscarFicha(editorId);
+    if (!ficha || !contexto || !contexto.tmdbId) return;
+    if (!tieneClaveTmdb()) {
+      aviso('aviso-editor', 'Primero guarda tu clave TMDb en la sección 4.', 'error');
+      mostrarSeccion('tmdb');
+      return;
+    }
+    var token = ++portadasToken;
+    var idEditor = editorId;
+    portadasContexto = contexto;
+    portadasManuales = [];
+    portadasFiltroIdioma = 'todos';
+    portadasVisibles = 60;
+    var galeria = $('galeria-portadas-tmdb');
+    galeria.innerHTML = '<p class="conteo">Buscando todas las portadas en TMDb…</p>';
+    galeria.hidden = false;
+    aviso('aviso-editor',
+      'Buscando todas las portadas de «' + contexto.titulo + '» en TMDb…',
+      'info');
+    var base = (contexto.tipo === 'serie' ? 'tv/' : 'movie/') +
+      encodeURIComponent(contexto.tmdbId);
+    // Sin language/include_image_language: TMDb devuelve los
+    // carteles de TODOS los idiomas, como su galería web.
+    pedirTmdb(base + '/images', new URLSearchParams())
+      .then(function (images) {
+        if (token !== portadasToken || editorId !== idEditor) return;
+        var fichaActual = buscarFicha(editorId);
+        if (!fichaActual) return;
+        portadasManuales = A.ordenarPortadasTMDb(
+          images, fichaActual.portada);
+        if (!portadasManuales.length) {
+          galeria.innerHTML = '<p class="conteo">TMDb no tiene portadas ' +
+            'para «' + esc(contexto.titulo) + '».</p>';
+          aviso('aviso-editor',
+            'TMDb no tiene portadas para esta película o serie.', 'error');
+          return;
+        }
+        pintarGaleriaPortadas();
+        aviso('aviso-editor',
+          portadasManuales.length + ' portadas encontradas. ' +
+          'Toca la que quieras y se guarda y se sube sola a tu app.',
+          'ok');
+        galeria.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }).catch(function (error) {
+        if (token !== portadasToken || editorId !== idEditor) return;
+        galeria.innerHTML = '';
+        galeria.hidden = true;
+        aviso('aviso-editor',
+          A.detalleErrorReal(error, 'TMDb').mensaje +
+          ' Intenta de nuevo.', 'error');
+      });
+  }
+  function verPortadasDeEstaFicha() {
+    var ficha = buscarFicha(editorId);
+    if (!ficha || !ficha.tmdb_id) return;
+    cargarPortadasTmdb({
+      tipo: ficha.tipo,
+      tmdbId: ficha.tmdb_id,
+      titulo: ficha.titulo || 'esta película'
+    });
+  }
+  function verPortadasResultado(indice) {
+    var resultado = resultadosManuales[indice];
+    if (!resultado || !resultado.id) return;
+    cargarPortadasTmdb({
+      tipo: $('editor-tipo').value,
+      tmdbId: resultado.id,
+      titulo: resultado.title || resultado.name || 'esta película'
+    });
+  }
+  function elegirPortadaTmdb(indice) {
+    var ficha = buscarFicha(editorId);
+    var poster = portadasManuales[indice];
+    if (!ficha || !poster || !portadasContexto) return;
+    clearTimeout(correccionAutoTemporizador);
+    // Queda como corrección manual: el automático y el servidor
+    // nunca pisan la portada que Erick escogió.
+    ficha.tmdb_id = portadasContexto.tmdbId;
+    ficha._sinCoincidencia = false;
+    delete ficha._sinCoincidenciaEn;
+    ficha._portadaManual = true;
+    $('editor-portada').value = poster.url;
+    pintarPortadaEditor(poster.url);
+    aviso('aviso-editor',
+      'Portada elegida. Guardando y subiendo a tu app solo…', 'info');
+    guardarFichaEditor().then(function () {
+      $('btn-portadas-tmdb-ficha').hidden = !buscarFicha(editorId) ||
+        !buscarFicha(editorId).tmdb_id;
+      pintarGaleriaPortadas();
+    });
+  }
+
   function buscarTmdbManual() {
     var ficha = buscarFicha(editorId);
     if (!ficha) return;
@@ -3043,6 +3257,7 @@
       mostrarSeccion('tmdb');
       return;
     }
+    limpiarGaleriaPortadas();
     var boton = $('btn-buscar-tmdb-ficha');
     boton.disabled = true;
     boton.textContent = 'Buscando en TMDb…';
@@ -3066,11 +3281,14 @@
         var img = r.poster_path
           ? '<img src="https://image.tmdb.org/t/p/w185' + esc(r.poster_path) + '" alt="" loading="lazy">'
           : '<img alt="">';
-        return '<button type="button" class="resultado-tmdb" data-resultado="' + i + '">' + img +
+        return '<div class="resultado-tmdb">' +
+          '<button type="button" class="resultado-tmdb-principal" data-resultado="' + i + '">' + img +
           '<span><span class="titulo">' + esc(titulo) + ' (' + anio + ')</span>' +
-          '<span class="meta">' + esc((r.overview || 'Sin sinopsis.').slice(0, 140)) + '</span></span></button>';
+          '<span class="meta">' + esc((r.overview || 'Sin sinopsis.').slice(0, 140)) + '</span></span></button>' +
+          '<button type="button" class="boton chico" data-portadas-resultado="' + i + '">' +
+          icono('imagen') + 'Ver todas las portadas</button></div>';
       }).join('');
-      aviso('aviso-editor', 'Toca el resultado correcto para aplicar su portada, fondo sin nombre, logo, tráiler y datos.', 'info');
+      aviso('aviso-editor', 'Toca el resultado correcto para aplicar sus datos, o «Ver todas las portadas» para escoger entre todos los carteles de TMDb.', 'info');
     }).catch(function (error) {
       aviso('aviso-editor',
         A.detalleErrorReal(error, 'TMDb').mensaje +
@@ -3108,6 +3326,7 @@
       if (ficha.anio) $('editor-anio').value = ficha.anio;
       pintarPortadaEditor(ficha.portada);
       pintarLogoEditor(ficha.logo);
+      $('btn-portadas-tmdb-ficha').hidden = !ficha.tmdb_id;
       marcarCambioCatalogo();
       renderTodo();
       aviso('aviso-editor',
@@ -5262,9 +5481,36 @@
       if (boton) eliminarVersionEditor(boton);
     });
     $('btn-buscar-tmdb-ficha').addEventListener('click', buscarTmdbManual);
+    $('btn-portadas-tmdb-ficha').addEventListener('click',
+      verPortadasDeEstaFicha);
     $('resultados-tmdb').addEventListener('click', function (evento) {
+      var botonPortadas = evento.target.closest(
+        'button[data-portadas-resultado]');
+      if (botonPortadas) {
+        verPortadasResultado(parseInt(
+          botonPortadas.getAttribute('data-portadas-resultado'), 10));
+        return;
+      }
       var boton = evento.target.closest('button[data-resultado]');
       if (boton) aplicarResultadoManual(parseInt(boton.getAttribute('data-resultado'), 10));
+    });
+    $('galeria-portadas-tmdb').addEventListener('click', function (evento) {
+      if (evento.target.closest('button[data-ver-mas-portadas]')) {
+        portadasVisibles += 60;
+        pintarGaleriaPortadas();
+        return;
+      }
+      var boton = evento.target.closest('button[data-portada-tmdb]');
+      if (boton) {
+        elegirPortadaTmdb(parseInt(
+          boton.getAttribute('data-portada-tmdb'), 10));
+      }
+    });
+    $('galeria-portadas-tmdb').addEventListener('change', function (evento) {
+      if (evento.target.id !== 'filtro-idioma-portadas') return;
+      portadasFiltroIdioma = evento.target.value;
+      portadasVisibles = 60;
+      pintarGaleriaPortadas();
     });
 
     $('btn-guardar-clave').addEventListener('click', function () {
