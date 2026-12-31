@@ -1566,6 +1566,51 @@
     var resto = m % 60;
     return h + ' h' + (resto ? ' ' + resto + ' min' : '');
   }
+  // v35: tiempo de subir/publicar en tiempo real. Con los bytes
+  // ya subidos y el tiempo transcurrido se calcula la velocidad
+  // y cuánto falta; se reserva un poco para verificar al final.
+  // Si todavía no hay datos suficientes, devuelve null y el
+  // panel dice «calculando» en vez de inventar un número.
+  function formatoSegundosAprox(segundos) {
+    var s = Math.max(0, Math.ceil(Number(segundos) || 0));
+    if (s < 2) return 'menos de 2 s';
+    if (s < 60) return s + ' s';
+    var m = Math.floor(s / 60);
+    var resto = s % 60;
+    if (m < 60) return m + ' min' + (resto ? ' ' + resto + ' s' : '');
+    var h = Math.floor(m / 60);
+    return h + ' h' + (m % 60 ? ' ' + (m % 60) + ' min' : '');
+  }
+  function estimarSubidaPublicacion(datos) {
+    datos = datos || {};
+    var subidos = Math.max(0, Number(datos.bytesSubidos) || 0);
+    var totales = Math.max(0, Number(datos.bytesTotales) || 0);
+    var ms = Math.max(0, Number(datos.msTranscurridos) || 0);
+    var reserva = Math.max(0,
+      Number(datos.segundosVerificacion) || 0);
+    if (!totales) return null;
+    var porcentaje = Math.min(100,
+      Math.round((subidos / totales) * 1000) / 10);
+    if (subidos >= totales) {
+      return {
+        porcentaje: 100, bytesSubidos: totales,
+        bytesTotales: totales, bytesPorSegundo: null,
+        segundosRestantes: reserva,
+        segundosTotales: ms / 1000 + reserva
+      };
+    }
+    // Con muy poco subido la velocidad engaña: esperar un poco.
+    if (ms < 1200 || subidos < 65536) return null;
+    var velocidad = subidos / (ms / 1000);
+    if (!isFinite(velocidad) || velocidad <= 0) return null;
+    var restantes = (totales - subidos) / velocidad + reserva;
+    return {
+      porcentaje: porcentaje, bytesSubidos: subidos,
+      bytesTotales: totales, bytesPorSegundo: velocidad,
+      segundosRestantes: restantes,
+      segundosTotales: ms / 1000 + restantes
+    };
+  }
   function progresoAutomaticoServidor(estadoServidor, ahoraMs) {
     if (!estadoServidor) return null;
     var ahora = Number(ahoraMs) || Date.now();
@@ -1905,6 +1950,34 @@
       cambiadas: cambiadas,
       eliminadas: eliminadas
     };
+  }
+
+  // v35: publicar por partes chicas. Subir los ~9,9 MB de una
+  // sola vez con la clave anon pasaba el tiempo límite de
+  // Supabase y salía error 500 (el automático sí puede porque
+  // usa service_role). Cada parte pesa poco, se reintenta sola
+  // si falla y el catálogo se publica completo o nada al final.
+  function partesPublicacionCatalogo(catalogo, maxFichas, maxBytes) {
+    var fichas = (catalogo && catalogo.fichas) || [];
+    var limiteFichas = Math.max(1, Number(maxFichas) || 250);
+    var limiteBytes = Math.max(65536, Number(maxBytes) || 350000);
+    var partes = [];
+    var actual = [];
+    var bytes = 2;
+    fichas.forEach(function (f) {
+      var peso = JSON.stringify(f).length + 1;
+      if (actual.length &&
+          (actual.length >= limiteFichas ||
+           bytes + peso > limiteBytes)) {
+        partes.push(actual);
+        actual = [];
+        bytes = 2;
+      }
+      actual.push(f);
+      bytes += peso;
+    });
+    if (actual.length || !partes.length) partes.push(actual);
+    return partes;
   }
 
   // Copia para el CDN gratis: sin «rev» (marca interna del
@@ -2758,6 +2831,9 @@
       mensaje = 'No publiqué un catálogo incompleto: hay fichas sin link.';
     } else if (codigo === 'sin-catalogo') {
       mensaje = 'No hay fichas con link para publicar. Importa tu lista en la sección 1.';
+    } else if (codigo === 'funcion-vieja') {
+      mensaje = 'Falta actualizar la función de Supabase a la v35 ' +
+        'para publicar por partes. No publiqué incompleto.';
     } else if (codigo === 'conexion-invalida') {
       mensaje = 'La conexión de Supabase no está bien puesta en la sección 6.';
     } else {
@@ -3919,6 +3995,7 @@
     planAutomatico: planAutomatico,
     firmaCatalogo: firmaCatalogo,
     crearDeltaCatalogo: crearDeltaCatalogo,
+    partesPublicacionCatalogo: partesPublicacionCatalogo,
     catalogoParaCdn: catalogoParaCdn,
     metaCdnCatalogo: metaCdnCatalogo,
     debePublicarIncremental: debePublicarIncremental,
@@ -3947,6 +4024,8 @@
     automaticoServidorTrabajando: automaticoServidorTrabajando,
     progresoAutomaticoServidor: progresoAutomaticoServidor,
     formatoDuracionAprox: formatoDuracionAprox,
+    formatoSegundosAprox: formatoSegundosAprox,
+    estimarSubidaPublicacion: estimarSubidaPublicacion,
     fusionarCompletadoServidor: fusionarCompletadoServidor,
     similitudTitulos: similitudTitulos
   };

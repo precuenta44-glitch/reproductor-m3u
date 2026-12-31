@@ -6,7 +6,7 @@
 <title>Razer Max — Panel de mi catálogo</title>
 <meta name="description" content="Panel privado de Razer Max para importar, ordenar y publicar el catálogo.">
 <meta name="theme-color" content="#000000">
-<link rel="stylesheet" href="styles.css?v=34">
+<link rel="stylesheet" href="styles.css?v=35">
 </head>
 <body>
 
@@ -41,7 +41,7 @@
 <header class="cabecera">
   <div class="contenedor">
     <div class="marca">
-      <img class="logo-r" src="logo.png?v=34" alt="" aria-hidden="true">
+      <img class="logo-r" src="logo.png?v=35" alt="" aria-hidden="true">
       <div class="marca-texto">
         <h1>RAZER MAX</h1>
         <p class="marca-sub">Mi panel · simple y en orden</p>
@@ -441,6 +441,12 @@
         <svg class="icono" aria-hidden="true"><use href="#i-publicar"/></svg>Publicar en mi app
       </button>
 
+      <div class="progreso publicar-progreso" id="publicar-progreso-caja" hidden>
+        <div class="progreso-barra" role="progressbar" aria-label="Avance al publicar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="publicar-progreso-barra"><div class="progreso-relleno" id="publicar-progreso-relleno"></div></div>
+        <p id="publicar-progreso-texto" class="conteo" aria-live="polite"></p>
+        <p id="publicar-progreso-tiempo" class="conteo" aria-live="off"></p>
+      </div>
+
       <div class="bloque bloque-automatico">
         <h3>Sin dejar el panel abierto</h3>
         <p class="ayuda">Supabase completa solo las portadas, fondos sin nombre, logos y tráilers que faltan, y los publica en tu app por tandas. Puedes cerrar el panel y usar otras aplicaciones. Para que 100, 1000 o más amigos no gasten tu Supabase gratis, la app baja el catálogo de espejos CDN gratis y solo los cambios; Supabase queda de respaldo.</p>
@@ -540,12 +546,12 @@
   </section>
 
   <footer class="pie">
-    <p>Razer Max · Panel privado de Erick · v34</p>
+    <p>Razer Max · Panel privado de Erick · v35</p>
   </footer>
 </main>
 
-<script src="agrupador.js?v=34"></script>
-<script src="config.js?v=34"></script>
-<script src="panel.js?v=34"></script>
+<script src="agrupador.js?v=35"></script>
+<script src="config.js?v=35"></script>
+<script src="panel.js?v=35"></script>
 </body>
 </html>

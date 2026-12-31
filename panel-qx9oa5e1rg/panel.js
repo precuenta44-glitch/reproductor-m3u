@@ -43,7 +43,8 @@
     versionEstado: 'panel-m3u.version-estado',
     bloqueoActivo: 'panel-m3u.bloqueo-activo',
     sesionSupabase: 'panel-m3u.sesion-supabase',
-    authRequerida: 'panel-m3u.auth-requerida'
+    authRequerida: 'panel-m3u.auth-requerida',
+    tiempoPublicacion: 'panel-m3u.tiempo-publicacion'
   };
 
   // Dos pestañas abiertas no se pisan: cada guardado avisa a las
@@ -3343,6 +3344,213 @@
       });
   }
 
+  // v35: cuánto demora subir/publicar, en tiempo real. La barra
+  // se repinta cada 250 ms con % , MB, tiempo que lleva, cuánto
+  // falta y total estimado según la velocidad real de subida.
+  var progresoPublicar = null;
+  function bytesTexto(texto) {
+    if (typeof TextEncoder !== 'undefined') {
+      return new TextEncoder().encode(texto).length;
+    }
+    return texto.length;
+  }
+  function formatoMB(bytes) {
+    return (Math.max(0, Number(bytes) || 0) / 1048576)
+      .toLocaleString('es-PE', {
+        minimumFractionDigits: 1, maximumFractionDigits: 1
+      }) + ' MB';
+  }
+  function pintarProgresoPublicar() {
+    var p = progresoPublicar;
+    var caja = $('publicar-progreso-caja');
+    if (!p || !caja) return;
+    caja.hidden = false;
+    var ahora = Date.now();
+    var llevanSeg = Math.max(0, (ahora - p.inicio) / 1000);
+    var estimacion = null;
+    if (p.subidaInicio && p.bytesSubidos > 0) {
+      estimacion = A.estimarSubidaPublicacion({
+        bytesSubidos: p.bytesSubidos,
+        bytesTotales: p.bytesTotales,
+        msTranscurridos: ahora - p.subidaInicio,
+        segundosVerificacion: 8
+      });
+    }
+    var porcentaje = p.porcentaje || 0;
+    if (p.fase === 'preparando') porcentaje = 2;
+    else if (p.fase === 'subiendo' || p.fase === 'reintentando') {
+      var pctSubida = p.bytesTotales
+        ? Math.min(100, p.bytesSubidos / p.bytesTotales * 100) : 0;
+      porcentaje = 3 + pctSubida * 0.87;
+    } else if (p.fase === 'verificando') porcentaje = 94;
+    else if (p.fase === 'listo') porcentaje = 100;
+    p.porcentaje = porcentaje;
+    var relleno = $('publicar-progreso-relleno');
+    if (relleno) relleno.style.width = porcentaje + '%';
+    var barra = $('publicar-progreso-barra');
+    if (barra) barra.setAttribute('aria-valuenow',
+      String(Math.round(porcentaje)));
+    var texto = $('publicar-progreso-texto');
+    if (texto) {
+      texto.textContent = Math.round(porcentaje) + '% · ' + p.texto;
+    }
+    var tiempo = $('publicar-progreso-tiempo');
+    if (!tiempo) return;
+    var mb = formatoMB(p.bytesSubidos) + ' de ' +
+      formatoMB(p.bytesTotales);
+    if (p.fase === 'listo') {
+      tiempo.textContent = 'Demoró ' +
+        A.formatoSegundosAprox(llevanSeg) + ' en total · ' + mb + '.';
+    } else if (p.fase === 'error') {
+      tiempo.textContent = 'Se detuvo a los ' +
+        A.formatoSegundosAprox(llevanSeg) +
+        '. No se publicó incompleto: tu app sigue con lo anterior.';
+    } else if (p.fase === 'reintentando' && p.reintentaEn) {
+      tiempo.textContent = 'Reintentando en ' +
+        Math.max(0, Math.ceil((p.reintentaEn - ahora) / 1000)) +
+        ' s · llevan ' + A.formatoSegundosAprox(llevanSeg) +
+        ' · ' + mb + '.';
+    } else if (estimacion && p.fase === 'subiendo') {
+      tiempo.textContent = 'Faltan aprox. ' +
+        A.formatoSegundosAprox(estimacion.segundosRestantes) +
+        ' · total aprox. ' +
+        A.formatoSegundosAprox(llevanSeg +
+          estimacion.segundosRestantes) +
+        ' · llevan ' + A.formatoSegundosAprox(llevanSeg) +
+        ' · ' + mb + '.';
+    } else if (p.estimadoTotalSeg) {
+      var faltanEst = p.estimadoTotalSeg - llevanSeg;
+      tiempo.textContent = (faltanEst > 2
+        ? 'Faltan aprox. ' + A.formatoSegundosAprox(faltanEst) +
+          ' · total aprox. ' +
+          A.formatoSegundosAprox(p.estimadoTotalSeg)
+        : 'Falta poco') +
+        ' · llevan ' + A.formatoSegundosAprox(llevanSeg) +
+        ' · ' + mb + '.';
+    } else {
+      tiempo.textContent = 'Calculando cuánto demora… llevan ' +
+        A.formatoSegundosAprox(llevanSeg) + ' · ' + mb + '.';
+    }
+  }
+  function iniciarProgresoPublicar(bytesTotales) {
+    var estimado = null;
+    try {
+      var previo = JSON.parse(
+        localStorage.getItem(CLAVES.tiempoPublicacion) || 'null');
+      if (previo && previo.bytes > 0 && previo.segundos > 0) {
+        estimado = Math.min(600, Math.max(5,
+          previo.segundos * bytesTotales / previo.bytes));
+      }
+    } catch (e) { /* sin estimado previo */ }
+    progresoPublicar = {
+      fase: 'preparando',
+      texto: 'Preparando y revisando lo publicado…',
+      inicio: Date.now(),
+      subidaInicio: 0,
+      bytesSubidos: 0,
+      bytesTotales: bytesTotales,
+      porcentaje: 2,
+      estimadoTotalSeg: estimado,
+      reintentaEn: 0,
+      intervalo: setInterval(pintarProgresoPublicar, 250)
+    };
+    pintarProgresoPublicar();
+  }
+  function faseProgresoPublicar(fase, texto) {
+    if (!progresoPublicar) return;
+    progresoPublicar.fase = fase;
+    if (texto) progresoPublicar.texto = texto;
+    if (fase === 'subiendo' && !progresoPublicar.subidaInicio) {
+      progresoPublicar.subidaInicio = Date.now();
+    }
+    pintarProgresoPublicar();
+  }
+  function terminarProgresoPublicar(ok, texto) {
+    if (!progresoPublicar) return;
+    clearInterval(progresoPublicar.intervalo);
+    progresoPublicar.fase = ok ? 'listo' : 'error';
+    if (texto) progresoPublicar.texto = texto;
+    if (ok) {
+      progresoPublicar.bytesSubidos = progresoPublicar.bytesTotales;
+      try {
+        localStorage.setItem(CLAVES.tiempoPublicacion, JSON.stringify({
+          bytes: progresoPublicar.bytesTotales,
+          segundos: Math.max(1,
+            (Date.now() - progresoPublicar.inicio) / 1000)
+        }));
+      } catch (e) { /* sin guardar */ }
+    }
+    pintarProgresoPublicar();
+  }
+  // Sube UNA parte chica a la función de Supabase con progreso
+  // real de bytes (XMLHttpRequest sí informa cuánto va subido).
+  function pedirFuncionPublicar(datos, token, cuerpo, alProgreso) {
+    var url = datos.url + '/functions/v1/completar-catalogo';
+    if (typeof XMLHttpRequest === 'undefined') {
+      return fetchConTimeout(url, {
+        method: 'POST',
+        headers: {
+          'apikey': datos.anon,
+          'Authorization': 'Bearer ' + token,
+          'Content-Type': 'application/json'
+        },
+        body: cuerpo
+      }, 60000, 'Supabase').then(function (respuesta) {
+        return respuesta.text().then(function (detalle) {
+          var datosRespuesta = null;
+          try { datosRespuesta = JSON.parse(detalle); } catch (e) {}
+          if (!respuesta.ok) {
+            var eHttp = crearErrorServicio(
+              respuesta.status >= 500 ? 'servidor'
+                : (respuesta.status === 401 ||
+                   respuesta.status === 403) ? 'sin-permiso' : 'http',
+              'Supabase', respuesta.status);
+            eHttp.detalle = detalle.slice(0, 200);
+            throw eHttp;
+          }
+          if (alProgreso) alProgreso(bytesTexto(cuerpo));
+          return datosRespuesta || {};
+        });
+      });
+    }
+    return new Promise(function (resolve, reject) {
+      var xhr = new XMLHttpRequest();
+      xhr.open('POST', url, true);
+      xhr.timeout = 60000;
+      xhr.setRequestHeader('apikey', datos.anon);
+      xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+      xhr.setRequestHeader('Content-Type', 'application/json');
+      if (xhr.upload && alProgreso) {
+        xhr.upload.onprogress = function (evento) {
+          if (evento.lengthComputable) alProgreso(evento.loaded);
+        };
+      }
+      xhr.onload = function () {
+        var detalle = xhr.responseText || '';
+        var datosRespuesta = null;
+        try { datosRespuesta = JSON.parse(detalle); } catch (e) {}
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(datosRespuesta || {});
+          return;
+        }
+        var eHttp = crearErrorServicio(
+          xhr.status >= 500 ? 'servidor'
+            : (xhr.status === 401 || xhr.status === 403)
+              ? 'sin-permiso' : 'http',
+          'Supabase', xhr.status);
+        eHttp.detalle = detalle.slice(0, 200);
+        reject(eHttp);
+      };
+      xhr.onerror = function () {
+        reject(crearErrorServicio('red', 'Supabase'));
+      };
+      xhr.ontimeout = function () {
+        reject(crearErrorServicio('timeout', 'Supabase'));
+      };
+      xhr.send(cuerpo);
+    });
+  }
+
   function publicarSupabase(opciones) {
     opciones = (opciones && typeof opciones === 'object' && !opciones.type)
       ? opciones : {};
@@ -3436,9 +3644,17 @@
     var boton = $('btn-publicar');
     boton.disabled = true;
     boton.textContent = 'Publicando…';
-    aviso('aviso-publicar', 'Subiendo el catálogo completo (' +
-      Math.max(1, Math.round(JSON.stringify(catalogo).length /
-        104857.6) / 10) + ' MB)…', 'info');
+    // v35: partes chicas + barra con cuánto demora en tiempo real.
+    var partesPublicar = A.partesPublicacionCatalogo(catalogo);
+    var bytesTotalesPublicar = partesPublicar.reduce(
+      function (suma, fichasParte) {
+        return suma + bytesTexto(JSON.stringify(fichasParte));
+      }, 0) + partesPublicar.length * 512;
+    iniciarProgresoPublicar(bytesTotalesPublicar);
+    aviso('aviso-publicar', 'Subiendo por partes (' +
+      formatoMB(bytesTotalesPublicar) +
+      ') para que Supabase no dé error 500. ' +
+      'Arriba ves cuánto demora.', 'info');
 
     function cambioMientrasPublica() {
       // Por tandas, que TMDb complete más fichas mientras sube
@@ -3485,44 +3701,141 @@
       });
     }
 
-    function subir(token, intento) {
-      if (cambioMientrasPublica()) return Promise.reject(errorCambio());
-      return fetchConTimeout(datos.url + '/rest/v1/catalogo?on_conflict=id', {
-        method: 'POST',
-        headers: {
-          'apikey': datos.anon,
-          'Authorization': 'Bearer ' + token,
-          'Content-Type': 'application/json',
-          'Prefer': 'resolution=merge-duplicates,return=minimal'
-        },
-        body: JSON.stringify({
-          id: 1,
-          datos: catalogo,
-          actualizado: catalogo.actualizado
-        })
-      }, 120000, 'Supabase').then(function (respuesta) {
-        if (!respuesta.ok) {
-          return respuesta.text().then(function (detalle) {
-            var eHttp = crearErrorServicio(
-              respuesta.status >= 500 ? 'servidor'
-                : (respuesta.status === 401 || respuesta.status === 403)
-                  ? 'sin-permiso' : 'http',
-              'Supabase', respuesta.status);
-            eHttp.detalle = detalle.slice(0, 200);
-            throw eHttp;
-          });
+    // v35: subir por partes chicas a la función de Supabase.
+    // De una sola vez (9,9 MB con anon) Supabase cortaba por
+    // tiempo y salía error 500. Por partes ninguna pasa el
+    // límite, cada una se reintenta sola y la función publica
+    // el completo solo cuando están todas y la firma calza.
+    function subirPorPartes(token) {
+      var sesionPub = 'pub-' + Date.now().toString(36) + '-' +
+        Math.random().toString(36).slice(2, 10);
+      var meta = {
+        version: 1,
+        actualizado: catalogo.actualizado,
+        completo: true,
+        hash: catalogo.hash,
+        cantidad: catalogo.fichas.length
+      };
+      var cuerpos = partesPublicar.map(function (fichasParte, i) {
+        return JSON.stringify({
+          accion: 'publicar-parte',
+          sesion: sesionPub,
+          parte: i,
+          totalPartes: partesPublicar.length,
+          catalogo: meta,
+          fichas: fichasParte
+        });
+      });
+      var bytesAntes = 0;
+      function esperarReintento(error, intento, texto) {
+        var espera = [2000, 5000, 10000][Math.min(intento, 2)];
+        if (progresoPublicar) {
+          progresoPublicar.reintentaEn = Date.now() + espera;
         }
-        return respuesta;
-      }).catch(function (error) {
-        if (A.debeReintentar(error.codigo, intento)) {
-          aviso('aviso-publicar',
-            A.detalleErrorReal(error, 'Supabase').mensaje +
-            ' Reintentando solo…', 'info');
-          return dormir(A.esperaReintentoMs(intento)).then(function () {
-            return subir(token, intento + 1);
-          });
+        faseProgresoPublicar('reintentando',
+          texto + ' ' +
+          A.detalleErrorReal(error, 'Supabase').mensaje);
+        aviso('aviso-publicar',
+          A.detalleErrorReal(error, 'Supabase').mensaje +
+          ' Reintentando solo esa parte…', 'info');
+        return dormir(espera);
+      }
+      function subirParte(i, intento) {
+        if (cambioMientrasPublica()) {
+          return Promise.reject(errorCambio());
         }
-        throw error;
+        var bytesParte = bytesTexto(cuerpos[i]);
+        faseProgresoPublicar('subiendo',
+          'Subiendo parte ' + (i + 1) + ' de ' +
+          partesPublicar.length + ' (' +
+          formatoMB(bytesTotalesPublicar) + ' en total)…');
+        return pedirFuncionPublicar(datos, token, cuerpos[i],
+          function (cargados) {
+            if (progresoPublicar) {
+              progresoPublicar.bytesSubidos = Math.min(
+                bytesTotalesPublicar, bytesAntes + cargados);
+            }
+          }).then(function () {
+            bytesAntes += bytesParte;
+            if (progresoPublicar) {
+              progresoPublicar.bytesSubidos = bytesAntes;
+            }
+            pintarProgresoPublicar();
+          }).catch(function (error) {
+            if (progresoPublicar) {
+              progresoPublicar.bytesSubidos = bytesAntes;
+            }
+            if (intento < 3 &&
+                (error.codigo === 'red' ||
+                 error.codigo === 'timeout' ||
+                 error.codigo === 'servidor' ||
+                 error.codigo === 'limite')) {
+              return esperarReintento(error, intento,
+                'La parte ' + (i + 1) + ' falló.').then(function () {
+                return subirParte(i, intento + 1);
+              });
+            }
+            throw error;
+          });
+      }
+      function finalizar(intento) {
+        faseProgresoPublicar('verificando',
+          'Ya subió todo. Verificando y publicando completo…');
+        return pedirFuncionPublicar(datos, token, JSON.stringify({
+          accion: 'publicar-finalizar',
+          sesion: sesionPub,
+          totalPartes: partesPublicar.length,
+          catalogo: meta
+        })).then(function (resultado) {
+          if (!resultado || resultado.hash !== catalogo.hash) {
+            throw crearErrorServicio('verificacion', 'Supabase');
+          }
+          return resultado;
+        }).catch(function (error) {
+          // Si la respuesta se perdió pero sí publicó, la
+          // verificación ligera lo confirma sin republicar.
+          return verificar().then(function () {
+            return { ok: true, hash: catalogo.hash, delta: false };
+          }).catch(function () {
+            if (intento < 2 &&
+                (error.codigo === 'red' ||
+                 error.codigo === 'timeout' ||
+                 error.codigo === 'servidor')) {
+              return esperarReintento(error, intento,
+                'La verificación falló.').then(function () {
+                return finalizar(intento + 1);
+              });
+            }
+            throw error;
+          });
+        });
+      }
+      // Primero confirmar que la función ya es v35: si es la
+      // vieja, no se intenta la subida grande que daba 500.
+      return pedirFuncionPublicar(datos, token, JSON.stringify({
+        accion: 'publicar-estado'
+      })).catch(function (error) {
+        if (error.codigo === 'sin-permiso' &&
+            (sesionSupabase() ||
+             String(error.detalle || '').indexOf('solo-erick') !== -1)) {
+          throw error;
+        }
+        throw crearErrorServicio('funcion-vieja', 'Supabase',
+          error.estado);
+      }).then(function (estadoFn) {
+        if (!estadoFn || !estadoFn.publicarPorPartes) {
+          throw crearErrorServicio('funcion-vieja', 'Supabase');
+        }
+        var cadena = Promise.resolve();
+        partesPublicar.forEach(function (_parte, i) {
+          cadena = cadena.then(function () {
+            return subirParte(i, 0);
+          });
+        });
+        return cadena;
+      }).then(function () {
+        if (cambioMientrasPublica()) throw errorCambio();
+        return finalizar(0);
       });
     }
 
@@ -3579,12 +3892,22 @@
           e.yaPublicado = decisionViva.yaPublicado;
           throw e;
         }
-        return subir(token, 0);
+        if (hashVivo && hashVivo === catalogo.hash) {
+          // Ya está publicado igual (p. ej. lo completó y
+          // publicó Supabase solo): no se suben los 9,9 MB
+          // otra vez ni se provoca el error 500.
+          return { ok: true, hash: catalogo.hash, delta: true,
+            yaEstaba: true };
+        }
+        return subirPorPartes(token);
       });
-    }).then(verificar).then(function () {
+    }).then(function (resultado) {
       if (cambioMientrasPublica()) throw errorCambio();
-      return publicarDeltaCatalogo(
-        datos, tokenPublicado, catalogo, hashVivo);
+      return verificar().then(function () {
+        if (resultado && resultado.delta) return true;
+        return publicarDeltaCatalogo(
+          datos, tokenPublicado, catalogo, hashVivo);
+      });
     }).then(function (deltaOk) {
       try {
         localStorage.setItem(CLAVES.ultimoPublicado, JSON.stringify({
@@ -3606,6 +3929,8 @@
         mensaje += ' Tus amigos bajan solo los cambios, ' +
           'sin gastar tu Supabase gratis.';
       }
+      terminarProgresoPublicar(true,
+        'Listo: publicado completo y verificado.');
       aviso('aviso-publicar', mensaje, 'ok');
       if (opciones.automatico && !opciones.incremental) {
         avisoAutomatico(mensaje, 'ok');
@@ -3629,6 +3954,8 @@
             yaPublicado: error.yaPublicado
           })
         : detalle.mensaje;
+      terminarProgresoPublicar(false,
+        'No se publicó. Tu app sigue con lo anterior.');
       aviso('aviso-publicar', mensaje, 'error');
       if (opciones.automatico && !opciones.incremental) {
         avisoAutomatico(mensaje, 'error');
