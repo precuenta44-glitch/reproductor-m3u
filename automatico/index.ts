@@ -1283,7 +1283,7 @@ function bytesBase64(bytes: Uint8Array): string {
   }
   return btoa(bin);
 }
-function base64Bytes(texto: string): Uint8Array {
+function base64BytesTmdb(texto: string): Uint8Array {
   const bin = atob(texto);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
@@ -1313,9 +1313,9 @@ async function descifrarClaveTmdb(guardado: any): Promise<string> {
   if (!guardado || !guardado.iv || !guardado.datos) return "";
   try {
     const claro = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv: base64Bytes(String(guardado.iv)) },
+      { name: "AES-GCM", iv: base64BytesTmdb(String(guardado.iv)) },
       await llaveCifradoClaveTmdb(),
-      base64Bytes(String(guardado.datos)));
+      base64BytesTmdb(String(guardado.datos)));
     return new TextDecoder().decode(claro);
   } catch (_e) {
     return ""; // no se expone ni se inventa: queda como sin clave
