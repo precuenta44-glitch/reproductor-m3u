@@ -1559,7 +1559,15 @@
   }
   function pendienteCompletarServidor(ficha) {
     if (!ficha) return false;
-    if (sinPortadaVisible(ficha)) return (Number(ficha.rev) || 0) < 3;
+    var rev = Number(ficha.rev) || 0;
+    if (sinPortadaVisible(ficha) && rev < 3) return true;
+    // v14.9 error 6: pasada rev=4 solo faltantes logo/fondo
+    // sin texto/tráiler (manual no cuenta como falta).
+    var faltaExtras = (!ficha.logo && !ficha._logoManual) ||
+      (!ficha.trailer && !ficha._trailerManual) ||
+      (!ficha.fondoSinTexto && !ficha._fondoSinTextoTmdb &&
+       !ficha._fondoManual);
+    if (faltaExtras && rev < 4) return true;
     if (ficha.rev) return false;
     return !ficha.tmdb_id || !esImagenTMDb(ficha.portada) ||
       !ficha.logo || !ficha.fondoSinTexto || !ficha.trailer;
@@ -1750,7 +1758,7 @@
         f.generos = s.generos.slice();
       }
       if (s.rev) {
-        f.rev = Math.max(Number(f.rev) || 0, Number(s.rev) >= 3 ? 3 : (Number(s.rev) >= 2 ? 2 : 1));
+        f.rev = Math.max(Number(f.rev) || 0, Number(s.rev) >= 4 ? 4 : (Number(s.rev) >= 3 ? 3 : (Number(s.rev) >= 2 ? 2 : 1)));
         f._tmdbRevisado = true;
         f._tmdbCompletoRevisado = true;
         f._busquedaCompletaV27 = true;
@@ -1861,7 +1869,7 @@
     });
     if (ficha.rev || ficha._busquedaCompletaV27 ||
         (ficha._tmdbCompletoRevisado && ficha._busquedaAmpliaLogo &&
-         ficha._busquedaAmpliaFondo)) entrada.rev = Number(ficha.rev) >= 3 ? 3 : (Number(ficha.rev) >= 2 ? 2 : 1);
+         ficha._busquedaAmpliaFondo)) entrada.rev = Number(ficha.rev) >= 4 ? 4 : (Number(ficha.rev) >= 3 ? 3 : (Number(ficha.rev) >= 2 ? 2 : 1));
     var vale = entrada.tmdb_id || entrada.portada || entrada.fondo ||
       entrada.fondoDestacada || entrada.fondoDetalle ||
       entrada.logo || entrada.trailer || entrada.rev ||
@@ -1909,7 +1917,7 @@
       MANUALES_MEMORIA.concat(MARCAS_MEMORIA).forEach(function (k) {
         if (nueva[k]) limpia[k] = true;
       });
-      if (nueva.rev) limpia.rev = Number(nueva.rev) >= 3 ? 3 : (Number(nueva.rev) >= 2 ? 2 : 1);
+      if (nueva.rev) limpia.rev = Number(nueva.rev) >= 4 ? 4 : (Number(nueva.rev) >= 3 ? 3 : (Number(nueva.rev) >= 2 ? 2 : 1));
       return limpia;
     }
     var salida = {};
@@ -1972,7 +1980,7 @@
     MANUALES_MEMORIA.concat(MARCAS_MEMORIA).forEach(function (k) {
       if (nueva[k]) salida[k] = true;
     });
-    if (nueva.rev) salida.rev = Math.max(Number(salida.rev) || 0, Number(nueva.rev) >= 3 ? 3 : (Number(nueva.rev) >= 2 ? 2 : 1));
+    if (nueva.rev) salida.rev = Math.max(Number(salida.rev) || 0, Number(nueva.rev) >= 4 ? 4 : (Number(nueva.rev) >= 3 ? 3 : (Number(nueva.rev) >= 2 ? 2 : 1)));
     return salida;
   }
 
@@ -2143,7 +2151,7 @@
         if (e[k] && !ficha[k]) ficha[k] = true;
       });
       if (e.rev) {
-        ficha.rev = Math.max(Number(ficha.rev) || 0, Number(e.rev) >= 3 ? 3 : (Number(e.rev) >= 2 ? 2 : 1));
+        ficha.rev = Math.max(Number(ficha.rev) || 0, Number(e.rev) >= 4 ? 4 : (Number(e.rev) >= 3 ? 3 : (Number(e.rev) >= 2 ? 2 : 1)));
         ficha._tmdbRevisado = true;
         ficha._tmdbCompletoRevisado = true;
         ficha._busquedaCompletaV27 = true;
@@ -2283,10 +2291,10 @@
       // v31: marca compacta de búsqueda TMDb completa. El
       // automático de Supabase la usa para no repetir fichas
       // ya revisadas (aunque TMDb no tenga logo/tráiler).
-      rev: Number(f.rev) >= 3 ? 3 : (Number(f.rev) >= 2 ? 2 :
+      rev: Number(f.rev) >= 4 ? 4 : (Number(f.rev) >= 3 ? 3 : (Number(f.rev) >= 2 ? 2 :
         ((f.rev || f._busquedaCompletaV27 ||
         (f._tmdbCompletaRevisado && f._busquedaAmpliaLogo &&
-         f._busquedaAmpliaFondo)) ? 1 : null)),
+         f._busquedaAmpliaFondo)) ? 1 : null))),
       versiones: (f.versiones || []).map(versionPublicable),
       temporadas: (f.temporadas || []).map(function (t) {
         return {
