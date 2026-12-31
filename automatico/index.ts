@@ -39,8 +39,8 @@
 // SUPABASE_URL, SUPABASE_ANON_KEY y SUPABASE_SERVICE_ROLE_KEY
 // los pone Supabase solo.
 
-const TANDA = 1000;
-const CONCURRENCIA = 12;
+const TANDA = 300; // v41.1: 1000 reventaba WORKER_RESOURCE_LIMIT con 14.6k fichas
+const CONCURRENCIA = 8;
 const PROMOVER_CADA = 2000;
 const PROMOVER_MS = 6 * 60 * 60 * 1000;
 const BLOQUEO_MS = 10 * 60 * 1000;
@@ -1735,14 +1735,14 @@ Deno.serve(async (req: Request) => {
     //    si el panel publicó otro, se parte del publicado.
     let catalogo: any = null;
     const borradores = await rest("catalogo?id=eq.2&select=datos");
-    const borrador = borradores && borradores[0] && borradores[0].datos;
+    let borrador = borradores && borradores[0] && borradores[0].datos;
     if (borrador && borrador.baseHash === publicado.hash &&
         Array.isArray(borrador.fichas)) {
       catalogo = borrador;
     } else {
       const filas = await rest("catalogo?id=eq.1&select=datos");
       catalogo = filas[0].datos;
-      catalogo.baseHash = publicado.hash;
+      catalogo.baseHash = publicado.hash; borrador = null; // v41.1 liberar copia
     }
     const fichas: Ficha[] = catalogo.fichas || [];
     // v34 delta acumulado desde la última promoción: la app baja
@@ -1768,7 +1768,7 @@ Deno.serve(async (req: Request) => {
     const antesMemoria = new Map(
       fichas.filter(pendiente).map(
         (f) => [String(f.id), JSON.stringify(f)]));
-    const heredadas = aplicarMemoria(fichas, memoria);
+    const heredadas = aplicarMemoria(fichas.filter(pendiente), memoria); // v41.1 memoria
     if (heredadas > 0) {
       for (const f of fichas) {
         const antes = antesMemoria.get(String(f.id));
@@ -1866,7 +1866,7 @@ Deno.serve(async (req: Request) => {
     // permanente (mejor esfuerzo: el catálogo ya quedó).
     let memoriaEntradas = Object.keys(memoria.entradas).length;
     try {
-      if (actualizarMemoria(memoria, fichas) > 0) {
+      if (actualizarMemoria(memoria, tanda) > 0) { // v41.1 solo la tanda
         await guardarMemoria(memoria);
       }
       memoriaEntradas = Object.keys(memoria.entradas).length;
