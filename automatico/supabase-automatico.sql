@@ -14,13 +14,13 @@
 --  3. Abajo cambia TU-CLAVE-INVENTADA por la misma del paso 2 y
 --     TU-CLAVE-ANON por tu clave anon (Project Settings -> API).
 --  4. En SQL Editor pega TODO este archivo y toca Run.
---  5. Listo: ya no dejas el panel abierto. Cada 15 minutos
+--  5. Listo: ya no dejas el panel abierto. Cada 5 minutos (v41)
 --     Supabase revisa (una fila chica); si publicaste una lista
 --     nueva, completa solo lo que falta y publica por tandas.
 --     En la sección 6 del panel ves el avance.
 --
 --  Cuota: sin trabajo solo se lee una fila de KB. Completar
---  11 mil fichas son ~22 tandas internas y la app baja el
+--  14.599 fichas son ~15 tandas de 1.000 internas y la app baja el
 --  catálogo completo solo al promover (cada 2.000 fichas o al
 --  terminar), no en cada tanda. No llena los 5 GB gratis.
 -- =====================================================================
@@ -61,17 +61,33 @@ on conflict (id) do update set pendiente = true;
 -- esté, compatible o solo-tú). v34 cuota: con GITHUB_TOKEN o las
 -- claves R2 en Secrets, la función además publica la copia del
 -- catálogo en espejos CDN gratis para 100/1000/1M de amigos.
+-- v37 memoria permanente: portada/fondo/logo/tráiler/tmdb_id
+-- completados viven aparte en catalogo id=3 (oculta: la lectura
+-- pública sigue solo id=1 e id=4, la app no la baja). Si una
+-- película no viene en la lista nueva se oculta del catálogo
+-- pero su memoria no se borra; si vuelve, hereda todo. No hay
+-- que correr SQL nuevo: la función crea la fila sola.
+-- v38 panel en el servidor: el estado completo del panel
+-- (fichas, listas y ajustes seguros) vive en catalogo id=5 +
+-- partes, también oculto (lectura pública solo id=1 e id=4).
+-- Abrir el panel en cualquier dispositivo se ve igual. No hay
+-- que correr SQL nuevo: la función crea las filas sola.
+-- v39 clave TMDb en el servidor: se guarda/cambia/borra desde
+-- el panel, cifrada en catalogo id=6, también oculta (lectura
+-- pública solo id=1 e id=4). El panel nunca la recibe de
+-- vuelta: solo sabe si está guardada y la función la usa del
+-- lado del servidor. No hay que correr SQL nuevo.
 drop policy if exists "catalogo lectura publica" on public.catalogo;
 create policy "catalogo lectura publica"
   on public.catalogo for select
   to anon, authenticated using (id in (1, 4));
 
--- Despertar la función cada 15 minutos.
+-- Despertar la función cada 5 minutos (v41: tandas de 1.000).
 select cron.unschedule('razer-max-completar')
 where exists (select 1 from cron.job where jobname = 'razer-max-completar');
 select cron.schedule(
   'razer-max-completar',
-  '*/15 * * * *',
+  '*/5 * * * *',
   $$
   select net.http_post(
     url := 'https://vctqsmkaweuxjnrrhwaf.supabase.co/functions/v1/completar-catalogo',
@@ -86,3 +102,7 @@ select cron.schedule(
   );
   $$
 );
+
+-- v41 velocidad: cron cada 5 min + tandas de 1.000 con 12 hilos.
+-- Si ya estaba activado, volver a correr SOLO el bloque cron.schedule
+-- de arriba actualiza el horario sin tocar datos ni claves.

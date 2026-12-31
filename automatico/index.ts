@@ -1,15 +1,15 @@
-// completar-catalogo — Razer Max v40 (v34 cuota CDN/delta +
+// completar-catalogo — Razer Max v41 (v34 cuota CDN/delta +
 // publicar por partes sin error 500 + memoria permanente de
 // metadatos fila oculta id=3 + panel guardado en el servidor
 // fila oculta id=5 + clave TMDb oculta en el servidor fila
 // id=6: el panel la usa en cualquier dispositivo sin verla)
 // Completa portadas/fondos sin nombre/logos/tráilers en TMDb y
 // publica en la app SIN que el panel esté abierto. Lo despierta
-// pg_cron cada 15 minutos (ver supabase-automatico.sql).
+// pg_cron cada 5 minutos (v41) (ver supabase-automatico.sql).
 //
 // Cuota Supabase gratis (5 GB/mes) cuidada así:
 // - Si no hay trabajo, solo lee una fila chica de estado (KB).
-// - Trabaja por tandas de 500 fichas y guarda el avance en la
+// - Trabaja por tandas de 1.000 fichas (v41, 12 hilos) y guarda el avance en la
 //   fila id=2 (borrador); la app lee id=1 y solo baja el
 //   catálogo completo cuando se promueve: cada 2.000 fichas
 //   completadas, a las 6 horas con avance, o al terminar.
@@ -39,8 +39,8 @@
 // SUPABASE_URL, SUPABASE_ANON_KEY y SUPABASE_SERVICE_ROLE_KEY
 // los pone Supabase solo.
 
-const TANDA = 500;
-const CONCURRENCIA = 8;
+const TANDA = 1000;
+const CONCURRENCIA = 12;
 const PROMOVER_CADA = 2000;
 const PROMOVER_MS = 6 * 60 * 60 * 1000;
 const BLOQUEO_MS = 10 * 60 * 1000;
@@ -110,15 +110,42 @@ function textoEstable(valor: any): string {
     .join(",") + "}";
 }
 function firmaCatalogo(fichas: Ficha[]): string {
-  const texto = textoEstable(fichas || []);
+  // v41: misma firma, sin armar el texto completo (~12 MB).
   let h1 = 0x811c9dc5;
   let h2 = 0x01000193;
-  for (let i = 0; i < texto.length; i++) {
-    const c = texto.charCodeAt(i);
-    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
-    h2 = (Math.imul(h2, 33) ^ c) >>> 0;
-  }
-  return h1.toString(16) + "-" + h2.toString(16) + "-" + texto.length;
+  let largo = 0;
+  const alimentar = (texto: string) => {
+    largo += texto.length;
+    for (let i = 0; i < texto.length; i++) {
+      const c = texto.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+      h2 = (Math.imul(h2, 33) ^ c) >>> 0;
+    }
+  };
+  const recorrer = (valor: any): void => {
+    if (valor === null || typeof valor !== "object") {
+      alimentar(JSON.stringify(valor === undefined ? null : valor));
+      return;
+    }
+    if (Array.isArray(valor)) {
+      alimentar("[");
+      valor.forEach((v, i) => { if (i) alimentar(","); recorrer(v); });
+      alimentar("]");
+      return;
+    }
+    alimentar("{");
+    let primero = true;
+    for (const k of Object.keys(valor).sort()) {
+      if (valor[k] === undefined) continue;
+      if (!primero) alimentar(",");
+      primero = false;
+      alimentar(JSON.stringify(k) + ":");
+      recorrer(valor[k]);
+    }
+    alimentar("}");
+  };
+  recorrer(fichas || []);
+  return h1.toString(16) + "-" + h2.toString(16) + "-" + largo;
 }
 
 function esTmdb(url: unknown): boolean {
@@ -217,10 +244,20 @@ async function pedirTmdbConClave(
 async function tmdb(ruta: string, params: Record<string, string>): Promise<any> {
   const clave = await claveTmdbEfectiva();
   if (!clave) throw new Error("tmdb-sin-clave");
-  const r = await pedirTmdbConClave(clave, ruta, params);
-  if (r.status === 429) throw new Error("tmdb-429");
-  if (!r.ok) throw new Error("tmdb-" + r.status);
-  return r.json();
+  // v41: 429/5xx se reintenta solo con espera corta; antes esa
+  // ficha quedaba pendiente hasta la siguiente tanda.
+  for (let intento = 0; intento < 4; intento++) {
+    const r = await pedirTmdbConClave(clave, ruta, params);
+    if (r.ok) return r.json();
+    if ((r.status === 429 || r.status >= 500) && intento < 3) {
+      const espera = (r.status === 429 ? 1500 : 700) *
+        (intento + 1) + Math.random() * 400;
+      await new Promise((res) => setTimeout(res, espera));
+      continue;
+    }
+    throw new Error(r.status === 429 ? "tmdb-429" : "tmdb-" + r.status);
+  }
+  throw new Error("tmdb-429");
 }
 
 function anioDe(r: any): number | null {
@@ -808,7 +845,7 @@ async function memoriaObtener(body: any): Promise<Response> {
     }
   }
   return json({
-    ok: true, version: 40, memoriaMetadatos: true, panelServidor: true,
+    ok: true, version: 41, memoriaMetadatos: true, panelServidor: true,
     claveTmdbServidor: true,
     cantidad: Object.keys(entradas).length, entradas,
   });
@@ -836,7 +873,17 @@ function idPartePublicacion(sesion: string, parte: number): number {
 // «Falta actualizar la función». Se acepta la legada validada
 // de verdad: payload iss/ref/role + PostgREST la acepta
 // (firma real; Verify JWT está apagado en la función).
+const anonLegadoCache = new Map<string, number>();
 async function esAnonLegado(token: string): Promise<boolean> {
+  // v41: validar contra PostgREST en CADA parte sumaba un viaje
+  // por parte; la misma anon ya validada vale 5 min en esta
+  // instancia (la sesión de Erick se sigue validando siempre).
+  let huella = 0;
+  for (let i = 0; i < token.length; i++) {
+    huella = (Math.imul(huella, 31) + token.charCodeAt(i)) >>> 0;
+  }
+  const claveCache = huella + "-" + token.length;
+  if ((anonLegadoCache.get(claveCache) || 0) > Date.now()) return true;
   try {
     const partes = token.split(".");
     if (partes.length !== 3) return false;
@@ -849,6 +896,7 @@ async function esAnonLegado(token: string): Promise<boolean> {
       SUPABASE_URL + "/rest/v1/catalogo?id=eq.1&select=id",
       { headers: { apikey: token,
           Authorization: "Bearer " + token } });
+    if (r.ok) anonLegadoCache.set(claveCache, Date.now() + 300000);
     return r.ok;
   } catch (_e) {
     return false;
@@ -923,8 +971,10 @@ async function publicarFinalizar(body: any): Promise<Response> {
   }
   const ids = Array.from({ length: totalPartes },
     (_v, i) => idPartePublicacion(sesion, i));
-  const filas = await rest(
-    "catalogo?id=in.(" + ids.join(",") + ")&select=id,datos");
+  const [filas, viejas] = await Promise.all([
+    rest("catalogo?id=in.(" + ids.join(",") + ")&select=id,datos"),
+    rest("catalogo?id=eq.1&select=datos"),
+  ]);
   const porParte = new Map<number, any>();
   for (const fila of filas || []) {
     const d = fila && fila.datos;
@@ -963,7 +1013,6 @@ async function publicarFinalizar(body: any): Promise<Response> {
     fichas,
   };
   // Lo publicado manda: no pisar el grande con uno mucho menor.
-  const viejas = await rest("catalogo?id=eq.1&select=datos");
   const viejo = viejas && viejas[0] && viejas[0].datos;
   const cantidadVieja = viejo && Array.isArray(viejo.fichas)
     ? viejo.fichas.length : 0;
@@ -974,12 +1023,10 @@ async function publicarFinalizar(body: any): Promise<Response> {
   // Publicación atómica: una sola escritura del completo ya
   // verificado. Antes de esto, la app siguió viendo el anterior.
   await guardarCatalogo(1, catalogo);
-  // v37 memoria permanente: se siembra con el catálogo viejo
-  // (los títulos que ya no vienen quedan ocultos del catálogo
-  // pero NO se borran de la memoria) y se actualiza con el
-  // nuevo. Mejor esfuerzo: si falla, el catálogo ya quedó.
-  let memoriaGuardada = false;
-  try {
+  // v41: tras la escritura atómica, memoria/delta/CDN/estado/
+  // limpieza van EN PARALELO (antes uno tras otro alargaban la
+  // espera del panel aunque el catálogo ya estaba publicado).
+  const tareaMemoria = async (): Promise<boolean> => {
     const memoria = await leerMemoria();
     let cambiosMemoria = 0;
     if (viejo && Array.isArray(viejo.fichas)) {
@@ -987,44 +1034,37 @@ async function publicarFinalizar(body: any): Promise<Response> {
     }
     cambiosMemoria += actualizarMemoria(memoria, fichas);
     if (cambiosMemoria > 0) await guardarMemoria(memoria);
-    memoriaGuardada = true;
-  } catch (_e) { /* el completo ya quedó publicado */ }
-  // Delta id=4 para que las apps bajen solo los cambios.
-  let delta = false;
-  try {
-    if (viejo && viejo.hash && viejo.hash !== catalogo.hash &&
-        Array.isArray(viejo.fichas)) {
-      const antes = new Map(viejo.fichas.map(
-        (f: any) => [String(f.id), JSON.stringify(f)]));
-      const cambiadas = fichas.filter(
-        (f) => antes.get(String(f.id)) !== JSON.stringify(f));
-      const vistos = new Set(fichas.map((f) => String(f.id)));
-      const eliminadas = [...antes.keys()].filter((id) => !vistos.has(id));
-      if (cambiadas.length <= MAX_FICHAS_DELTA) {
-        await guardarCatalogo(4, {
-          version: 1,
-          tipo: "delta",
-          baseHash: viejo.hash,
-          baseHashSinRev: firmaCatalogo(sinRevFichas(viejo.fichas)),
-          hash: catalogo.hash,
-          hashSinRev: firmaCatalogo(sinRevFichas(fichas)),
-          cantidad: fichas.length,
-          actualizado: catalogo.actualizado,
-          completo: true,
-          cambiadas,
-          eliminadas,
-        });
-        delta = true;
-      } else {
-        await rest("catalogo?id=eq.4", { method: "DELETE" })
-          .catch(() => {});
-      }
+    return true;
+  };
+  const tareaDelta = async (): Promise<boolean> => {
+    if (!(viejo && viejo.hash && viejo.hash !== catalogo.hash &&
+        Array.isArray(viejo.fichas))) return false;
+    const antes = new Map(viejo.fichas.map(
+      (f: any) => [String(f.id), JSON.stringify(f)]));
+    const cambiadas = fichas.filter(
+      (f) => antes.get(String(f.id)) !== JSON.stringify(f));
+    const vistos = new Set(fichas.map((f) => String(f.id)));
+    const eliminadas = [...antes.keys()].filter((id) => !vistos.has(id));
+    if (cambiadas.length > MAX_FICHAS_DELTA) {
+      await rest("catalogo?id=eq.4", { method: "DELETE" }).catch(() => {});
+      return false;
     }
-  } catch (_e) { /* el completo ya quedó; delta es ahorro */ }
-  const cdn = await publicarCdn(catalogo).catch(
-    () => ({ github: false, r2: false }));
-  // Estado del automático al día con el catálogo nuevo.
-  try {
+    await guardarCatalogo(4, {
+      version: 1,
+      tipo: "delta",
+      baseHash: viejo.hash,
+      baseHashSinRev: firmaCatalogo(sinRevFichas(viejo.fichas)),
+      hash: catalogo.hash,
+      hashSinRev: firmaCatalogo(sinRevFichas(fichas)),
+      cantidad: fichas.length,
+      actualizado: catalogo.actualizado,
+      completo: true,
+      cambiadas,
+      eliminadas,
+    });
+    return true;
+  };
+  const tareaEstado = async (): Promise<void> => {
     const faltan = fichas.filter(pendiente).length;
     await guardarEstado({
       pendiente: faltan > 0,
@@ -1039,10 +1079,18 @@ async function publicarFinalizar(body: any): Promise<Response> {
         ? "Completando solo, sin el panel: faltan " + faltan + " fichas."
         : "Listo: todo completado y publicado solo, sin el panel.",
     });
-  } catch (_e) { /* el cron lo recalcula */ }
-  // Limpieza de partes temporales (mejor esfuerzo).
-  await rest("catalogo?id=in.(" + ids.join(",") + ")",
-    { method: "DELETE" }).catch(() => {});
+  };
+  const [rMemoria, rDelta, rCdn] = await Promise.all([
+    tareaMemoria().catch(() => false),
+    tareaDelta().catch(() => false),
+    publicarCdn(catalogo).catch(() => ({ github: false, r2: false })),
+    tareaEstado().catch(() => {}),
+    rest("catalogo?id=in.(" + ids.join(",") + ")",
+      { method: "DELETE" }).catch(() => {}),
+  ]);
+  const memoriaGuardada = rMemoria === true;
+  const delta = rDelta === true;
+  const cdn = rCdn;
   return json({
     ok: true, hash: catalogo.hash,
     cantidad: fichas.length, delta, cdn,
@@ -1123,7 +1171,7 @@ async function panelEstadoObtener(): Promise<Response> {
     }
     : null;
   return json({
-    ok: true, version: 40, panelServidor: true, claveTmdbServidor: true,
+    ok: true, version: 41, panelServidor: true, claveTmdbServidor: true,
     memoriaMetadatos: true, estado, publicado,
   });
 }
@@ -1258,7 +1306,7 @@ async function panelEstadoFinalizar(body: any): Promise<Response> {
     })),
   };
   await guardarCatalogo(ID_PANEL, estado);
-  return json({ ok: true, version: 40, panelServidor: true, claveTmdbServidor: true, estado });
+  return json({ ok: true, version: 41, panelServidor: true, claveTmdbServidor: true, estado });
 }
 
 
@@ -1365,7 +1413,7 @@ async function claveTmdbEfectiva(): Promise<string> {
 function respuestaEstadoClaveTmdb(estado: any): Response {
   // Solo sí/no y origen: la clave (ni un pedazo) nunca sale.
   return json({
-    ok: true, version: 40, claveTmdbServidor: true,
+    ok: true, version: 41, claveTmdbServidor: true,
     guardada: !!estado.guardada, borrada: !!estado.borrada,
     origen: estado.origen || "",
     actualizada: estado.actualizada || "",
@@ -1507,7 +1555,7 @@ async function tmdbPedir(body: any): Promise<Response> {
       error: "TMDb respondio raro", codigo: "respuesta-invalida",
     }, 502);
   }
-  return json({ ok: true, version: 40, datos });
+  return json({ ok: true, version: 41, datos });
 }
 
 Deno.serve(async (req: Request) => {
@@ -1536,9 +1584,10 @@ Deno.serve(async (req: Request) => {
     try {
       if (cuerpo.accion === "publicar-estado") {
         return json({
-          ok: true, version: 40, publicarPorPartes: true,
+          ok: true, version: 41, publicarPorPartes: true,
           memoriaMetadatos: true, panelServidor: true,
           claveTmdbServidor: true, borradoListaServidor: true,
+          subidaParalela: true, tanda: TANDA,
         });
       }
       if (cuerpo.accion === "tmdb-clave-estado") {
@@ -1674,12 +1723,19 @@ Deno.serve(async (req: Request) => {
     const antesTanda = new Map(
       tanda.map((f) => [String(f.id), JSON.stringify(f)]));
     let errores = 0;
-    for (let i = 0; i < tanda.length; i += CONCURRENCIA) {
-      await Promise.all(tanda.slice(i, i + CONCURRENCIA).map(async (f) => {
+    // v41: hilos continuos (antes grupos de 8: una ficha lenta
+    // frenaba a las otras 7 hasta terminar el grupo).
+    let siguienteFicha = 0;
+    const hiloTmdb = async (): Promise<void> => {
+      while (siguienteFicha < tanda.length) {
+        const f = tanda[siguienteFicha++];
         try { await completarFicha(f); }
         catch (_e) { errores++; /* queda pendiente: próxima tanda */ }
-      }));
-    }
+      }
+    };
+    await Promise.all(Array.from(
+      { length: Math.min(CONCURRENCIA, tanda.length) },
+      () => hiloTmdb()));
     for (const f of tanda) {
       if (antesTanda.get(String(f.id)) !== JSON.stringify(f)) {
         anotarCambio(f);
