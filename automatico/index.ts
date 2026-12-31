@@ -39,7 +39,9 @@
 // SUPABASE_URL, SUPABASE_ANON_KEY y SUPABASE_SERVICE_ROLE_KEY
 // los pone Supabase solo.
 
-const TANDA = 300; // v41.1: 1000 reventaba WORKER_RESOURCE_LIMIT con 14.6k fichas
+// v41.1: límites seguros con el catálogo real de Erick
+// (14.599 fichas); 1000/12 moría por recursos.
+const TANDA = 300;
 const CONCURRENCIA = 8;
 const PROMOVER_CADA = 2000;
 const PROMOVER_MS = 6 * 60 * 60 * 1000;
@@ -636,6 +638,7 @@ const MARCAS_MEMORIA = ["_sinLogoTmdb", "_sinTrailerTmdb",
   "_busquedaAmpliaFondo", "_tmdbRevisado",
   "_tmdbCompletoRevisado"];
 const MANUALES_MEMORIA = ["_portadaManual", "_fondoManual",
+  "_fondoDestacadaManual", "_fondoDetalleManual",
   "_logoManual", "_trailerManual"];
 type Memoria = { version: number; actualizado: string;
   entradas: Record<string, Ficha> };
@@ -674,6 +677,17 @@ function entradaMemoria(f: Ficha): Ficha | null {
   if (f.fondo) e.fondo = f.fondo;
   if (f._fondoM3u) e._fondoM3u = f._fondoM3u;
   if (f._fondoSinTextoTmdb || f.fondoSinTexto) e.fondoSinTexto = true;
+  // v48: fondos separados escogidos a mano (destacada y Más
+  // información). El logo con nombre no se toca.
+  for (const campo of ["fondoDestacada", "fondoDetalle"]) {
+    if (f[campo]) e[campo] = f[campo];
+    if (f["_" + campo + "Manual"] || f[campo + "Manual"]) {
+      e["_" + campo + "Manual"] = true;
+    }
+    if (f["_" + campo + "SinTexto"] || f[campo + "SinTexto"]) {
+      e["_" + campo + "SinTexto"] = true;
+    }
+  }
   if (f.logo) e.logo = f.logo;
   if (f.trailer) e.trailer = f.trailer;
   for (const k of MANUALES_MEMORIA) if (f[k]) e[k] = true;
@@ -683,7 +697,8 @@ function entradaMemoria(f: Ficha): Ficha | null {
   else if (f.rev || f._busquedaCompletaV27 ||
       (f._tmdbCompletoRevisado && f._busquedaAmpliaLogo &&
        f._busquedaAmpliaFondo)) e.rev = 1;
-  const vale = e.tmdb_id || e.portada || e.fondo || e.logo ||
+  const vale = e.tmdb_id || e.portada || e.fondo ||
+    e.fondoDestacada || e.fondoDetalle || e.logo ||
     e.trailer || e.rev || MANUALES_MEMORIA.some((k) => e[k]);
   return vale ? e : null;
 }
@@ -699,7 +714,9 @@ function fusionarEntradaMemoria(vieja: Ficha | undefined,
       tipo: nueva.tipo, titulo: nueva.titulo, anio: nueva.anio,
     };
     for (const k of ["tmdb_id", "portada", "_portadaM3u", "fondo",
-        "_fondoM3u", "fondoSinTexto", "logo", "trailer"]) {
+        "_fondoM3u", "fondoSinTexto", "fondoDestacada",
+        "_fondoDestacadaSinTexto", "fondoDetalle",
+        "_fondoDetalleSinTexto", "logo", "trailer"]) {
       if (nueva[k]) limpia[k] = nueva[k];
     }
     for (const k of [...MANUALES_MEMORIA, ...MARCAS_MEMORIA]) {
@@ -735,6 +752,18 @@ function fusionarEntradaMemoria(vieja: Ficha | undefined,
       !salida._fondoManual) {
     salida.fondo = nueva.fondo;
     salida.fondoSinTexto = true;
+  }
+  for (const campo of ["fondoDestacada", "fondoDetalle"]) {
+    const manual = "_" + campo + "Manual";
+    const sinTexto = "_" + campo + "SinTexto";
+    if (nueva[manual] && nueva[campo]) {
+      salida[campo] = nueva[campo];
+      salida[manual] = true;
+      salida[sinTexto] = !!nueva[sinTexto];
+    } else if (!salida[campo] && nueva[campo]) {
+      salida[campo] = nueva[campo];
+      salida[sinTexto] = !!nueva[sinTexto];
+    }
   }
   if (nueva._logoManual && nueva.logo) {
     salida.logo = nueva.logo;
@@ -806,7 +835,8 @@ function aplicarMemoria(fichas: Ficha[], memoria: Memoria): number {
     }
     if (!e) continue;
     const antes = JSON.stringify([f.tmdb_id, f.anio, f.portada,
-      f.fondo, f.fondoSinTexto, f.logo, f.trailer, f.rev]);
+      f.fondo, f.fondoDestacada, f.fondoDetalle,
+      f.fondoSinTexto, f.logo, f.trailer, f.rev]);
     if (!f.tmdb_id && e.tmdb_id) f.tmdb_id = e.tmdb_id;
     if (!f.anio && e.anio) f.anio = e.anio;
     for (const campo of ["portada", "fondo"]) {
@@ -822,6 +852,19 @@ function aplicarMemoria(fichas: Ficha[], memoria: Memoria): number {
         if (f[campo]) f[respaldo] = f[campo];
         f[campo] = e[campo];
       } else if (!f[campo] && e[campo]) f[campo] = e[campo];
+    }
+    for (const campo of ["fondoDestacada", "fondoDetalle"]) {
+      const manual = "_" + campo + "Manual";
+      const sinTexto = "_" + campo + "SinTexto";
+      if (f[manual] || f[campo + "Manual"]) continue;
+      if (e[manual] && e[campo]) {
+        f[campo] = e[campo];
+        f[campo + "Manual"] = true;
+        f[campo + "SinTexto"] = !!e[sinTexto];
+      } else if (!f[campo] && e[campo]) {
+        f[campo] = e[campo];
+        f[campo + "SinTexto"] = !!e[sinTexto];
+      }
     }
     if (e.fondoSinTexto && esTmdb(e.fondo) && !f._fondoManual) {
       if (!f.fondoSinTexto) {
@@ -841,6 +884,7 @@ function aplicarMemoria(fichas: Ficha[], memoria: Memoria): number {
     for (const k of MARCAS_MEMORIA) if (e[k] && !f[k]) f[k] = true;
     if (e.rev) f.rev = Math.max(Number(f.rev) || 0, Number(e.rev) >= 3 ? 3 : (Number(e.rev) >= 2 ? 2 : 1));
     if (JSON.stringify([f.tmdb_id, f.anio, f.portada, f.fondo,
+        f.fondoDestacada, f.fondoDetalle,
         f.fondoSinTexto, f.logo, f.trailer, f.rev]) !== antes) {
       cambiadas++;
     }
@@ -1735,14 +1779,14 @@ Deno.serve(async (req: Request) => {
     //    si el panel publicó otro, se parte del publicado.
     let catalogo: any = null;
     const borradores = await rest("catalogo?id=eq.2&select=datos");
-    let borrador = borradores && borradores[0] && borradores[0].datos;
+    const borrador = borradores && borradores[0] && borradores[0].datos;
     if (borrador && borrador.baseHash === publicado.hash &&
         Array.isArray(borrador.fichas)) {
       catalogo = borrador;
     } else {
       const filas = await rest("catalogo?id=eq.1&select=datos");
       catalogo = filas[0].datos;
-      catalogo.baseHash = publicado.hash; borrador = null; // v41.1 liberar copia
+      catalogo.baseHash = publicado.hash;
     }
     const fichas: Ficha[] = catalogo.fichas || [];
     // v34 delta acumulado desde la última promoción: la app baja
@@ -1768,7 +1812,7 @@ Deno.serve(async (req: Request) => {
     const antesMemoria = new Map(
       fichas.filter(pendiente).map(
         (f) => [String(f.id), JSON.stringify(f)]));
-    const heredadas = aplicarMemoria(fichas.filter(pendiente), memoria); // v41.1 memoria
+    const heredadas = aplicarMemoria(fichas, memoria);
     if (heredadas > 0) {
       for (const f of fichas) {
         const antes = antesMemoria.get(String(f.id));
@@ -1866,7 +1910,7 @@ Deno.serve(async (req: Request) => {
     // permanente (mejor esfuerzo: el catálogo ya quedó).
     let memoriaEntradas = Object.keys(memoria.entradas).length;
     try {
-      if (actualizarMemoria(memoria, tanda) > 0) { // v41.1 solo la tanda
+      if (actualizarMemoria(memoria, fichas) > 0) {
         await guardarMemoria(memoria);
       }
       memoriaEntradas = Object.keys(memoria.entradas).length;
