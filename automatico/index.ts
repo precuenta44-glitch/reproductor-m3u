@@ -593,9 +593,10 @@ async function publicarCdn(catalogo: any): Promise<Record<string, boolean>> {
   return salida;
 }
 async function metaCdnAlDia(hash: string): Promise<boolean> {
+  // v14.6 error 3: R2 retirado (404, nunca se subió el catálogo);
+  // solo se comprueba el espejo GitHub que sí publica.
   const urls = [
     "https://precuenta44-glitch.github.io/reproductor-m3u/catalogo-meta.json",
-    "https://pub-2e1220d4a83349dc9cda382fc455a511.r2.dev/catalogo-meta.json",
   ];
   for (const url of urls) {
     try {
