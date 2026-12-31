@@ -39,8 +39,8 @@
 // SUPABASE_URL, SUPABASE_ANON_KEY y SUPABASE_SERVICE_ROLE_KEY
 // los pone Supabase solo.
 
-const TANDA = 300; // v41.1: 1000 reventaba WORKER_RESOURCE_LIMIT con 14.6k fichas
-const CONCURRENCIA = 8;
+const TANDA = 1000;
+const CONCURRENCIA = 12;
 const PROMOVER_CADA = 2000;
 const PROMOVER_MS = 6 * 60 * 60 * 1000;
 const BLOQUEO_MS = 10 * 60 * 1000;
@@ -157,6 +157,10 @@ function esTmdb(url: unknown): boolean {
 // y sin portada tampoco. Esas fichas quedaron rev=1 sin completar
 // (memoria heredada) y nunca se buscaban: se re-buscan UNA vez
 // (rev pasa a 2 al terminar, haya o no coincidencia).
+// v12.1: esa búsqueda rechazó títulos traducidos («27 bodas»
+// vs «27 vestidos», similitud baja) y frenó en fichas TMDb sin
+// póster: 1.010 quedaron rev=2 sin portada. Se corrige la
+// búsqueda y esas fichas vuelven UNA vez (rev pasa a 3).
 function sinPortadaVisible(f: Ficha): boolean {
   const p = String((f && f.portada) || "");
   if (!p) return true;
@@ -165,7 +169,7 @@ function sinPortadaVisible(f: Ficha): boolean {
 // Igual que pendienteCompletarServidor de agrupador.js.
 function pendiente(f: Ficha): boolean {
   if (!f) return false;
-  if (sinPortadaVisible(f)) return (Number(f.rev) || 0) < 2;
+  if (sinPortadaVisible(f)) return (Number(f.rev) || 0) < 3;
   if (f.rev) return false;
   return !f.tmdb_id || !esTmdb(f.portada) || !f.logo ||
     !f.fondoSinTexto || !f.trailer;
@@ -216,7 +220,10 @@ function tituloLimpio(titulo: unknown, anio: unknown): string {
 }
 
 function consultas(titulo: string, anio: number | null) {
-  const limpio = tituloLimpio(titulo, anio);
+  // v12.1: prefijo de idioma/calidad («ES - …») = cero resultados.
+  const limpio = tituloLimpio(titulo, anio)
+    .replace(/^(es|lat|cast|sub|hd|4k)\s*[-|:]\s*/i, "")
+    .replace(/\\+$/, "").trim();
   const lista: { query: string; anio: number | null; idioma: string; minSim: number }[] = [];
   const vistas = new Set<string>();
   const agregar = (query: string, a: number | null, idioma = "es-ES", minSim = 70) => {
@@ -232,7 +239,11 @@ function consultas(titulo: string, anio: number | null) {
   const sinArticulo = limpio.replace(/^(el|la|los|las|un|una|unos|unas|the|a|an)\s+/i, "");
   if (sinArticulo !== limpio) agregar(sinArticulo, null);
   const corte = limpio.split(/\s*[:\-–—]\s+/)[0];
-  if (corte && corte !== limpio && corte.split(" ").length >= 2) agregar(corte, null, "es-ES", 90);
+  // v12.1: corte de una palabra también («Backrooms: Sin salida»).
+  if (corte && corte !== limpio &&
+      (corte.split(" ").length >= 2 || corte.length >= 4)) {
+    agregar(corte, null, "es-ES", 90);
+  }
   agregar(limpio, null, "en-US");
   return lista;
 }
@@ -280,13 +291,19 @@ function anioDe(r: any): number | null {
 
 function elegirMejor(resultados: any[], titulo: string, anio: number | null, minSim: number): any {
   let mejor: any = null, mejorPuntaje = -1;
+  let indice = -1;
   for (const r of resultados || []) {
+    indice++;
     const sim = Math.max(similitud(titulo, r.title || r.name), similitud(titulo, r.original_title || r.original_name));
     const anioR = anioDe(r);
     if (anio && anioR && Math.abs(anio - anioR) > 1) continue;
     if (anio && anioR && Math.abs(anio - anioR) === 1 && sim < 90) continue;
     if ((!anio || !anioR) && sim < 90) continue;
-    if (sim < minSim) continue;
+    // v12.1 título traducido: primera de TMDb (indexa títulos
+    // alternativos), con póster, año exacto y algo en común.
+    const traduccion = indice === 0 && !!r.poster_path &&
+      !!anio && anioR === anio && sim >= 25;
+    if (sim < minSim && !traduccion) continue;
     let puntaje = sim + (anio && anioR ? (anio === anioR ? 25 : 8) : 0) +
       (r.poster_path ? 5 : 0) + Math.min((r.popularity || 0) / 100, 5);
     if (puntaje > mejorPuntaje) { mejorPuntaje = puntaje; mejor = r; }
@@ -360,19 +377,27 @@ async function completarFicha(f: Ficha): Promise<void> {
   const tipo = f.tipo === "serie" ? "serie" : "pelicula";
   const rutaTipo = tipo === "serie" ? "tv" : "movie";
   let tmdbId = f.tmdb_id || null;
-  if (!tmdbId) {
+  // v12.1: con tmdb_id pero sin portada visible también se
+  // re-busca (el id puede ser una ficha sin póster, ej.
+  // «Hostiles» 2015, y la buena es otra). Candidato sin póster
+  // no frena: queda de respaldo y se sigue probando.
+  if (!tmdbId || sinPortadaVisible(f)) {
     const anio = Number(f.anio) || null;
+    let respaldo: any = null;
     for (const c of consultas(String(f.titulo || ""), anio)) {
       const params: Record<string, string> = {
         query: c.query, language: c.idioma, include_adult: "false",
       };
       if (c.anio) params[tipo === "serie" ? "first_air_date_year" : "year"] = String(c.anio);
       const datos = await tmdb("search/" + rutaTipo, params);
-      const mejor = elegirMejor(datos.results || [], c.query, c.anio, c.minSim);
-      if (mejor) { tmdbId = mejor.id; break; }
+      const mejor = elegirMejor(datos.results || [], c.query,
+        c.anio || (c.minSim >= 90 ? anio : null), c.minSim);
+      if (mejor && mejor.poster_path) { tmdbId = mejor.id; respaldo = null; break; }
+      if (mejor && !respaldo) respaldo = mejor;
     }
+    if (respaldo && !tmdbId) tmdbId = respaldo.id;
   }
-  if (!tmdbId) { f.rev = sinPortadaVisible(f) ? 2 : 1; return; } // sin coincidencia: no repetir
+  if (!tmdbId) { f.rev = sinPortadaVisible(f) ? 3 : 1; return; } // sin coincidencia: no repetir
   const detalle = await tmdb(rutaTipo + "/" + tmdbId, {
     language: "es-ES",
     append_to_response: "videos,images",
@@ -380,8 +405,26 @@ async function completarFicha(f: Ficha): Promise<void> {
     include_video_language: "es,en,null",
   });
   f.tmdb_id = tmdbId;
-  if (detalle.poster_path && !esTmdb(f.portada)) {
-    f.portada = "https://image.tmdb.org/t/p/w500" + detalle.poster_path;
+  // v12.1: sin poster_path pero con pósters en images, se usa
+  // el mejor (es > en > sin idioma > latinos, por votación).
+  let posterPath = detalle.poster_path || "";
+  if (!posterPath && detalle.images &&
+      Array.isArray(detalle.images.posters)) {
+    let mejorPoster: any = null, mejorPuntajePoster = -Infinity;
+    for (const p of detalle.images.posters) {
+      if (!p || !p.file_path) continue;
+      const idioma = p.iso_639_1 === "es" ? 30 : p.iso_639_1 === "en" ? 20
+        : !p.iso_639_1 ? 10 : LATINOS.includes(p.iso_639_1) ? 5 : 2;
+      const puntaje = idioma * 1000 + (p.vote_average || 0) * 10 +
+        Math.min(p.vote_count || 0, 50);
+      if (puntaje > mejorPuntajePoster) {
+        mejorPuntajePoster = puntaje; mejorPoster = p;
+      }
+    }
+    if (mejorPoster) posterPath = mejorPoster.file_path;
+  }
+  if (posterPath && !esTmdb(f.portada)) {
+    f.portada = "https://image.tmdb.org/t/p/w500" + posterPath;
   }
   const fondo = elegirFondo(detalle.images, detalle.backdrop_path || "");
   if (fondo.fondo && fondo.fondoSinTexto && !f.fondoSinTexto) {
@@ -406,7 +449,7 @@ async function completarFicha(f: Ficha): Promise<void> {
     if (k !== "temporadas" && k !== "versiones" &&
         (v === "" || v === null || v === false || (Array.isArray(v) && !v.length))) delete f[k];
   }
-  f.rev = sinPortadaVisible(f) ? 2 : 1;
+  f.rev = sinPortadaVisible(f) ? 3 : 1;
 }
 
 
@@ -635,7 +678,8 @@ function entradaMemoria(f: Ficha): Ficha | null {
   if (f.trailer) e.trailer = f.trailer;
   for (const k of MANUALES_MEMORIA) if (f[k]) e[k] = true;
   for (const k of MARCAS_MEMORIA) if (f[k]) e[k] = true;
-  if (Number(f.rev) >= 2) e.rev = 2;
+  if (Number(f.rev) >= 3) e.rev = 3;
+  else if (Number(f.rev) >= 2) e.rev = 2;
   else if (f.rev || f._busquedaCompletaV27 ||
       (f._tmdbCompletoRevisado && f._busquedaAmpliaLogo &&
        f._busquedaAmpliaFondo)) e.rev = 1;
@@ -661,7 +705,7 @@ function fusionarEntradaMemoria(vieja: Ficha | undefined,
     for (const k of [...MANUALES_MEMORIA, ...MARCAS_MEMORIA]) {
       if (nueva[k]) limpia[k] = true;
     }
-    if (nueva.rev) limpia.rev = Number(nueva.rev) >= 2 ? 2 : 1;
+    if (nueva.rev) limpia.rev = Number(nueva.rev) >= 3 ? 3 : (Number(nueva.rev) >= 2 ? 2 : 1);
     return limpia;
   }
   const salida: Ficha = { ...vieja };
@@ -705,7 +749,7 @@ function fusionarEntradaMemoria(vieja: Ficha | undefined,
   for (const k of [...MANUALES_MEMORIA, ...MARCAS_MEMORIA]) {
     if (nueva[k]) salida[k] = true;
   }
-  if (nueva.rev) salida.rev = Math.max(Number(salida.rev) || 0, Number(nueva.rev) >= 2 ? 2 : 1);
+  if (nueva.rev) salida.rev = Math.max(Number(salida.rev) || 0, Number(nueva.rev) >= 3 ? 3 : (Number(nueva.rev) >= 2 ? 2 : 1));
   return salida;
 }
 // Suma fichas a la memoria. NUNCA borra títulos que no vienen.
@@ -795,7 +839,7 @@ function aplicarMemoria(fichas: Ficha[], memoria: Memoria): number {
       f._trailerManual = true;
     } else if (!f.trailer && e.trailer) f.trailer = e.trailer;
     for (const k of MARCAS_MEMORIA) if (e[k] && !f[k]) f[k] = true;
-    if (e.rev) f.rev = Math.max(Number(f.rev) || 0, Number(e.rev) >= 2 ? 2 : 1);
+    if (e.rev) f.rev = Math.max(Number(f.rev) || 0, Number(e.rev) >= 3 ? 3 : (Number(e.rev) >= 2 ? 2 : 1));
     if (JSON.stringify([f.tmdb_id, f.anio, f.portada, f.fondo,
         f.fondoSinTexto, f.logo, f.trailer, f.rev]) !== antes) {
       cambiadas++;
@@ -1088,9 +1132,10 @@ async function publicarFinalizar(body: any): Promise<Response> {
       hash_funcion: faltan > 0 ? null : catalogo.hash,
       hechas_promovidas: faltan > 0 ? 0 : fichas.length - faltan,
       en_curso: null,
-      mensaje: faltan > 0
+      mensaje: (faltan > 0
         ? "Completando solo, sin el panel: faltan " + faltan + " fichas."
-        : "Listo: todo completado y publicado solo, sin el panel.",
+        : "Listo: todo completado y publicado solo, sin el panel.") +
+        " · búsqueda de portadas v3",
     });
   };
   const [rMemoria, rDelta, rCdn] = await Promise.all([
@@ -1657,6 +1702,11 @@ Deno.serve(async (req: Request) => {
   // ¿El panel publicó algo nuevo desde la última vez? Entonces
   // hay trabajo. Si el hash es el que promovió esta función, no.
   let pendienteTrabajo = !!estado.pendiente;
+  // v12.1: el estado quedó «sin trabajo» con 1.010 fichas rev=2
+  // sin portada; sin esta marca el cron nunca reintentaría.
+  if (!String(estado.mensaje || "").includes("búsqueda de portadas v3")) {
+    pendienteTrabajo = true;
+  }
   if (publicado.hash !== estado.hash_visto &&
       publicado.hash !== estado.hash_funcion) {
     pendienteTrabajo = true;
@@ -1685,14 +1735,14 @@ Deno.serve(async (req: Request) => {
     //    si el panel publicó otro, se parte del publicado.
     let catalogo: any = null;
     const borradores = await rest("catalogo?id=eq.2&select=datos");
-    let borrador = borradores && borradores[0] && borradores[0].datos;
+    const borrador = borradores && borradores[0] && borradores[0].datos;
     if (borrador && borrador.baseHash === publicado.hash &&
         Array.isArray(borrador.fichas)) {
       catalogo = borrador;
     } else {
       const filas = await rest("catalogo?id=eq.1&select=datos");
       catalogo = filas[0].datos;
-      catalogo.baseHash = publicado.hash; borrador = null; // v41.1 liberar copia
+      catalogo.baseHash = publicado.hash;
     }
     const fichas: Ficha[] = catalogo.fichas || [];
     // v34 delta acumulado desde la última promoción: la app baja
@@ -1718,7 +1768,7 @@ Deno.serve(async (req: Request) => {
     const antesMemoria = new Map(
       fichas.filter(pendiente).map(
         (f) => [String(f.id), JSON.stringify(f)]));
-    const heredadas = aplicarMemoria(fichas.filter(pendiente), memoria); // v41.1 memoria
+    const heredadas = aplicarMemoria(fichas, memoria);
     if (heredadas > 0) {
       for (const f of fichas) {
         const antes = antesMemoria.get(String(f.id));
@@ -1729,7 +1779,7 @@ Deno.serve(async (req: Request) => {
     // Las que ya están completas se marcan sin gastar TMDb.
     for (const f of fichas) {
       if (!pendiente(f) && !f.rev) { f.rev = 1; anotarCambio(f); }
-      // v12.0: nunca bajar rev=2 a 1 (re-buscaría sin fin).
+      // v12.1: nunca bajar rev=3 (re-buscaría sin fin).
     }
     const cola = fichas.filter(pendiente);
     const tanda = cola.slice(0, TANDA);
@@ -1816,7 +1866,7 @@ Deno.serve(async (req: Request) => {
     // permanente (mejor esfuerzo: el catálogo ya quedó).
     let memoriaEntradas = Object.keys(memoria.entradas).length;
     try {
-      if (actualizarMemoria(memoria, tanda) > 0) { // v41.1 solo la tanda
+      if (actualizarMemoria(memoria, fichas) > 0) {
         await guardarMemoria(memoria);
       }
       memoriaEntradas = Object.keys(memoria.entradas).length;
@@ -1830,9 +1880,10 @@ Deno.serve(async (req: Request) => {
       promovido_en: promovidoEn,
       hechas_promovidas: hechasPromovidas,
       en_curso: null,
-      mensaje: faltan > 0
+      mensaje: (faltan > 0
         ? "Completando solo, sin el panel: faltan " + faltan + " fichas."
-        : "Listo: todo completado y publicado solo, sin el panel.",
+        : "Listo: todo completado y publicado solo, sin el panel.") +
+        " · búsqueda de portadas v3",
     });
     return json({
       hechas, faltan, tanda: tanda.length, errores,
