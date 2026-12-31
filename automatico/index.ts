@@ -1,5 +1,6 @@
-// completar-catalogo — Razer Max v36 (v34 cuota CDN/delta +
-// publicar por partes sin error 500)
+// completar-catalogo — Razer Max v37 (v34 cuota CDN/delta +
+// publicar por partes sin error 500 + memoria permanente de
+// metadatos aparte del catálogo, fila oculta id=3)
 // Completa portadas/fondos sin nombre/logos/tráilers en TMDb y
 // publica en la app SIN que el panel esté abierto. Lo despierta
 // pg_cron cada 15 minutos (ver supabase-automatico.sql).
@@ -501,6 +502,292 @@ async function guardarCatalogo(id: number, catalogo: any): Promise<void> {
   });
 }
 
+// ---------- v37: memoria permanente de metadatos ----------
+// Portada/fondo/logo/tráiler/tmdb_id ya completados viven
+// APARTE del catálogo, en la fila oculta catalogo id=3 (la
+// lectura pública solo deja id=1 e id=4: la app no la baja y
+// no gasta cuota). Si una película no viene en la lista nueva
+// se oculta del catálogo pero su memoria no se borra; si
+// vuelve en cualquier lista, hereda todo sin buscar en TMDb.
+// Clave: tipo|título limpio normalizado|año (+ alias tmdb_id
+// dentro de cada entrada). Misma lógica que agrupador.js.
+const ID_MEMORIA = 3;
+const MARCAS_MEMORIA = ["_sinLogoTmdb", "_sinTrailerTmdb",
+  "_sinFondoSinTextoTmdb", "_sinCoincidencia",
+  "_busquedaCompletaV27", "_busquedaAmpliaLogo",
+  "_busquedaAmpliaFondo", "_tmdbRevisado",
+  "_tmdbCompletoRevisado"];
+const MANUALES_MEMORIA = ["_portadaManual", "_fondoManual",
+  "_logoManual", "_trailerManual"];
+type Memoria = { version: number; actualizado: string;
+  entradas: Record<string, Ficha> };
+
+function tipoMemoria(f: Ficha): string {
+  return f && f.tipo === "serie" ? "serie" : "pelicula";
+}
+function anioMemoria(f: Ficha): number | null {
+  const a = Number(f && f.anio) || 0;
+  return a > 0 ? a : null;
+}
+function claveMemoria(f: Ficha): string {
+  if (!f) return "";
+  const c = clave(tituloLimpio(f.titulo, f.anio));
+  return c ? tipoMemoria(f) + "|" + c + "|" + (anioMemoria(f) || "") : "";
+}
+function claveTituloMemoria(f: Ficha): string {
+  if (!f) return "";
+  const c = clave(tituloLimpio(f.titulo, f.anio));
+  return c ? tipoMemoria(f) + "|" + c : "";
+}
+function claveTmdbMemoria(f: Ficha): string {
+  const id = Number(f && f.tmdb_id) || 0;
+  return id > 0 ? tipoMemoria(f) + "|tmdb|" + id : "";
+}
+function entradaMemoria(f: Ficha): Ficha | null {
+  if (!f || !claveMemoria(f)) return null;
+  const e: Ficha = {
+    tipo: tipoMemoria(f),
+    titulo: tituloLimpio(f.titulo, f.anio),
+    anio: anioMemoria(f),
+  };
+  if (f.tmdb_id) e.tmdb_id = Number(f.tmdb_id) || f.tmdb_id;
+  if (f.portada) e.portada = f.portada;
+  if (f._portadaM3u) e._portadaM3u = f._portadaM3u;
+  if (f.fondo) e.fondo = f.fondo;
+  if (f._fondoM3u) e._fondoM3u = f._fondoM3u;
+  if (f._fondoSinTextoTmdb || f.fondoSinTexto) e.fondoSinTexto = true;
+  if (f.logo) e.logo = f.logo;
+  if (f.trailer) e.trailer = f.trailer;
+  for (const k of MANUALES_MEMORIA) if (f[k]) e[k] = true;
+  for (const k of MARCAS_MEMORIA) if (f[k]) e[k] = true;
+  if (f.rev || f._busquedaCompletaV27 ||
+      (f._tmdbCompletoRevisado && f._busquedaAmpliaLogo &&
+       f._busquedaAmpliaFondo)) e.rev = 1;
+  const vale = e.tmdb_id || e.portada || e.fondo || e.logo ||
+    e.trailer || e.rev || MANUALES_MEMORIA.some((k) => e[k]);
+  return vale ? e : null;
+}
+function fusionarEntradaMemoria(vieja: Ficha | undefined,
+    nueva: Ficha): Ficha {
+  if (!vieja) return nueva;
+  const correccion = vieja.tmdb_id && nueva.tmdb_id &&
+    Number(vieja.tmdb_id) !== Number(nueva.tmdb_id) &&
+    (nueva.rev || nueva._tmdbCompletoRevisado ||
+     MANUALES_MEMORIA.some((k) => nueva[k]));
+  if (correccion) {
+    const limpia: Ficha = {
+      tipo: nueva.tipo, titulo: nueva.titulo, anio: nueva.anio,
+    };
+    for (const k of ["tmdb_id", "portada", "_portadaM3u", "fondo",
+        "_fondoM3u", "fondoSinTexto", "logo", "trailer"]) {
+      if (nueva[k]) limpia[k] = nueva[k];
+    }
+    for (const k of [...MANUALES_MEMORIA, ...MARCAS_MEMORIA]) {
+      if (nueva[k]) limpia[k] = true;
+    }
+    if (nueva.rev) limpia.rev = 1;
+    return limpia;
+  }
+  const salida: Ficha = { ...vieja };
+  salida.tipo = nueva.tipo || salida.tipo;
+  salida.titulo = nueva.titulo || salida.titulo;
+  if (!salida.anio && nueva.anio) salida.anio = nueva.anio;
+  if (!salida.tmdb_id && nueva.tmdb_id) salida.tmdb_id = nueva.tmdb_id;
+  for (const campo of ["portada", "fondo"]) {
+    const manual = "_" + campo + "Manual";
+    const respaldo = "_" + campo + "M3u";
+    if (nueva[respaldo] && !salida[respaldo]) {
+      salida[respaldo] = nueva[respaldo];
+    }
+    if (nueva[campo] && !esTmdb(nueva[campo]) && !nueva[manual] &&
+        !salida[respaldo]) salida[respaldo] = nueva[campo];
+    if (nueva[manual] && nueva[campo]) {
+      salida[campo] = nueva[campo];
+      salida[manual] = true;
+    } else if (esTmdb(nueva[campo]) && !salida[manual]) {
+      salida[campo] = nueva[campo];
+    } else if (!salida[campo] && nueva[campo]) {
+      salida[campo] = nueva[campo];
+      if (nueva[manual]) salida[manual] = true;
+    }
+  }
+  if (nueva.fondoSinTexto && esTmdb(nueva.fondo) &&
+      !salida._fondoManual) {
+    salida.fondo = nueva.fondo;
+    salida.fondoSinTexto = true;
+  }
+  if (nueva._logoManual && nueva.logo) {
+    salida.logo = nueva.logo;
+    salida._logoManual = true;
+  } else if (!salida.logo && nueva.logo) salida.logo = nueva.logo;
+  if (nueva._trailerManual && nueva.trailer) {
+    salida.trailer = nueva.trailer;
+    salida._trailerManual = true;
+  } else if (!salida.trailer && nueva.trailer) {
+    salida.trailer = nueva.trailer;
+  }
+  for (const k of [...MANUALES_MEMORIA, ...MARCAS_MEMORIA]) {
+    if (nueva[k]) salida[k] = true;
+  }
+  if (nueva.rev) salida.rev = 1;
+  return salida;
+}
+// Suma fichas a la memoria. NUNCA borra títulos que no vienen.
+function actualizarMemoria(memoria: Memoria, fichas: Ficha[]): number {
+  let cambiadas = 0;
+  for (const f of fichas || []) {
+    const entrada = entradaMemoria(f);
+    if (!entrada) continue;
+    const claveM = claveMemoria(f);
+    const fusionada = fusionarEntradaMemoria(
+      memoria.entradas[claveM], entrada);
+    if (JSON.stringify(memoria.entradas[claveM] || null) !==
+        JSON.stringify(fusionada)) {
+      memoria.entradas[claveM] = fusionada;
+      cambiadas++;
+    }
+  }
+  if (cambiadas) memoria.actualizado = new Date().toISOString();
+  return cambiadas;
+}
+function aplicarMemoria(fichas: Ficha[], memoria: Memoria): number {
+  const porTmdb = new Map<string, Ficha>();
+  const porTitulo = new Map<string, Ficha[]>();
+  for (const claveM of Object.keys(memoria.entradas)) {
+    const e = memoria.entradas[claveM];
+    if (!e) continue;
+    const ct = claveTmdbMemoria(e);
+    if (ct && !porTmdb.has(ct)) porTmdb.set(ct, e);
+    const base = claveTituloMemoria(e);
+    if (base) {
+      if (!porTitulo.has(base)) porTitulo.set(base, []);
+      porTitulo.get(base)!.push(e);
+    }
+  }
+  let cambiadas = 0;
+  for (const f of fichas || []) {
+    if (!f) continue;
+    let e = porTmdb.get(claveTmdbMemoria(f)) || null;
+    if (!e) {
+      const exacta = memoria.entradas[claveMemoria(f)];
+      if (exacta && !(f.tmdb_id && exacta.tmdb_id &&
+          Number(f.tmdb_id) !== Number(exacta.tmdb_id))) e = exacta;
+    }
+    if (!e) {
+      const candidatas = (porTitulo.get(claveTituloMemoria(f)) || [])
+        .filter((c) => {
+          if (f.tmdb_id && c.tmdb_id &&
+              Number(f.tmdb_id) !== Number(c.tmdb_id)) return false;
+          if (anioMemoria(f) && c.anio &&
+              Number(c.anio) !== anioMemoria(f)) return false;
+          return true;
+        });
+      if (candidatas.length === 1) e = candidatas[0];
+    }
+    if (!e) continue;
+    const antes = JSON.stringify([f.tmdb_id, f.anio, f.portada,
+      f.fondo, f.fondoSinTexto, f.logo, f.trailer, f.rev]);
+    if (!f.tmdb_id && e.tmdb_id) f.tmdb_id = e.tmdb_id;
+    if (!f.anio && e.anio) f.anio = e.anio;
+    for (const campo of ["portada", "fondo"]) {
+      const manual = "_" + campo + "Manual";
+      const respaldo = "_" + campo + "M3u";
+      if (f[manual]) continue;
+      if (e[respaldo] && !f[respaldo]) f[respaldo] = e[respaldo];
+      if (e[manual] && e[campo]) {
+        if (f[campo] && !esTmdb(f[campo])) f[respaldo] = f[campo];
+        f[campo] = e[campo];
+        f[manual] = true;
+      } else if (esTmdb(e[campo]) && !esTmdb(f[campo])) {
+        if (f[campo]) f[respaldo] = f[campo];
+        f[campo] = e[campo];
+      } else if (!f[campo] && e[campo]) f[campo] = e[campo];
+    }
+    if (e.fondoSinTexto && esTmdb(e.fondo) && !f._fondoManual) {
+      if (!f.fondoSinTexto) {
+        if (f.fondo && !esTmdb(f.fondo)) f._fondoM3u = f.fondo;
+        f.fondo = e.fondo;
+      }
+      f.fondoSinTexto = true;
+    }
+    if (e._logoManual && e.logo && !f._logoManual) {
+      f.logo = e.logo;
+      f._logoManual = true;
+    } else if (!f.logo && e.logo) f.logo = e.logo;
+    if (e._trailerManual && e.trailer && !f._trailerManual) {
+      f.trailer = e.trailer;
+      f._trailerManual = true;
+    } else if (!f.trailer && e.trailer) f.trailer = e.trailer;
+    for (const k of MARCAS_MEMORIA) if (e[k] && !f[k]) f[k] = true;
+    if (e.rev) f.rev = 1;
+    if (JSON.stringify([f.tmdb_id, f.anio, f.portada, f.fondo,
+        f.fondoSinTexto, f.logo, f.trailer, f.rev]) !== antes) {
+      cambiadas++;
+    }
+  }
+  return cambiadas;
+}
+async function leerMemoria(): Promise<Memoria> {
+  try {
+    const filas = await rest(
+      "catalogo?id=eq." + ID_MEMORIA + "&select=datos");
+    const datos = filas && filas[0] && filas[0].datos;
+    if (datos && datos.entradas &&
+        typeof datos.entradas === "object") {
+      return {
+        version: 1,
+        actualizado: datos.actualizado || "",
+        entradas: datos.entradas,
+      };
+    }
+  } catch (_e) { /* memoria nueva: se siembra del catálogo */ }
+  return { version: 1, actualizado: "", entradas: {} };
+}
+async function guardarMemoria(memoria: Memoria): Promise<void> {
+  await guardarCatalogo(ID_MEMORIA, {
+    tipo: "memoria-metadatos",
+    version: 1,
+    actualizado: memoria.actualizado || new Date().toISOString(),
+    cantidad: Object.keys(memoria.entradas).length,
+    completo: true,
+    hash: "memoria-" + Object.keys(memoria.entradas).length,
+    entradas: memoria.entradas,
+  });
+}
+// El panel pide SOLO las entradas de los títulos que trae su
+// lista nueva (claves exactas + bases título|tipo): cuota chica.
+async function memoriaObtener(body: any): Promise<Response> {
+  const claves = Array.isArray(body.claves)
+    ? body.claves.slice(0, 30000).map(String) : [];
+  const titulos = new Set(Array.isArray(body.titulos)
+    ? body.titulos.slice(0, 30000).map(String) : []);
+  const memoria = await leerMemoria();
+  const entradas: Record<string, Ficha> = {};
+  const porTmdb = new Map<string, string>();
+  for (const claveM of Object.keys(memoria.entradas)) {
+    const ct = claveTmdbMemoria(memoria.entradas[claveM]);
+    if (ct && !porTmdb.has(ct)) porTmdb.set(ct, claveM);
+  }
+  for (const c of claves) {
+    if (memoria.entradas[c]) entradas[c] = memoria.entradas[c];
+    const porId = porTmdb.get(c);
+    if (porId) entradas[porId] = memoria.entradas[porId];
+  }
+  if (titulos.size) {
+    for (const claveM of Object.keys(memoria.entradas)) {
+      if (entradas[claveM]) continue;
+      if (titulos.has(claveTituloMemoria(memoria.entradas[claveM]))) {
+        entradas[claveM] = memoria.entradas[claveM];
+      }
+    }
+  }
+  return json({
+    ok: true, version: 37, memoriaMetadatos: true,
+    cantidad: Object.keys(entradas).length, entradas,
+  });
+}
+
+
 // ---------- v36: publicar por partes (sin error 500) ----------
 // El panel subía los ~9,9 MB de una sola vez con la clave anon
 // y Supabase cortaba por tiempo límite: error 500. Ahora sube
@@ -516,12 +803,39 @@ function idPartePublicacion(sesion: string, parte: number): number {
   }
   return 10000 + (h % 8000) * 200 + parte;
 }
-/* v35.1: el panel manda la anon JWT legada de config.js, pero SUPABASE_ANON_KEY aquí es la publishable (sb_publishable_…): no calzan y el panel creía que la función era vieja. Se acepta la JWT legada solo si PostgREST valida su firma. */ async function esAnonLegado(token: string): Promise<boolean> { try { const partes = token.split("."); if (partes.length !== 3) return false; const b64 = partes[1].replace(/-/g, "+").replace(/_/g, "/"); const payload = JSON.parse(atob(b64.padEnd(Math.ceil(b64.length / 4) * 4, "="))); const ref = new URL(SUPABASE_URL).hostname.split(".")[0]; if (payload.iss !== "supabase" || payload.ref !== ref || payload.role !== "anon") return false; const r = await fetch(SUPABASE_URL + "/rest/v1/catalogo?id=eq.1&select=id", { headers: { apikey: token, Authorization: "Bearer " + token } }); return r.ok; } catch (_e) { return false; } } async function autorizarPanel(req: Request): Promise<boolean> {
+// v35.1: el panel manda la anon JWT legada de config.js, pero
+// SUPABASE_ANON_KEY de este proyecto es la publishable nueva
+// (sb_publishable_…): nunca calzan y salía 401 / aviso rojo
+// «Falta actualizar la función». Se acepta la legada validada
+// de verdad: payload iss/ref/role + PostgREST la acepta
+// (firma real; Verify JWT está apagado en la función).
+async function esAnonLegado(token: string): Promise<boolean> {
+  try {
+    const partes = token.split(".");
+    if (partes.length !== 3) return false;
+    const payload = JSON.parse(atob(
+      partes[1].replace(/-/g, "+").replace(/_/g, "/")));
+    const ref = new URL(SUPABASE_URL).hostname.split(".")[0];
+    if (payload.iss !== "supabase" || payload.ref !== ref ||
+        payload.role !== "anon") return false;
+    const r = await fetch(
+      SUPABASE_URL + "/rest/v1/catalogo?id=eq.1&select=id",
+      { headers: { apikey: token,
+          Authorization: "Bearer " + token } });
+    return r.ok;
+  } catch (_e) {
+    return false;
+  }
+}
+async function autorizarPanel(req: Request): Promise<boolean> {
   const token = (req.headers.get("authorization") || "")
     .replace(/^Bearer\s+/i, "").trim();
   if (!token) return false;
-  if (!PUBLICAR_SOLO_EMAIL && ((ANON_KEY && token === ANON_KEY) || await esAnonLegado(token))) {
+  if (!PUBLICAR_SOLO_EMAIL && ANON_KEY && token === ANON_KEY) {
     return true; // modo compatible: igual que publicar con anon
+  }
+  if (!PUBLICAR_SOLO_EMAIL && await esAnonLegado(token)) {
+    return true; // anon legada del panel, validada arriba
   }
   // Sesión de Erick (o cualquier sesión si no hay correo fijado).
   try {
@@ -630,6 +944,21 @@ async function publicarFinalizar(body: any): Promise<Response> {
   // Publicación atómica: una sola escritura del completo ya
   // verificado. Antes de esto, la app siguió viendo el anterior.
   await guardarCatalogo(1, catalogo);
+  // v37 memoria permanente: se siembra con el catálogo viejo
+  // (los títulos que ya no vienen quedan ocultos del catálogo
+  // pero NO se borran de la memoria) y se actualiza con el
+  // nuevo. Mejor esfuerzo: si falla, el catálogo ya quedó.
+  let memoriaGuardada = false;
+  try {
+    const memoria = await leerMemoria();
+    let cambiosMemoria = 0;
+    if (viejo && Array.isArray(viejo.fichas)) {
+      cambiosMemoria += actualizarMemoria(memoria, viejo.fichas);
+    }
+    cambiosMemoria += actualizarMemoria(memoria, fichas);
+    if (cambiosMemoria > 0) await guardarMemoria(memoria);
+    memoriaGuardada = true;
+  } catch (_e) { /* el completo ya quedó publicado */ }
   // Delta id=4 para que las apps bajen solo los cambios.
   let delta = false;
   try {
@@ -687,6 +1016,7 @@ async function publicarFinalizar(body: any): Promise<Response> {
   return json({
     ok: true, hash: catalogo.hash,
     cantidad: fichas.length, delta, cdn,
+    memoria: memoriaGuardada,
   });
 }
 
@@ -700,13 +1030,20 @@ Deno.serve(async (req: Request) => {
   try { cuerpo = await req.clone().json(); } catch (_e) { /* cron */ }
   if (cuerpo && (cuerpo.accion === "publicar-parte" ||
       cuerpo.accion === "publicar-finalizar" ||
-      cuerpo.accion === "publicar-estado")) {
+      cuerpo.accion === "publicar-estado" ||
+      cuerpo.accion === "memoria-obtener")) {
     if (!(await autorizarPanel(req))) {
       return json({ error: PUBLICAR_SOLO_EMAIL ? "solo-erick" : "no autorizado" }, 401);
     }
     try {
       if (cuerpo.accion === "publicar-estado") {
-        return json({ ok: true, version: 36, publicarPorPartes: true });
+        return json({
+          ok: true, version: 37, publicarPorPartes: true,
+          memoriaMetadatos: true,
+        });
+      }
+      if (cuerpo.accion === "memoria-obtener") {
+        return await memoriaObtener(cuerpo);
       }
       return cuerpo.accion === "publicar-parte"
         ? await publicarParte(cuerpo)
@@ -786,6 +1123,22 @@ Deno.serve(async (req: Request) => {
       if (f && f.id != null) deltaAcum.cambiadas[String(f.id)] = f;
     };
 
+    // v37: heredar la memoria permanente ANTES de buscar en
+    // TMDb. Un título que volvió en una lista nueva recupera
+    // portada/fondo/logo/tráiler/tmdb_id al instante; uno que
+    // no viene sigue oculto del catálogo y guardado aquí.
+    const memoria = await leerMemoria();
+    const antesMemoria = new Map(
+      fichas.filter(pendiente).map(
+        (f) => [String(f.id), JSON.stringify(f)]));
+    const heredadas = aplicarMemoria(fichas, memoria);
+    if (heredadas > 0) {
+      for (const f of fichas) {
+        const antes = antesMemoria.get(String(f.id));
+        if (antes && antes !== JSON.stringify(f)) anotarCambio(f);
+      }
+    }
+
     // Las que ya están completas se marcan sin gastar TMDb.
     for (const f of fichas) {
       if (!pendiente(f) && !f.rev) { f.rev = 1; anotarCambio(f); }
@@ -812,7 +1165,8 @@ Deno.serve(async (req: Request) => {
     const desdePromocion = hechas - (Number(estado.hechas_promovidas) || 0);
     const ultimaPromocion = estado.promovido_en
       ? new Date(estado.promovido_en).getTime() : 0;
-    const promover = faltan === 0 || desdePromocion >= PROMOVER_CADA ||
+    const promover = faltan === 0 || heredadas > 0 ||
+      desdePromocion >= PROMOVER_CADA ||
       (desdePromocion > 0 && ahora - ultimaPromocion >= PROMOVER_MS);
 
     catalogo.actualizado = new Date().toISOString();
@@ -864,6 +1218,15 @@ Deno.serve(async (req: Request) => {
       promovidoEn = new Date().toISOString();
       hechasPromovidas = hechas;
     }
+    // v37: lo completado en esta tanda entra a la memoria
+    // permanente (mejor esfuerzo: el catálogo ya quedó).
+    let memoriaEntradas = Object.keys(memoria.entradas).length;
+    try {
+      if (actualizarMemoria(memoria, fichas) > 0) {
+        await guardarMemoria(memoria);
+      }
+      memoriaEntradas = Object.keys(memoria.entradas).length;
+    } catch (_e) { /* la próxima tanda lo reintenta */ }
     await guardarEstado({
       pendiente: faltan > 0,
       faltan,
@@ -877,7 +1240,11 @@ Deno.serve(async (req: Request) => {
         ? "Completando solo, sin el panel: faltan " + faltan + " fichas."
         : "Listo: todo completado y publicado solo, sin el panel.",
     });
-    return json({ hechas, faltan, tanda: tanda.length, errores, promovido: promover, cdn });
+    return json({
+      hechas, faltan, tanda: tanda.length, errores,
+      promovido: promover, cdn,
+      memoria: { entradas: memoriaEntradas, heredadas },
+    });
   } catch (e) {
     await guardarEstado({
       en_curso: null,
