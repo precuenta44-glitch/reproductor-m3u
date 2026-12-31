@@ -1,7 +1,8 @@
-// completar-catalogo — Razer Max v38 (v34 cuota CDN/delta +
+// completar-catalogo — Razer Max v39 (v34 cuota CDN/delta +
 // publicar por partes sin error 500 + memoria permanente de
 // metadatos fila oculta id=3 + panel guardado en el servidor
-// fila oculta id=5, igual en cualquier dispositivo)
+// fila oculta id=5 + clave TMDb oculta en el servidor fila
+// id=6: el panel la usa en cualquier dispositivo sin verla)
 // Completa portadas/fondos sin nombre/logos/tráilers en TMDb y
 // publica en la app SIN que el panel esté abierto. Lo despierta
 // pg_cron cada 15 minutos (ver supabase-automatico.sql).
@@ -28,6 +29,10 @@
 //                   secretos todo sigue igual por Supabase.
 //   PUBLICAR_SOLO_EMAIL = (opcional, modo seguro) correo de Erick:
 //                   si está, publicar por partes exige su sesión.
+// v39: la clave TMDb también puede guardarse/cambiarse/borrarse
+// desde el panel; queda cifrada en la fila oculta id=6 y nunca
+// se devuelve al navegador. TMDB_API_KEY de Secrets sigue
+// valiendo si todavía no se guardó ninguna desde el panel.
 // SUPABASE_URL, SUPABASE_ANON_KEY y SUPABASE_SERVICE_ROLE_KEY
 // los pone Supabase solo.
 
@@ -190,9 +195,26 @@ function consultas(titulo: string, anio: number | null) {
   return lista;
 }
 
+async function pedirTmdbConClave(
+  clave: string, ruta: string, params: Record<string, string>,
+): Promise<Response> {
+  const q = new URLSearchParams(params);
+  const cabeceras: Record<string, string> = {
+    accept: "application/json",
+  };
+  if (clave.startsWith("eyJ")) {
+    cabeceras.Authorization = "Bearer " + clave; // token v4
+  } else {
+    q.set("api_key", clave); // clave API v3
+  }
+  return await fetch(
+    "https://api.themoviedb.org/3/" + ruta + "?" + q,
+    { headers: cabeceras });
+}
 async function tmdb(ruta: string, params: Record<string, string>): Promise<any> {
-  const q = new URLSearchParams({ api_key: TMDB_KEY, ...params });
-  const r = await fetch("https://api.themoviedb.org/3/" + ruta + "?" + q);
+  const clave = await claveTmdbEfectiva();
+  if (!clave) throw new Error("tmdb-sin-clave");
+  const r = await pedirTmdbConClave(clave, ruta, params);
   if (r.status === 429) throw new Error("tmdb-429");
   if (!r.ok) throw new Error("tmdb-" + r.status);
   return r.json();
@@ -783,7 +805,8 @@ async function memoriaObtener(body: any): Promise<Response> {
     }
   }
   return json({
-    ok: true, version: 38, memoriaMetadatos: true, panelServidor: true,
+    ok: true, version: 39, memoriaMetadatos: true, panelServidor: true,
+    claveTmdbServidor: true,
     cantidad: Object.keys(entradas).length, entradas,
   });
 }
@@ -1094,7 +1117,7 @@ async function panelEstadoObtener(): Promise<Response> {
     }
     : null;
   return json({
-    ok: true, version: 38, panelServidor: true,
+    ok: true, version: 39, panelServidor: true, claveTmdbServidor: true,
     memoriaMetadatos: true, estado, publicado,
   });
 }
@@ -1229,7 +1252,256 @@ async function panelEstadoFinalizar(body: any): Promise<Response> {
     })),
   };
   await guardarCatalogo(ID_PANEL, estado);
-  return json({ ok: true, version: 38, panelServidor: true, estado });
+  return json({ ok: true, version: 39, panelServidor: true, claveTmdbServidor: true, estado });
+}
+
+
+// ---------- v39: clave TMDb oculta en el servidor ----------
+// Erick guarda/cambia/borra su clave desde el panel y queda
+// CIFRADA en la fila oculta catalogo id=6 (lectura pública solo
+// id=1 e id=4: ni la app ni un navegador la pueden leer). El
+// panel nunca la recibe de vuelta: solo sabe «guardada sí/no»
+// y pide rutas TMDb de una lista blanca; la función pone la
+// clave del lado del servidor. Así abre el panel en cualquier
+// dispositivo y TMDb ya funciona, sin pegar la clave otra vez
+// y sin exponerla. Si todavía no guardó ninguna desde el
+// panel, vale el secreto TMDB_API_KEY de siempre. Borrar deja
+// una marca «borrada» que también apaga ese secreto, para que
+// borrar sea borrar de verdad en todos los dispositivos.
+const ID_CLAVE_TMDB = 6;
+let claveTmdbCache: Promise<string> | null = null;
+function bytesBase64(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 32768) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 32768));
+  }
+  return btoa(bin);
+}
+function base64Bytes(texto: string): Uint8Array {
+  const bin = atob(texto);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+async function llaveCifradoClaveTmdb(): Promise<CryptoKey> {
+  const material = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(
+      "razer-max-clave-tmdb|" + (CRON_SECRET || SERVICE_KEY)));
+  return await crypto.subtle.importKey(
+    "raw", material, { name: "AES-GCM" }, false,
+    ["encrypt", "decrypt"]);
+}
+async function cifrarClaveTmdb(clave: string): Promise<any> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const cifrado = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv },
+    await llaveCifradoClaveTmdb(),
+    new TextEncoder().encode(clave));
+  return {
+    iv: bytesBase64(iv),
+    datos: bytesBase64(new Uint8Array(cifrado)),
+  };
+}
+async function descifrarClaveTmdb(guardado: any): Promise<string> {
+  if (!guardado || !guardado.iv || !guardado.datos) return "";
+  try {
+    const claro = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: base64Bytes(String(guardado.iv)) },
+      await llaveCifradoClaveTmdb(),
+      base64Bytes(String(guardado.datos)));
+    return new TextDecoder().decode(claro);
+  } catch (_e) {
+    return ""; // no se expone ni se inventa: queda como sin clave
+  }
+}
+async function leerClaveTmdbGuardada(): Promise<any> {
+  const filas = await rest(
+    "catalogo?id=eq." + ID_CLAVE_TMDB + "&select=datos");
+  const datos = filas && filas[0] && filas[0].datos;
+  return datos && datos.tipo === "clave-tmdb" ? datos : null;
+}
+async function estadoClaveTmdb(): Promise<any> {
+  const guardada = await leerClaveTmdbGuardada();
+  if (guardada && guardada.borrada) {
+    return {
+      guardada: false, borrada: true, origen: "",
+      actualizada: guardada.actualizado || "",
+    };
+  }
+  if (guardada && guardada.cifrada) {
+    return {
+      guardada: true, borrada: false, origen: "panel",
+      actualizada: guardada.actualizado || "",
+    };
+  }
+  if (TMDB_KEY) {
+    return {
+      guardada: true, borrada: false, origen: "secreto",
+      actualizada: "",
+    };
+  }
+  return { guardada: false, borrada: false, origen: "", actualizada: "" };
+}
+async function claveTmdbEfectiva(): Promise<string> {
+  if (!claveTmdbCache) {
+    claveTmdbCache = (async () => {
+      const guardada = await leerClaveTmdbGuardada().catch(() => null);
+      if (guardada && guardada.borrada) return "";
+      if (guardada && guardada.cifrada) {
+        return await descifrarClaveTmdb(guardada.cifrada);
+      }
+      return TMDB_KEY || "";
+    })();
+  }
+  return await claveTmdbCache;
+}
+function respuestaEstadoClaveTmdb(estado: any): Response {
+  // Solo sí/no y origen: la clave (ni un pedazo) nunca sale.
+  return json({
+    ok: true, version: 39, claveTmdbServidor: true,
+    guardada: !!estado.guardada, borrada: !!estado.borrada,
+    origen: estado.origen || "",
+    actualizada: estado.actualizada || "",
+  });
+}
+async function tmdbClaveGuardar(body: any): Promise<Response> {
+  const clave = String(body.clave || "").trim();
+  if (clave.length < 20 || clave.length > 1000 ||
+      /\s/.test(clave)) {
+    return json({
+      error: "clave TMDb invalida", codigo: "clave-mala",
+    }, 400);
+  }
+  // Se prueba contra TMDb ANTES de guardar: una clave mala no
+  // pisa la que ya funcionaba.
+  let prueba: Response;
+  try {
+    prueba = await pedirTmdbConClave(clave, "configuration", {});
+  } catch (_e) {
+    return json({
+      error: "no se pudo probar la clave en TMDb",
+      codigo: "tmdb-red",
+    }, 502);
+  }
+  if (prueba.status === 401 || prueba.status === 403) {
+    return json({
+      error: "TMDb rechazo la clave", codigo: "clave-mala",
+    }, 401);
+  }
+  if (!prueba.ok) {
+    return json({
+      error: "TMDb respondio " + prueba.status,
+      codigo: prueba.status === 429 ? "limite" : "tmdb-http",
+      estado: prueba.status,
+    }, prueba.status === 429 ? 429 : 502);
+  }
+  const actualizado = new Date().toISOString();
+  await guardarCatalogo(ID_CLAVE_TMDB, {
+    tipo: "clave-tmdb",
+    version: 1,
+    cifrada: await cifrarClaveTmdb(clave),
+    actualizado,
+  });
+  claveTmdbCache = Promise.resolve(clave);
+  return respuestaEstadoClaveTmdb({
+    guardada: true, borrada: false, origen: "panel", actualizado,
+  });
+}
+async function tmdbClaveBorrar(): Promise<Response> {
+  const actualizado = new Date().toISOString();
+  await guardarCatalogo(ID_CLAVE_TMDB, {
+    tipo: "clave-tmdb",
+    version: 1,
+    borrada: true,
+    actualizado,
+  });
+  claveTmdbCache = Promise.resolve("");
+  return respuestaEstadoClaveTmdb({
+    guardada: false, borrada: true, origen: "", actualizado,
+  });
+}
+function rutaTmdbPermitida(ruta: string): boolean {
+  return /^(search\/(movie|tv)|trending\/(movie|tv)\/week)$/.test(ruta) ||
+    /^(movie|tv)\/[0-9]{1,12}(\/images)?$/.test(ruta);
+}
+function parametrosTmdbSeguros(parametros: any): Record<string, string> {
+  const permitidos: Record<string, number> = {
+    query: 200, language: 12, include_adult: 5, year: 4,
+    first_air_date_year: 4, page: 3, append_to_response: 30,
+    include_image_language: 500, include_video_language: 30,
+  };
+  const salida: Record<string, string> = {};
+  if (!parametros || typeof parametros !== "object") return salida;
+  for (const clave of Object.keys(permitidos)) {
+    let valor = parametros[clave];
+    if (valor == null || valor === "") continue;
+    valor = String(valor).slice(0, permitidos[clave]);
+    if (clave === "page") {
+      const pagina = parseInt(valor, 10);
+      if (!(pagina >= 1 && pagina <= 10)) continue;
+      valor = String(pagina);
+    }
+    if ((clave === "year" || clave === "first_air_date_year") &&
+        !/^[0-9]{4}$/.test(valor)) continue;
+    if (clave === "append_to_response" &&
+        !/^(videos|images|videos,images|images,videos)$/.test(valor)) {
+      continue;
+    }
+    salida[clave] = valor;
+  }
+  return salida;
+}
+async function tmdbPedir(body: any): Promise<Response> {
+  const ruta = String(body.ruta || "");
+  if (!rutaTmdbPermitida(ruta)) {
+    return json({
+      error: "ruta TMDb no permitida", codigo: "ruta-no-permitida",
+    }, 400);
+  }
+  const clave = await claveTmdbEfectiva();
+  if (!clave) {
+    return json({
+      error: "falta la clave TMDb", codigo: "sin-clave",
+    }, 409);
+  }
+  let r: Response;
+  try {
+    r = await pedirTmdbConClave(
+      clave, ruta, parametrosTmdbSeguros(body.parametros));
+  } catch (_e) {
+    return json({
+      error: "no se pudo llegar a TMDb", codigo: "tmdb-red",
+    }, 502);
+  }
+  if (r.status === 401 || r.status === 403) {
+    return json({
+      error: "TMDb rechazo la clave", codigo: "clave-mala",
+      estado: r.status,
+    }, 401);
+  }
+  if (r.status === 429) {
+    const espera = parseInt(r.headers.get("retry-after") || "5", 10);
+    return json({
+      error: "TMDb pidio esperar", codigo: "limite",
+      estado: 429,
+      esperaMs: Math.min(Math.max(espera || 5, 1), 30) * 1000,
+    }, 429);
+  }
+  if (!r.ok) {
+    return json({
+      error: "TMDb respondio " + r.status,
+      codigo: r.status >= 500 ? "servidor" : "http",
+      estado: r.status,
+    }, r.status >= 500 ? 502 : r.status);
+  }
+  const datos = await r.json().catch(() => null);
+  if (!datos) {
+    return json({
+      error: "TMDb respondio raro", codigo: "respuesta-invalida",
+    }, 502);
+  }
+  return json({ ok: true, version: 39, datos });
 }
 
 Deno.serve(async (req: Request) => {
@@ -1247,16 +1519,33 @@ Deno.serve(async (req: Request) => {
       cuerpo.accion === "panel-estado-obtener" ||
       cuerpo.accion === "panel-estado-parte" ||
       cuerpo.accion === "panel-estado-obtener-parte" ||
-      cuerpo.accion === "panel-estado-finalizar")) {
+      cuerpo.accion === "panel-estado-finalizar" ||
+      cuerpo.accion === "tmdb-clave-estado" ||
+      cuerpo.accion === "tmdb-clave-guardar" ||
+      cuerpo.accion === "tmdb-clave-borrar" ||
+      cuerpo.accion === "tmdb-pedir")) {
     if (!(await autorizarPanel(req))) {
       return json({ error: PUBLICAR_SOLO_EMAIL ? "solo-erick" : "no autorizado" }, 401);
     }
     try {
       if (cuerpo.accion === "publicar-estado") {
         return json({
-          ok: true, version: 38, publicarPorPartes: true,
+          ok: true, version: 39, publicarPorPartes: true,
           memoriaMetadatos: true, panelServidor: true,
+          claveTmdbServidor: true,
         });
+      }
+      if (cuerpo.accion === "tmdb-clave-estado") {
+        return respuestaEstadoClaveTmdb(await estadoClaveTmdb());
+      }
+      if (cuerpo.accion === "tmdb-clave-guardar") {
+        return await tmdbClaveGuardar(cuerpo);
+      }
+      if (cuerpo.accion === "tmdb-clave-borrar") {
+        return await tmdbClaveBorrar();
+      }
+      if (cuerpo.accion === "tmdb-pedir") {
+        return await tmdbPedir(cuerpo);
       }
       if (cuerpo.accion === "memoria-obtener") {
         return await memoriaObtener(cuerpo);
@@ -1283,7 +1572,6 @@ Deno.serve(async (req: Request) => {
   if (!CRON_SECRET || req.headers.get("x-cron-secret") !== CRON_SECRET) {
     return json({ error: "no autorizado" }, 401);
   }
-  if (!TMDB_KEY) return json({ error: "falta el secreto TMDB_API_KEY" }, 500);
 
   // 1) Estado chico + hash publicado (KB, no el catálogo).
   const estados = await rest("completado_estado?id=eq.1&select=*");
@@ -1320,6 +1608,9 @@ Deno.serve(async (req: Request) => {
     return json({ sinTrabajo: true });
   }
 
+  if (!(await claveTmdbEfectiva())) {
+    return json({ sinClave: true });
+  }
   await guardarEstado({ en_curso: new Date().toISOString(), pendiente: true });
   try {
     // 2) Borrador id=2 si sigue siendo del mismo catálogo base;
