@@ -1,4 +1,4 @@
-// completar-catalogo — Razer Max v35 (v34 cuota CDN/delta +
+// completar-catalogo — Razer Max v36 (v34 cuota CDN/delta +
 // publicar por partes sin error 500)
 // Completa portadas/fondos sin nombre/logos/tráilers en TMDb y
 // publica en la app SIN que el panel esté abierto. Lo despierta
@@ -84,8 +84,23 @@ async function rest(ruta: string, opciones: RequestInit = {}): Promise<any> {
   return texto ? JSON.parse(texto) : null;
 }
 
+// v36: firma estable con claves ordenadas. Postgres jsonb
+// reordena las claves al guardar las partes; firmar el texto
+// tal cual hacía que nunca calzara con el panel (error 409).
+function textoEstable(valor: any): string {
+  if (valor === null || typeof valor !== "object") {
+    return JSON.stringify(valor === undefined ? null : valor);
+  }
+  if (Array.isArray(valor)) {
+    return "[" + valor.map(textoEstable).join(",") + "]";
+  }
+  return "{" + Object.keys(valor).sort()
+    .filter((k) => valor[k] !== undefined)
+    .map((k) => JSON.stringify(k) + ":" + textoEstable(valor[k]))
+    .join(",") + "}";
+}
 function firmaCatalogo(fichas: Ficha[]): string {
-  const texto = JSON.stringify(fichas || []);
+  const texto = textoEstable(fichas || []);
   let h1 = 0x811c9dc5;
   let h2 = 0x01000193;
   for (let i = 0; i < texto.length; i++) {
@@ -486,7 +501,7 @@ async function guardarCatalogo(id: number, catalogo: any): Promise<void> {
   });
 }
 
-// ---------- v35: publicar por partes (sin error 500) ----------
+// ---------- v36: publicar por partes (sin error 500) ----------
 // El panel subía los ~9,9 MB de una sola vez con la clave anon
 // y Supabase cortaba por tiempo límite: error 500. Ahora sube
 // partes chicas aquí; esta función (service_role, tiempo
@@ -501,11 +516,11 @@ function idPartePublicacion(sesion: string, parte: number): number {
   }
   return 10000 + (h % 8000) * 200 + parte;
 }
-/* v35.1: el panel manda la anon JWT legada de config.js, pero SUPABASE_ANON_KEY aquí es la publishable (sb_publishable_…): no calzan y el panel creía que la función era vieja. Se acepta la JWT legada solo si PostgREST valida su firma. */ async function esAnonLegado(token: string): Promise<boolean> { try { const partes = token.split("."); if (partes.length !== 3) return false; const b64 = partes[1].replace(/-/g, "+").replace(/_/g, "/"); const payload = JSON.parse(atob(b64.padEnd(Math.ceil(b64.length / 4) * 4, "="))); const ref = new URL(SUPABASE_URL).hostname.split(".")[0]; if (payload.iss !== "supabase" || payload.ref !== ref || payload.role !== "anon") return false; const r = await fetch(SUPABASE_URL + "/rest/v1/catalogo?id=eq.1&select=id", { headers: { apikey: token, Authorization: "Bearer " + token } }); return r.ok; } catch (_e) { return false; } } async function autorizarPanel(req: Request): Promise<boolean> {
+async function autorizarPanel(req: Request): Promise<boolean> {
   const token = (req.headers.get("authorization") || "")
     .replace(/^Bearer\s+/i, "").trim();
   if (!token) return false;
-  if (!PUBLICAR_SOLO_EMAIL && ((ANON_KEY && token === ANON_KEY) || await esAnonLegado(token))) {
+  if (!PUBLICAR_SOLO_EMAIL && ANON_KEY && token === ANON_KEY) {
     return true; // modo compatible: igual que publicar con anon
   }
   // Sesión de Erick (o cualquier sesión si no hay correo fijado).
@@ -575,9 +590,11 @@ async function publicarFinalizar(body: any): Promise<Response> {
     }
   }
   if (porParte.size !== totalPartes) {
+    const faltantes = ids.map((_id, i) => i)
+      .filter((i) => !porParte.has(i));
     return json({
-      error: "faltan partes",
-      recibidas: porParte.size, totalPartes,
+      error: "faltan partes", codigo: "faltan-partes",
+      recibidas: porParte.size, totalPartes, faltantes,
     }, 409);
   }
   const fichas: Ficha[] = [];
@@ -586,13 +603,13 @@ async function publicarFinalizar(body: any): Promise<Response> {
     if (!d || d.totalPartes !== totalPartes ||
         !d.catalogo || d.catalogo.hash !== meta.hash ||
         !Array.isArray(d.fichas)) {
-      return json({ error: "parte no calza", parte: i }, 409);
+      return json({ error: "parte no calza", codigo: "parte-no-calza", parte: i }, 409);
     }
     fichas.push(...d.fichas);
   }
   if (fichas.length !== Number(meta.cantidad) ||
       firmaCatalogo(fichas) !== meta.hash) {
-    return json({ error: "catalogo no calza" }, 409);
+    return json({ error: "catalogo no calza", codigo: "catalogo-no-calza", cantidad: fichas.length, firma: firmaCatalogo(fichas) }, 409);
   }
   const catalogo = {
     version: 1,
@@ -608,7 +625,7 @@ async function publicarFinalizar(body: any): Promise<Response> {
   const cantidadVieja = viejo && Array.isArray(viejo.fichas)
     ? viejo.fichas.length : 0;
   if (cantidadVieja >= 100 && fichas.length < cantidadVieja * 0.5) {
-    return json({ error: "catalogo menor que el publicado" }, 409);
+    return json({ error: "catalogo menor que el publicado", codigo: "menor-que-publicado", cantidadVieja }, 409);
   }
   // Publicación atómica: una sola escritura del completo ya
   // verificado. Antes de esto, la app siguió viendo el anterior.
@@ -677,7 +694,7 @@ Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: CORS });
   }
-  // v35: el panel publica por partes (sin x-cron-secret; se
+  // v36: el panel publica por partes (sin x-cron-secret; se
   // autoriza con su sesión o, en modo compatible, la anon).
   let cuerpo: any = null;
   try { cuerpo = await req.clone().json(); } catch (_e) { /* cron */ }
@@ -689,7 +706,7 @@ Deno.serve(async (req: Request) => {
     }
     try {
       if (cuerpo.accion === "publicar-estado") {
-        return json({ ok: true, version: 35, publicarPorPartes: true });
+        return json({ ok: true, version: 36, publicarPorPartes: true });
       }
       return cuerpo.accion === "publicar-parte"
         ? await publicarParte(cuerpo)
