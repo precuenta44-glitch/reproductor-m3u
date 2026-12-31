@@ -516,11 +516,11 @@ function idPartePublicacion(sesion: string, parte: number): number {
   }
   return 10000 + (h % 8000) * 200 + parte;
 }
-async function autorizarPanel(req: Request): Promise<boolean> {
+/* v35.1: el panel manda la anon JWT legada de config.js, pero SUPABASE_ANON_KEY aquí es la publishable (sb_publishable_…): no calzan y el panel creía que la función era vieja. Se acepta la JWT legada solo si PostgREST valida su firma. */ async function esAnonLegado(token: string): Promise<boolean> { try { const partes = token.split("."); if (partes.length !== 3) return false; const b64 = partes[1].replace(/-/g, "+").replace(/_/g, "/"); const payload = JSON.parse(atob(b64.padEnd(Math.ceil(b64.length / 4) * 4, "="))); const ref = new URL(SUPABASE_URL).hostname.split(".")[0]; if (payload.iss !== "supabase" || payload.ref !== ref || payload.role !== "anon") return false; const r = await fetch(SUPABASE_URL + "/rest/v1/catalogo?id=eq.1&select=id", { headers: { apikey: token, Authorization: "Bearer " + token } }); return r.ok; } catch (_e) { return false; } } async function autorizarPanel(req: Request): Promise<boolean> {
   const token = (req.headers.get("authorization") || "")
     .replace(/^Bearer\s+/i, "").trim();
   if (!token) return false;
-  if (!PUBLICAR_SOLO_EMAIL && ANON_KEY && token === ANON_KEY) {
+  if (!PUBLICAR_SOLO_EMAIL && ((ANON_KEY && token === ANON_KEY) || await esAnonLegado(token))) {
     return true; // modo compatible: igual que publicar con anon
   }
   // Sesión de Erick (o cualquier sesión si no hay correo fijado).
