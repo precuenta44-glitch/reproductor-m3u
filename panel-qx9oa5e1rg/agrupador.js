@@ -1488,9 +1488,12 @@
     if (reintentar) return modo === 'logo-trailer' ? !!ficha.tmdb_id : true;
     // v12.0 portada gris (http de lista muerta o sin portada):
     // se re-busca una vez aunque ya estuviera revisada.
+    // v12.1: esa búsqueda rechazó títulos traducidos (similitud
+    // baja) y frenó en fichas TMDb sin póster: las rev=2 sin
+    // portada vuelven UNA vez con la búsqueda corregida (rev=3).
     if (modo !== 'logo-trailer' && sinPortadaVisible(ficha) &&
-        (Number(ficha.rev) || 0) < 2) return true;
-    if (modo !== 'logo-trailer' && Number(ficha.rev) >= 2) return false;
+        (Number(ficha.rev) || 0) < 3) return true;
+    if (modo !== 'logo-trailer' && Number(ficha.rev) >= 3) return false;
     if (modo === 'logo-trailer') {
       if (!ficha.tmdb_id) return false;
       // v27: búsqueda COMPLETA de logos, una vez por ficha sin
@@ -1541,7 +1544,7 @@
   }
   function pendienteCompletarServidor(ficha) {
     if (!ficha) return false;
-    if (sinPortadaVisible(ficha)) return (Number(ficha.rev) || 0) < 2;
+    if (sinPortadaVisible(ficha)) return (Number(ficha.rev) || 0) < 3;
     if (ficha.rev) return false;
     return !ficha.tmdb_id || !esImagenTMDb(ficha.portada) ||
       !ficha.logo || !ficha.fondoSinTexto || !ficha.trailer;
@@ -1721,7 +1724,7 @@
         f.generos = s.generos.slice();
       }
       if (s.rev) {
-        f.rev = Math.max(Number(f.rev) || 0, Number(s.rev) >= 2 ? 2 : 1);
+        f.rev = Math.max(Number(f.rev) || 0, Number(s.rev) >= 3 ? 3 : (Number(s.rev) >= 2 ? 2 : 1));
         f._tmdbRevisado = true;
         f._tmdbCompletoRevisado = true;
         f._busquedaCompletaV27 = true;
@@ -1820,7 +1823,7 @@
     });
     if (ficha.rev || ficha._busquedaCompletaV27 ||
         (ficha._tmdbCompletoRevisado && ficha._busquedaAmpliaLogo &&
-         ficha._busquedaAmpliaFondo)) entrada.rev = Number(ficha.rev) >= 2 ? 2 : 1;
+         ficha._busquedaAmpliaFondo)) entrada.rev = Number(ficha.rev) >= 3 ? 3 : (Number(ficha.rev) >= 2 ? 2 : 1);
     var vale = entrada.tmdb_id || entrada.portada || entrada.fondo ||
       entrada.logo || entrada.trailer || entrada.rev ||
       MANUALES_MEMORIA.some(function (k) { return entrada[k]; });
@@ -1865,7 +1868,7 @@
       MANUALES_MEMORIA.concat(MARCAS_MEMORIA).forEach(function (k) {
         if (nueva[k]) limpia[k] = true;
       });
-      if (nueva.rev) limpia.rev = Number(nueva.rev) >= 2 ? 2 : 1;
+      if (nueva.rev) limpia.rev = Number(nueva.rev) >= 3 ? 3 : (Number(nueva.rev) >= 2 ? 2 : 1);
       return limpia;
     }
     var salida = {};
@@ -1916,7 +1919,7 @@
     MANUALES_MEMORIA.concat(MARCAS_MEMORIA).forEach(function (k) {
       if (nueva[k]) salida[k] = true;
     });
-    if (nueva.rev) salida.rev = Math.max(Number(salida.rev) || 0, Number(nueva.rev) >= 2 ? 2 : 1);
+    if (nueva.rev) salida.rev = Math.max(Number(salida.rev) || 0, Number(nueva.rev) >= 3 ? 3 : (Number(nueva.rev) >= 2 ? 2 : 1));
     return salida;
   }
 
@@ -2073,7 +2076,7 @@
         if (e[k] && !ficha[k]) ficha[k] = true;
       });
       if (e.rev) {
-        ficha.rev = Math.max(Number(ficha.rev) || 0, Number(e.rev) >= 2 ? 2 : 1);
+        ficha.rev = Math.max(Number(ficha.rev) || 0, Number(e.rev) >= 3 ? 3 : (Number(e.rev) >= 2 ? 2 : 1));
         ficha._tmdbRevisado = true;
         ficha._tmdbCompletoRevisado = true;
         ficha._busquedaCompletaV27 = true;
@@ -2194,9 +2197,10 @@
       // v31: marca compacta de búsqueda TMDb completa. El
       // automático de Supabase la usa para no repetir fichas
       // ya revisadas (aunque TMDb no tenga logo/tráiler).
-      rev: Number(f.rev) >= 2 ? 2 : ((f.rev || f._busquedaCompletaV27 ||
+      rev: Number(f.rev) >= 3 ? 3 : (Number(f.rev) >= 2 ? 2 :
+        ((f.rev || f._busquedaCompletaV27 ||
         (f._tmdbCompletaRevisado && f._busquedaAmpliaLogo &&
-         f._busquedaAmpliaFondo)) ? 1 : null),
+         f._busquedaAmpliaFondo)) ? 1 : null)),
       versiones: (f.versiones || []).map(versionPublicable),
       temporadas: (f.temporadas || []).map(function (t) {
         return {
@@ -3437,7 +3441,7 @@
     if (!resultados || !resultados.length) return null;
     var mejor = null;
     var mejorPuntaje = -1;
-    resultados.forEach(function (r) {
+    resultados.forEach(function (r, indice) {
       var tituloR = r.title || r.name || '';
       var originalR = r.original_title || r.original_name || '';
       var sim = Math.max(
@@ -3452,7 +3456,18 @@
       // Sin año que confirme, se exige título casi exacto: si es
       // dudoso, mejor sin coincidencia que con la portada ajena.
       if ((!anio || !anioR) && sim < 90) return;
-      if (sim < ((opciones && opciones.minSim) || 70)) return;
+      // v12.1 título traducido: la lista trae «27 bodas» /
+      // «Avengers 2: Era de Ultrón» / «¡Ayuda!» y TMDb en es-ES
+      // los muestra «27 vestidos» / «Vengadores: La era de
+      // Ultrón» / «SEND HELP»: similitud baja pero es la misma
+      // película. TMDb ya la puso PRIMERA buscando ese título
+      // (indexa títulos alternativos): se acepta solo si es la
+      // primera, trae póster, el año calza exacto y comparte
+      // algo del título (sim >= 25). Sin eso, sigue el rechazo.
+      var traduccion = indice === 0 && !!r.poster_path &&
+        !!anio && anioR === anio && sim >= 25;
+      if (sim < ((opciones && opciones.minSim) || 70) &&
+          !traduccion) return;
       var puntaje = sim;
       if (anio && anioR) puntaje += Math.abs(anio - anioR) === 0 ? 25 : 8;
       if (r.poster_path) puntaje += 5;
@@ -3609,6 +3624,11 @@
   function consultasTMDb(titulo, anio) {
     var limpio = quitarNumeroCatalogo(titulo, anio).titulo ||
       String(titulo || '').trim();
+    // v12.1: prefijo de idioma/calidad de la lista («ES - Del
+    // revés Inside Out») hacía que TMDb no devolviera nada.
+    limpio = limpio
+      .replace(/^(es|lat|cast|sub|hd|4k)\s*[-|:]\s*/i, '')
+      .replace(/\\+$/, '').trim();
     var lista = [];
     var vistas = {};
     function agregar(query, anioConsulta, idioma, minSim) {
@@ -3627,7 +3647,11 @@
       /^(el|la|los|las|un|una|unos|unas|the|a|an)\s+/i, '');
     if (sinArticulo !== limpio) agregar(sinArticulo, null);
     var corte = limpio.split(/\s*[:\-–—]\s+/)[0];
-    if (corte && corte !== limpio && corte.split(' ').length >= 2) {
+    // v12.1: corte de una palabra también («Backrooms: Sin
+    // salida» -> «Backrooms»); antes exigía 2 palabras y nunca
+    // se buscaba. Sigue exigiendo parecido alto (90).
+    if (corte && corte !== limpio &&
+        (corte.split(' ').length >= 2 || corte.length >= 4)) {
       agregar(corte, null, 'es-ES', 90);
     }
     agregar(limpio, null, 'en-US');
@@ -3648,6 +3672,25 @@
         .filter(Boolean);
     }
     var fondoElegido = elegirFondoTMDb(resultado.images, resultado.backdrop_path);
+    // v12.1: ficha TMDb sin poster_path pero con pósters en
+    // images (pasa en estrenos): se usa el mejor póster.
+    var posterPath = resultado.poster_path || '';
+    if (!posterPath && resultado.images &&
+        Array.isArray(resultado.images.posters)) {
+      var mejorPoster = null;
+      var mejorPuntajePoster = -Infinity;
+      resultado.images.posters.forEach(function (p) {
+        if (!p || !p.file_path) return;
+        var puntaje = puntajeIdioma(p.iso_639_1) * 1000 +
+          (p.vote_average || 0) * 10 +
+          Math.min(p.vote_count || 0, 50);
+        if (puntaje > mejorPuntajePoster) {
+          mejorPuntajePoster = puntaje;
+          mejorPoster = p;
+        }
+      });
+      if (mejorPoster) posterPath = mejorPoster.file_path;
+    }
     return {
       // Para no mezclar: una ficha serie solo acepta datos de TV y
       // una película solo de movie, aunque venga de una caché vieja.
@@ -3656,8 +3699,8 @@
       tmdb_id: resultado.id || null,
       titulo: resultado.title || resultado.name || '',
       anio: anioDeResultado(resultado),
-      portada: resultado.poster_path
-        ? 'https://image.tmdb.org/t/p/w500' + resultado.poster_path : '',
+      portada: posterPath
+        ? 'https://image.tmdb.org/t/p/w500' + posterPath : '',
       fondo: fondoElegido.fondo,
       fondoSinTexto: fondoElegido.fondoSinTexto,
       logo: elegirLogoTMDb(resultado.images),

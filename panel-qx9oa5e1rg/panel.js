@@ -1614,14 +1614,25 @@
   function buscarElegidoTmdb(ficha) {
     A.limpiarTituloFicha(ficha);
     var consultas = A.consultasTMDb(ficha.titulo, ficha.anio);
+    var respaldo = null;
     function paso(i) {
-      if (i >= consultas.length) return Promise.resolve(null);
+      if (i >= consultas.length) return Promise.resolve(respaldo);
       var consulta = consultas[i];
       return pedirResultadosTmdb(ficha, consulta).then(function (resultados) {
+        // v12.1: se compara contra la CONSULTA (nombre limpio /
+        // corte), no contra el título crudo de la lista, y el
+        // año de la consulta manda (la sin-año rescata años de
+        // lista equivocados). El corte exige el año de la ficha.
         var elegido = A.elegirMejorTMDb(
-          resultados, ficha.titulo, ficha.anio,
+          resultados, consulta.query,
+          consulta.anio || (consulta.minSim >= 90 ? ficha.anio : null),
           { minSim: consulta.minSim });
-        return elegido || paso(i + 1);
+        // v12.1: candidato sin póster NO frena la búsqueda
+        // («Hostiles» 2015 sin póster tapaba la de 2017 con
+        // póster): queda de respaldo y se sigue probando.
+        if (elegido && elegido.poster_path) return elegido;
+        if (elegido && !respaldo) respaldo = elegido;
+        return paso(i + 1);
       });
     }
     return paso(0);
@@ -1794,9 +1805,9 @@
     ficha._tmdbCompletoRevisado = true;
     ficha._tmdbRevisado = true;
     ficha._busquedaCompletaV27 = true; // v27: ya buscó completo
-    // v12.0: si tras buscar sigue sin portada visible, rev=2 para
-    // no re-buscarla en cada apertura (igual que el servidor).
-    if (A.sinPortadaVisible && A.sinPortadaVisible(ficha)) ficha.rev = 2;
+    // v12.1: si tras buscar sigue sin portada visible, rev=3
+    // (búsqueda corregida ya probada; igual que el servidor).
+    if (A.sinPortadaVisible && A.sinPortadaVisible(ficha)) ficha.rev = 3;
     return fondoRefrescado;
   }
 
@@ -1806,7 +1817,7 @@
       ficha._sinCoincidenciaEn = Date.now();
       ficha._tmdbRevisado = true; // sin TMDb: queda su portada m3u
       ficha._busquedaCompletaV27 = true; // buscó completo, no repite
-      if (A.sinPortadaVisible && A.sinPortadaVisible(ficha)) ficha.rev = 2;
+      if (A.sinPortadaVisible && A.sinPortadaVisible(ficha)) ficha.rev = 3;
       return false;
     }
     if (datos.tipo && datos.tipo !== ficha.tipo) {
@@ -2463,8 +2474,12 @@
       // «reintentar» o caché vencida se busca DE VERDAD otra vez.
       // v27: sin logo y sin búsqueda completa, la caché vieja
       // (buscada con el número raro) no bloquea la nueva búsqueda.
-      var saltarCache = !ficha.logo && !ficha._logoManual &&
-        !ficha._busquedaCompletaV27;
+      var saltarCache = (!ficha.logo && !ficha._logoManual &&
+        !ficha._busquedaCompletaV27) ||
+        // v12.1: caché vieja sin portada no bloquea el reintento
+        // de las rev=2 con la búsqueda corregida.
+        (A.sinPortadaVisible && A.sinPortadaVisible(ficha) &&
+         (Number(ficha.rev) || 0) < 3);
       if (!saltarCache && A.cacheTmdbVigente(entrada, Date.now(), reintentar)) {
         var datosCache = entrada.datos;
         if (!datosCache || (datosCache.logo !== undefined &&
