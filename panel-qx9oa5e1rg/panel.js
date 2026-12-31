@@ -707,7 +707,7 @@
     if (!caja) return;
     caja.hidden = false;
     var porcentaje = total ? Math.min(100, Math.round((hechas / total) * 100)) : 0;
-    $('importar-progreso-relleno').style.width = porcentaje + '%';
+    $('importar-progreso-relleno').style.transform = 'scaleX(' + (porcentaje / 100) + ')'; // v42
     $('importar-progreso-texto').textContent =
       texto + (total ? ' ' + hechas.toLocaleString('es-PE') + ' de ' +
         total.toLocaleString('es-PE') + ' (' + porcentaje + '%)' : '');
@@ -1856,7 +1856,7 @@
     var hechas = trabajoTmdb.completadas;
     var porcentaje = total ? Math.round((hechas / total) * 100) : 100;
     $('tmdb-progreso-caja').hidden = false;
-    $('tmdb-progreso-relleno').style.width = porcentaje + '%';
+    $('tmdb-progreso-relleno').style.transform = 'scaleX(' + (porcentaje / 100) + ')'; // v42
     $('tmdb-progreso-texto').textContent =
       hechas + ' de ' + total + ' fichas (' + porcentaje + '%) · ' +
       (trabajoTmdb.modo === 'logo-trailer'
@@ -1874,7 +1874,7 @@
     if (mini) {
       mini.hidden = false;
       $('tmdb-mini-texto').textContent = 'Completando en segundo plano: ' + hechas.toLocaleString('es-PE') + ' de ' + total.toLocaleString('es-PE') + '.' + (trabajoTmdb.pausado ? ' (pausado)' : '');
-      $('tmdb-mini-relleno').style.width = porcentaje + '%';
+      $('tmdb-mini-relleno').style.transform = 'scaleX(' + (porcentaje / 100) + ')'; // v42
       $('btn-tmdb-pausa-mini').textContent = trabajoTmdb.pausado ? 'Reanudar' : 'Pausar';
     }
   }
@@ -4899,7 +4899,7 @@
     }
     cajaBarra.hidden = false;
     var relleno = $('automatico-progreso-relleno');
-    if (relleno) relleno.style.width = p.porcentaje + '%';
+    if (relleno) relleno.style.transform = 'scaleX(' + (p.porcentaje / 100) + ')'; // v42
     var barra = $('automatico-progreso-barra');
     if (barra) barra.setAttribute('aria-valuenow',
       String(Math.round(p.porcentaje)));

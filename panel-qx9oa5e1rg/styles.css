@@ -664,3 +664,24 @@ img{max-width:100%}
 
 /* v41: barra publicar por transform (sin recalcular layout) */
 #publicar-progreso-relleno{width:100%;transform:scaleX(0);transform-origin:left center;transition:transform .25s var(--curva);will-change:transform}
+
+/* v42 fluidez (Erick): mismo diseño; sin blur grande que repinte
+   al bajar, sin pulso de sombra infinito y barras por transform. */
+.dato,.pasos,.seccion,.barra-fija{
+  backdrop-filter:none;-webkit-backdrop-filter:none}
+.seccion{background:rgba(16,20,16,.92)}
+.dato{background:rgba(24,30,24,.9)}
+.boton-publicar{animation:none}
+.progreso-relleno{width:100%;transform:scaleX(0);transform-origin:left center;
+  transition:transform .35s var(--curva);will-change:transform}
+.ficha{transition:transform .26s var(--curva),border-color .26s}
+.ficha:hover{box-shadow:none}
+.boton{transition:transform .22s var(--curva),background .22s,border-color .22s,opacity .22s}
+button,.pasos button{touch-action:manipulation}
+body{overscroll-behavior-y:none}
+@media (prefers-reduced-motion:reduce){
+  .seccion,.dato,.ficha,.cabecera,.aviso{animation:none!important}
+  .progreso-relleno{transition:none}
+}
+.tmdb-mini-barra span{width:100%;transform:scaleX(0);transform-origin:left center;transition:transform .35s var(--curva)}
+.seccion.activa{will-change:transform,opacity}
