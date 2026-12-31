@@ -2194,6 +2194,9 @@
       tendencia: (typeof f.tendencia === 'number' && f.tendencia > 0)
         ? f.tendencia : null,
       fondoSinTexto: !!f._fondoSinTextoTmdb,
+      // v47: la app necesita saber que la portada fue escogida
+      // a mano para que mande al fusionar duplicadas.
+      portadaManual: !!f._portadaManual,
       // v31: marca compacta de búsqueda TMDb completa. El
       // automático de Supabase la usa para no repetir fichas
       // ya revisadas (aunque TMDb no tenga logo/tráiler).

@@ -1347,6 +1347,19 @@
     if (portadaNueva !== (ficha.portada || '')) {
       ficha.portada = portadaNueva;
       ficha._portadaManual = !!portadaNueva;
+      // v47: la misma película puede estar duplicada con otro
+      // título (Vengadores/Avengers Doomsday, mismo tmdb_id);
+      // la portada escogida va a todas o la app fusiona y la
+      // duplicada pisa el cambio.
+      if (ficha.tmdb_id) {
+        estado.fichas.forEach(function (otra) {
+          if (otra !== ficha && otra.tipo === ficha.tipo &&
+              otra.tmdb_id === ficha.tmdb_id) {
+            otra.portada = portadaNueva;
+            otra._portadaManual = !!portadaNueva;
+          }
+        });
+      }
     }
     if (fondoNuevo !== (ficha.fondo || '')) {
       ficha.fondo = fondoNuevo;
