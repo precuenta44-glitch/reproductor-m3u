@@ -3,7 +3,9 @@
  *
  * - Importa listas .m3u / .m3u8 / .m3u8.cac (link, archivo o texto pegado).
  * - Agrupa con agrupador.js: una portada por película, versiones adentro.
- * - Portadas TMDb con la clave de Erick guardada SOLO en localStorage.
+ * - Portadas TMDb con la clave de Erick guardada OCULTA en el
+ *   servidor (v39): cualquier dispositivo la usa sin verla;
+ *   localStorage solo queda de respaldo si la función es vieja.
  * - Estado guardado en IndexedDB y en el servidor (v38): abrir el
  *   panel en cualquier dispositivo se ve igual, todo importado.
  * - Publica catalogo.json o sube el catálogo a Supabase (tabla catalogo).
@@ -36,6 +38,13 @@
     sincronizando: false, pendiente: false, sucio: false,
     temporizador: null,
     aplicando: false, ultimoError: ''
+  };
+  // v39: clave TMDb en el servidor, oculta. Aquí solo se sabe
+  // si está guardada; la clave nunca vuelve a este navegador.
+  var claveTmdbServidor = {
+    conocida: false, guardada: false, borrada: false,
+    origen: '', actualizada: '', revisando: false,
+    revisionIntentada: false
   };
   var mostradas = 30;
   var seccionActual = 'importar';
@@ -808,7 +817,7 @@
                   ? mensajeServidorCompletando()
                   : (publicarTrasImportar
                   ? 'Publicando el catálogo completo en tu app…'
-                  : (claveTmdb()
+                  : (tieneClaveTmdb()
                     ? 'Portadas, fondos, logos y tráilers ya están completos.'
                     : 'Guarda tu clave TMDb en la sección 4 y la próxima vez busca solo al importar.'))))
               : 'No se pudo guardar aquí. Publica o descarga un respaldo antes de cerrar.'),
@@ -1371,11 +1380,85 @@
   function claveTmdb() {
     return localStorage.getItem(CLAVES.tmdb) || '';
   }
+  // Hay clave usable si está en el servidor (cualquier
+  // dispositivo) o, de respaldo, en este navegador.
+  function tieneClaveTmdb() {
+    return !!claveTmdbServidor.guardada || !!claveTmdb();
+  }
 
   function pintarEstadoClave() {
-    $('estado-clave').textContent = claveTmdb()
-      ? 'Clave guardada en este navegador. Ya puedes buscar portadas.'
-      : 'Todavía no hay clave guardada en este navegador.';
+    var caja = $('estado-clave');
+    if (!caja) return;
+    caja.textContent = claveTmdbServidor.revisando
+      ? 'Revisando tu clave TMDb guardada en el servidor…'
+      : claveTmdbServidor.guardada
+        ? 'Clave guardada oculta en el servidor: funciona en ' +
+          'cualquier dispositivo y no se muestra. Para cambiarla, ' +
+          'pega una nueva y toca «Guardar en el servidor».'
+        : claveTmdb()
+          ? 'Clave guardada en este navegador. Al revisar el ' +
+            'servidor se pasa sola para cualquier dispositivo.'
+          : 'Todavía no hay clave guardada. Pégala una vez y ' +
+            'queda oculta en el servidor para cualquier dispositivo.';
+  }
+  function adoptarEstadoClaveTmdb(respuesta) {
+    var estado = A.estadoClaveTmdbServidor(respuesta);
+    if (!estado) return false;
+    claveTmdbServidor.conocida = true;
+    claveTmdbServidor.guardada = estado.guardada;
+    claveTmdbServidor.borrada = estado.borrada;
+    claveTmdbServidor.origen = estado.origen;
+    claveTmdbServidor.actualizada = estado.actualizada;
+    // Ya vive en el servidor (o se borró de verdad): la copia
+    // de este navegador se quita para no exponerla ni revivirla.
+    if (estado.guardada || estado.borrada) {
+      try { localStorage.removeItem(CLAVES.tmdb); } catch (e) {}
+    }
+    pintarEstadoClave();
+    return true;
+  }
+  function pedirAccionClaveTmdb(cuerpo) {
+    var datos = conexionPanelServidor();
+    if (!datos) {
+      return Promise.reject(
+        crearErrorServicio('conexion-invalida', 'Supabase'));
+    }
+    return tokenPanelServidor(datos).then(function (token) {
+      return pedirFuncionPanel(datos, token, cuerpo);
+    });
+  }
+  // Al abrir: si el servidor ya tiene la clave, este dispositivo
+  // la usa sin pegarla. Si solo estaba en este navegador (de
+  // antes), se sube sola una vez y se borra la copia local.
+  function revisarClaveTmdbServidor() {
+    if (claveTmdbServidor.revisando) return Promise.resolve(false);
+    claveTmdbServidor.revisando = true;
+    claveTmdbServidor.revisionIntentada = true;
+    pintarEstadoClave();
+    return pedirAccionClaveTmdb({ accion: 'tmdb-clave-estado' })
+      .then(function (r) {
+        if (!adoptarEstadoClaveTmdb(r)) {
+          throw crearErrorServicio('funcion-vieja', 'Supabase');
+        }
+        var local = claveTmdb();
+        if (!claveTmdbServidor.guardada &&
+            !claveTmdbServidor.borrada && local) {
+          return pedirAccionClaveTmdb({
+            accion: 'tmdb-clave-guardar', clave: local
+          }).then(function (r2) {
+            return adoptarEstadoClaveTmdb(r2);
+          });
+        }
+        return true;
+      }).catch(function () {
+        // Función vieja o sin conexión: la copia local (si hay)
+        // sigue funcionando como antes, sin error rojo.
+        return false;
+      }).then(function (ok) {
+        claveTmdbServidor.revisando = false;
+        pintarEstadoClave();
+        return ok;
+      });
   }
 
   function leerCacheTmdb() {
@@ -1416,20 +1499,23 @@
     }
   }
 
-  // Pide algo a TMDb. La clave va solo en este pedido, desde tu navegador.
-  function pedirTmdb(ruta, parametros) {
+  // Pide algo a TMDb. Si la clave está en el servidor, la
+  // función la pone allá y este navegador nunca la ve. La
+  // copia local solo es respaldo (función vieja/sin conexión).
+  function pedirTmdbDirecto(ruta, parametros) {
     var clave = claveTmdb();
     if (!clave) {
       return Promise.reject(crearErrorServicio('sin-clave', 'TMDb'));
     }
     var cabeceras = { accept: 'application/json' };
+    var params = new URLSearchParams(parametros.toString());
     if (clave.indexOf('eyJ') === 0) {
-      cabeceras.Authorization = 'Bearer ' + clave; // token de lectura v4
+      cabeceras.Authorization = 'Bearer ' + clave; // token v4
     } else {
-      parametros.set('api_key', clave); // clave API v3
+      params.set('api_key', clave); // clave API v3
     }
     return fetchConTimeout(
-      'https://api.themoviedb.org/3/' + ruta + '?' + parametros.toString(),
+      'https://api.themoviedb.org/3/' + ruta + '?' + params.toString(),
       { headers: cabeceras }, 15000, 'TMDb'
     ).then(function (respuesta) {
       if (respuesta.status === 401) {
@@ -1450,6 +1536,55 @@
         throw crearErrorServicio(
           'respuesta-invalida', 'TMDb', respuesta.status);
       });
+    });
+  }
+  function pedirTmdb(ruta, parametros) {
+    if (!A.rutaTmdbPermitida(ruta)) {
+      return Promise.reject(crearErrorServicio('http', 'TMDb', 400));
+    }
+    var objeto = {};
+    parametros.forEach(function (valor, clave) {
+      if (clave !== 'api_key') objeto[clave] = valor;
+    });
+    objeto = A.parametrosTmdbSeguros(objeto);
+    if (!claveTmdbServidor.guardada) {
+      // Todavía no se sabe si el servidor la tiene: se revisa
+      // una vez y, si no, respaldo local como antes.
+      if (!claveTmdbServidor.conocida &&
+          !claveTmdbServidor.revisionIntentada) {
+        return revisarClaveTmdbServidor().then(function () {
+          return pedirTmdb(ruta, parametros);
+        });
+      }
+      return pedirTmdbDirecto(ruta, parametros);
+    }
+    return pedirAccionClaveTmdb({
+      accion: 'tmdb-pedir', ruta: ruta, parametros: objeto
+    }).then(function (r) {
+      if (!r || !r.datos) {
+        throw crearErrorServicio('respuesta-invalida', 'TMDb');
+      }
+      return r.datos;
+    }).catch(function (error) {
+      var codigo = error && error.codigo;
+      if (codigo === 'sin-clave') {
+        claveTmdbServidor.guardada = false;
+        claveTmdbServidor.borrada = true;
+        pintarEstadoClave();
+        throw crearErrorServicio('sin-clave', 'TMDb');
+      }
+      if (codigo === 'clave-mala' || codigo === 'limite') {
+        var e = crearErrorServicio(codigo, 'TMDb',
+          error.estado || (error.respuesta &&
+            error.respuesta.estado) || null);
+        if (error.respuesta && error.respuesta.esperaMs) {
+          e.esperaMs = error.respuesta.esperaMs;
+        }
+        throw e;
+      }
+      // Servidor caído/función vieja: respaldo local si existe.
+      if (claveTmdb()) return pedirTmdbDirecto(ruta, parametros);
+      throw error;
     });
   }
 
@@ -1963,7 +2098,7 @@
       });
       if (!arranco) {
         registrarErrorAuto(crearErrorServicio(
-          claveTmdb() ? 'trabajando' : 'sin-clave', 'TMDb'));
+          tieneClaveTmdb() ? 'trabajando' : 'sin-clave', 'TMDb'));
         resolve(false);
       }
     });
@@ -2110,7 +2245,7 @@
       cantidadAutoAlEmpezar = estado.fichas.length;
       catalogoCambioDuranteTrabajo = false;
       var plan = A.planAutomatico({
-        sinClave: !claveTmdb(),
+        sinClave: !tieneClaveTmdb(),
         pendientesPortadas: colaPendienteTmdb('portadas', false).length,
         pendientesCompletar: colaPendienteTmdb('logo-trailer', false).length,
         tendenciasHechas: tendenciasHechasEstaSemana()
@@ -2152,9 +2287,9 @@
   function iniciarTrabajoTmdb(modo, automatico, alTerminar) {
     if (trabajoTmdb) return false;
     if (automatico && servidorCompletandoSolo()) return false;
-    if (!claveTmdb()) {
+    if (!tieneClaveTmdb()) {
       if (!automatico) {
-        aviso('aviso-tmdb', 'Pega tu clave TMDb y toca «Guardar clave».', 'error');
+        aviso('aviso-tmdb', 'Pega tu clave TMDb y toca «Guardar en el servidor».', 'error');
         mostrarSeccion('tmdb');
         $('clave-tmdb').focus();
       }
@@ -2560,13 +2695,13 @@
       avisoAutomatico(mensajeServidorCompletando(), 'info');
       return false;
     }
-    var pendientes = claveTmdb() && estado.fichas.length
+    var pendientes = tieneClaveTmdb() && estado.fichas.length
       ? colaPendienteTmdb('portadas', false).length +
         colaPendienteTmdb('logo-trailer', false).length
       : 0;
     var decision = A.decisionAutoTendencia({
       activa: autoTendenciaActiva(),
-      tieneClave: !!claveTmdb(),
+      tieneClave: tieneClaveTmdb(),
       cantidadFichas: estado.fichas.length,
       pendientes: pendientes,
       sinPublicar: estado.fichas.length
@@ -2666,11 +2801,11 @@
       }
       return Promise.resolve(false);
     }
-    if (!claveTmdb()) {
+    if (!tieneClaveTmdb()) {
       if (opciones.automatico) {
         registrarErrorAuto(crearErrorServicio('sin-clave', 'TMDb'));
       } else {
-        aviso('aviso-tmdb', 'Pega tu clave TMDb y toca «Guardar clave».', 'error');
+        aviso('aviso-tmdb', 'Pega tu clave TMDb y toca «Guardar en el servidor».', 'error');
         mostrarSeccion('tmdb');
         $('clave-tmdb').focus();
       }
@@ -2811,7 +2946,7 @@
   function buscarTmdbManual() {
     var ficha = buscarFicha(editorId);
     if (!ficha) return;
-    if (!claveTmdb()) {
+    if (!tieneClaveTmdb()) {
       aviso('aviso-editor', 'Primero guarda tu clave TMDb en la sección 4.', 'error');
       mostrarSeccion('tmdb');
       return;
@@ -4170,8 +4305,8 @@
    * catálogo publicado (fila oculta id=5 + partes chicas).
    * Al abrir en otro celular/computadora se baja y se ve igual:
    * todo importado, sin volver a poner la lista. Solo suben las
-   * partes que cambiaron. La clave TMDb, la contraseña y la
-   * sesión nunca se sincronizan. Si dos dispositivos cambian
+   * partes que cambiaron. La contraseña y la sesión nunca se
+   * sincronizan; la clave TMDb vive aparte, oculta (v39). Si dos dispositivos cambian
    * desde la misma base, no se pisa ninguno: Erick elige. */
   function ajustesPanelActuales() {
     return {
@@ -4478,7 +4613,7 @@
       panelServidor.ultimoError = error.codigo || 'error';
       pintarEstadoPanelServidor(
         error.codigo === 'funcion-vieja'
-          ? 'Falta actualizar la función de Supabase a la v38 ' +
+          ? 'Falta actualizar la función de Supabase a la v39 ' +
             'para guardar el panel en el servidor.'
           : error.codigo === 'sin-sesion'
             ? 'Inicia sesión en la sección 6 para guardar tu ' +
@@ -4606,7 +4741,7 @@
       panelServidor.ultimoError = error.codigo || 'error';
       pintarEstadoPanelServidor(
         error.codigo === 'funcion-vieja'
-          ? 'Falta actualizar la función de Supabase a la v38 ' +
+          ? 'Falta actualizar la función de Supabase a la v39 ' +
             'para guardar el panel en el servidor.'
           : error.codigo === 'sin-sesion'
             ? 'Inicia sesión en la sección 6 para traer tu ' +
@@ -4947,23 +5082,83 @@
         aviso('aviso-tmdb', 'Pega primero tu clave API de TMDb.', 'error');
         return;
       }
-      localStorage.setItem(CLAVES.tmdb, clave);
       $('clave-tmdb').value = '';
-      pintarEstadoClave();
-      var arranco = arrancarTmdbAutomatico();
+      var botonGuardar = $('btn-guardar-clave');
+      var botonBorrar = $('btn-borrar-clave');
+      botonGuardar.disabled = true;
+      botonBorrar.disabled = true;
       aviso('aviso-tmdb',
-        arranco
-          ? 'Clave guardada. Todo se está actualizando solo.'
-          : (ultimoMotivoAutoNoArranca === 'servidor'
-            ? 'Clave guardada. ' + mensajeServidorCompletando()
-            : 'Clave guardada en este navegador. Al importar tu lista, TMDb buscará solo.'),
-        'ok');
+        'Probando tu clave y guardándola oculta en el servidor…',
+        'info');
+      pedirAccionClaveTmdb({
+        accion: 'tmdb-clave-guardar', clave: clave
+      }).then(function (r) {
+        clave = '';
+        if (!adoptarEstadoClaveTmdb(r)) {
+          throw crearErrorServicio('funcion-vieja', 'Supabase');
+        }
+        var arranco = arrancarTmdbAutomatico();
+        aviso('aviso-tmdb',
+          arranco
+            ? 'Clave guardada oculta en el servidor. Todo se está actualizando solo.'
+            : (ultimoMotivoAutoNoArranca === 'servidor'
+              ? 'Clave guardada oculta en el servidor. ' +
+                mensajeServidorCompletando()
+              : 'Clave guardada oculta en el servidor: funciona ' +
+                'en cualquier dispositivo y no se muestra.'),
+          'ok');
+      }).catch(function (error) {
+        clave = '';
+        aviso('aviso-tmdb',
+          error.codigo === 'clave-mala'
+            ? 'TMDb rechazó esa clave: no se guardó y la anterior sigue igual.'
+            : error.codigo === 'funcion-vieja'
+              ? 'Falta actualizar la función de Supabase a la v39 para guardar la clave en el servidor.'
+              : A.detalleErrorReal(error, 'Supabase').mensaje,
+          'error');
+      }).then(function () {
+        botonGuardar.disabled = false;
+        botonBorrar.disabled = false;
+        pintarEstadoClave();
+      });
     });
     $('btn-borrar-clave').addEventListener('click', function () {
-      localStorage.removeItem(CLAVES.tmdb);
-      $('clave-tmdb').value = '';
-      pintarEstadoClave();
-      aviso('aviso-tmdb', 'Clave borrada de este navegador.', 'info');
+      if (!window.confirm(
+        '¿Borrar tu clave TMDb del servidor?\n' +
+        'Dejará de funcionar en todos tus dispositivos hasta ' +
+        'que guardes una nueva.')) return;
+      var botonGuardar = $('btn-guardar-clave');
+      var botonBorrar = $('btn-borrar-clave');
+      botonGuardar.disabled = true;
+      botonBorrar.disabled = true;
+      pedirAccionClaveTmdb({ accion: 'tmdb-clave-borrar' })
+        .then(function (r) {
+          if (!adoptarEstadoClaveTmdb(r)) {
+            throw crearErrorServicio('funcion-vieja', 'Supabase');
+          }
+          $('clave-tmdb').value = '';
+          aviso('aviso-tmdb',
+            'Clave borrada del servidor en todos tus dispositivos.',
+            'info');
+        }).catch(function (error) {
+          // Sin servidor no se afirma el borrado: solo se quita
+          // la copia local si nunca hubo clave en el servidor.
+          if (!claveTmdbServidor.guardada && claveTmdb()) {
+            try { localStorage.removeItem(CLAVES.tmdb); } catch (e) {}
+            $('clave-tmdb').value = '';
+            aviso('aviso-tmdb',
+              'Clave borrada de este navegador.', 'info');
+          } else {
+            aviso('aviso-tmdb',
+              'No se pudo borrar del servidor todavía: ' +
+              A.detalleErrorReal(error, 'Supabase').mensaje,
+              'error');
+          }
+        }).then(function () {
+          botonGuardar.disabled = false;
+          botonBorrar.disabled = false;
+          pintarEstadoClave();
+        });
     });
     $('btn-tmdb-buscar').addEventListener('click', buscarPortadas);
     $('btn-tmdb-logo-trailer').addEventListener('click', buscarLogoTrailer);
@@ -5131,6 +5326,7 @@
     $('supabase-anon').value = localStorage.getItem(CLAVES.supabaseAnon)
       || configPanel.supabaseAnonKey || '';
     pintarEstadoClave();
+    revisarClaveTmdbServidor();
     pintarInterruptorAuto();
     var vigilanciaServidor = setInterval(function () {
       var estaba = servidorCompletandoSolo();
@@ -5190,7 +5386,9 @@
       renderTodo();
       // Primero el panel guardado en el servidor (igual en
       // cualquier dispositivo); después el automático.
-      return sincronizarPanelServidor(true).then(function () {
+      return revisarClaveTmdbServidor().then(function () {
+        return sincronizarPanelServidor(true);
+      }).then(function () {
         return leerEstadoAutomaticoServidor(true);
       }).then(function () {
         if (servidorCompletandoSolo()) return null;

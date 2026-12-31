@@ -3227,8 +3227,8 @@
         sufijoEstado + '. No publiqué incompleto: tu app sigue ' +
         'con lo anterior. Toca Publicar otra vez.';
     } else if (codigo === 'funcion-vieja') {
-      mensaje = 'Falta actualizar la función de Supabase a la v38 ' +
-        'para publicar por partes y guardar la memoria permanente. No publiqué incompleto.';
+      mensaje = 'Falta actualizar la función de Supabase a la v39 ' +
+        'para publicar por partes, guardar la memoria permanente y usar tu clave TMDb oculta en el servidor. No publiqué incompleto.';
     } else if (codigo === 'conexion-invalida') {
       mensaje = 'La conexión de Supabase no está bien puesta en la sección 6.';
     } else {
@@ -3247,6 +3247,54 @@
   /* ------------------------------------------------------------------ */
   /* TMDb: ayudas puras (la búsqueda con fetch vive en panel.js)         */
   /* ------------------------------------------------------------------ */
+
+
+  /* v39: clave TMDb guardada OCULTA en el servidor. El panel
+   * nunca la recibe de vuelta: solo sabe si está guardada y
+   * pide a la función las rutas TMDb permitidas. Estas ayudas
+   * puras son la misma lista blanca que aplica el backend. */
+  function rutaTmdbPermitida(ruta) {
+    ruta = String(ruta || '');
+    return /^(search\/(movie|tv)|trending\/(movie|tv)\/week)$/.test(ruta) ||
+      /^(movie|tv)\/[0-9]{1,12}(\/images)?$/.test(ruta);
+  }
+  function parametrosTmdbSeguros(parametros) {
+    var permitidos = {
+      query: 200, language: 12, include_adult: 5, year: 4,
+      first_air_date_year: 4, page: 3,
+      append_to_response: 30, include_image_language: 500,
+      include_video_language: 30
+    };
+    var salida = {};
+    if (!parametros || typeof parametros !== 'object') return salida;
+    Object.keys(permitidos).forEach(function (clave) {
+      var valor = parametros[clave];
+      if (valor == null || valor === '') return;
+      valor = String(valor).slice(0, permitidos[clave]);
+      if (clave === 'page') {
+        var pagina = parseInt(valor, 10);
+        if (!(pagina >= 1 && pagina <= 10)) return;
+        valor = String(pagina);
+      }
+      if ((clave === 'year' || clave === 'first_air_date_year') &&
+          !/^[0-9]{4}$/.test(valor)) return;
+      if (clave === 'append_to_response' &&
+          !/^(videos|images|videos,images|images,videos)$/.test(valor)) return;
+      salida[clave] = valor;
+    });
+    return salida;
+  }
+  function estadoClaveTmdbServidor(respuesta) {
+    if (!respuesta || respuesta.claveTmdbServidor !== true) return null;
+    return {
+      guardada: respuesta.guardada === true,
+      borrada: respuesta.borrada === true,
+      origen: respuesta.origen === 'panel' ||
+        respuesta.origen === 'secreto' ? respuesta.origen : '',
+      actualizada: typeof respuesta.actualizada === 'string'
+        ? respuesta.actualizada.slice(0, 60) : ''
+    };
+  }
 
   var GENEROS_TMDB = {
     28: 'Acción', 12: 'Aventura', 16: 'Animación', 35: 'Comedia',
@@ -4619,6 +4667,9 @@
     fichasPanelDesdePublicado: fichasPanelDesdePublicado,
     listasGenericasServidor: listasGenericasServidor,
     decisionSincronizacionPanel: decisionSincronizacionPanel,
+    rutaTmdbPermitida: rutaTmdbPermitida,
+    parametrosTmdbSeguros: parametrosTmdbSeguros,
+    estadoClaveTmdbServidor: estadoClaveTmdbServidor,
     similitudTitulos: similitudTitulos
   };
 

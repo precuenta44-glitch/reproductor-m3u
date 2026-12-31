@@ -6,7 +6,7 @@
 <title>Razer Max — Panel de mi catálogo</title>
 <meta name="description" content="Panel privado de Razer Max para importar, ordenar y publicar el catálogo.">
 <meta name="theme-color" content="#000000">
-<link rel="stylesheet" href="styles.css?v=38">
+<link rel="stylesheet" href="styles.css?v=39">
 </head>
 <body>
 
@@ -41,7 +41,7 @@
 <header class="cabecera">
   <div class="contenedor">
     <div class="marca">
-      <img class="logo-r" src="logo.png?v=38" alt="" aria-hidden="true">
+      <img class="logo-r" src="logo.png?v=39" alt="" aria-hidden="true">
       <div class="marca-texto">
         <h1>RAZER MAX</h1>
         <p class="marca-sub">Mi panel · simple y en orden</p>
@@ -353,11 +353,11 @@
     <div class="clave-caja">
       <label class="campo">
         <span><svg class="icono" aria-hidden="true"><use href="#i-llave"/></svg>Clave API de TMDb</span>
-        <input type="password" id="clave-tmdb" placeholder="Pega aquí tu clave" autocomplete="off">
+        <input type="password" id="clave-tmdb" placeholder="Pega tu clave o una nueva para cambiarla" autocomplete="off">
       </label>
       <div class="fila-botones">
-        <button type="button" class="boton" id="btn-guardar-clave">Guardar clave</button>
-        <button type="button" class="boton discreto" id="btn-borrar-clave">Borrar clave</button>
+        <button type="button" class="boton" id="btn-guardar-clave">Guardar en el servidor</button>
+        <button type="button" class="boton discreto" id="btn-borrar-clave">Borrar del servidor</button>
       </div>
       <p id="estado-clave" class="conteo"></p>
       <label class="campo-check">
@@ -468,7 +468,7 @@
         </div>
         <details class="opcional">
           <summary>Activarlo una sola vez</summary>
-          <p class="ayuda">1. En Supabase, Edge Functions, crea «completar-catalogo» con el archivo del código fuente. 2. En Secrets pon tu clave TMDb y una clave inventada. 3. Corre supabase-automatico.sql en el SQL Editor. Opcional para muchos amigos: en Secrets agrega GITHUB_TOKEN o las claves de tu R2 y la copia del catálogo se publica sola en espejos CDN gratis. Después ya no haces nada: trabaja solo cada 15 minutos y cuida tus 5 GB gratis.</p>
+          <p class="ayuda">1. En Supabase, Edge Functions, crea «completar-catalogo» con el archivo del código fuente. 2. En Secrets pon una clave inventada; tu clave TMDb la guardas en la sección 4 y queda oculta en el servidor (o también en Secrets). 3. Corre supabase-automatico.sql en el SQL Editor. Opcional para muchos amigos: en Secrets agrega GITHUB_TOKEN o las claves de tu R2 y la copia del catálogo se publica sola en espejos CDN gratis. Después ya no haces nada: trabaja solo cada 15 minutos y cuida tus 5 GB gratis.</p>
         </details>
       </div>
 
@@ -489,7 +489,7 @@
       </div>
       <p class="aviso-fijo">
         <svg class="icono" aria-hidden="true"><use href="#i-escudo"/></svg>
-        <span>Guarda este link en privado. Tu clave TMDb nunca sale de este navegador.</span>
+        <span>Guarda este link en privado. Tu clave TMDb queda oculta en el servidor: funciona en cualquier dispositivo y nunca se muestra.</span>
       </p>
 
       <div class="bloque bloque-seguridad">
@@ -556,12 +556,12 @@
   </section>
 
   <footer class="pie">
-    <p>Razer Max · Panel privado de Erick · v38</p>
+    <p>Razer Max · Panel privado de Erick · v39</p>
   </footer>
 </main>
 
-<script src="agrupador.js?v=38"></script>
-<script src="config.js?v=38"></script>
-<script src="panel.js?v=38"></script>
+<script src="agrupador.js?v=39"></script>
+<script src="config.js?v=39"></script>
+<script src="panel.js?v=39"></script>
 </body>
 </html>
