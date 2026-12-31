@@ -1297,6 +1297,21 @@
         if (nueva._fondoManual) destino._fondoManual = true;
       }
       if (nueva._fondoM3u) destino._fondoM3u = nueva._fondoM3u;
+      // v48: fondos separados escogidos a mano (destacada y
+      // Más información) mandan al fusionar duplicadas.
+      ['fondoDestacada', 'fondoDetalle'].forEach(function (campo) {
+        var manual = '_' + campo + 'Manual';
+        var sinTexto = '_' + campo + 'SinTexto';
+        if (nueva[manual] && nueva[campo]) {
+          destino[campo] = nueva[campo];
+          destino[manual] = true;
+          destino[sinTexto] = !!nueva[sinTexto];
+        } else if (!destino[campo] && nueva[campo]) {
+          destino[campo] = nueva[campo];
+          if (nueva[manual]) destino[manual] = true;
+          destino[sinTexto] = !!nueva[sinTexto];
+        }
+      });
       if (nueva._fondoSinTextoTmdb) destino._fondoSinTextoTmdb = true;
       if (nueva._sinFondoSinTextoTmdb) destino._sinFondoSinTextoTmdb = true;
       if (esImagenTMDb(nueva.logo) && !destino._logoManual) {
@@ -1704,6 +1719,7 @@
         '|' + (f.anio || ''));
       if (!s) return;
       var antes = JSON.stringify([f.tmdb_id, f.portada, f.fondo,
+        f.fondoDestacada, f.fondoDetalle,
         f.logo, f.trailer, f.sinopsis, f._fondoSinTextoTmdb]);
       if (!f.tmdb_id && s.tmdb_id) f.tmdb_id = s.tmdb_id;
       if (esImagenTMDb(s.portada) && !esImagenTMDb(f.portada) &&
@@ -1716,6 +1732,16 @@
           !f._fondoManual) {
         guardarRespaldoM3u(f, 'fondo', '_fondoM3u', s.fondo);
       }
+      ['fondoDestacada', 'fondoDetalle'].forEach(function (campo) {
+        var manualPub = campo + 'Manual';
+        var manual = '_' + campo + 'Manual';
+        var sinTexto = '_' + campo + 'SinTexto';
+        if (s[campo] && (s[manualPub] || s[manual]) && !f[manual]) {
+          f[campo] = s[campo];
+          f[manual] = true;
+          f[sinTexto] = !!(s[campo + 'SinTexto'] || s[sinTexto]);
+        }
+      });
       if (!f.logo && s.logo && !f._logoManual) f.logo = s.logo;
       if (!f.trailer && s.trailer) f.trailer = s.trailer;
       if (!f.sinopsis && s.sinopsis) f.sinopsis = s.sinopsis;
@@ -1732,7 +1758,8 @@
         f._busquedaAmpliaFondo = true;
         if (!s.tmdb_id) f._sinCoincidencia = true;
       }
-      if (JSON.stringify([f.tmdb_id, f.portada, f.fondo, f.logo,
+      if (JSON.stringify([f.tmdb_id, f.portada, f.fondo,
+          f.fondoDestacada, f.fondoDetalle, f.logo,
           f.trailer, f.sinopsis, f._fondoSinTextoTmdb]) !== antes) {
         cambiadas++;
       }
@@ -1794,6 +1821,7 @@
     '_busquedaAmpliaFondo', '_tmdbRevisado',
     '_tmdbCompletoRevisado'];
   var MANUALES_MEMORIA = ['_portadaManual', '_fondoManual',
+    '_fondoDestacadaManual', '_fondoDetalleManual',
     '_logoManual', '_trailerManual'];
 
   // Entrada de memoria desde una ficha (del panel o publicada).
@@ -1813,6 +1841,16 @@
     if (ficha._fondoSinTextoTmdb || ficha.fondoSinTexto) {
       entrada.fondoSinTexto = true;
     }
+    // v48: fondos separados escogidos a mano, en memoria.
+    ['fondoDestacada', 'fondoDetalle'].forEach(function (campo) {
+      if (ficha[campo]) entrada[campo] = ficha[campo];
+      if (ficha['_' + campo + 'Manual'] || ficha[campo + 'Manual']) {
+        entrada['_' + campo + 'Manual'] = true;
+      }
+      if (ficha['_' + campo + 'SinTexto'] || ficha[campo + 'SinTexto']) {
+        entrada['_' + campo + 'SinTexto'] = true;
+      }
+    });
     if (ficha.logo) entrada.logo = ficha.logo;
     if (ficha.trailer) entrada.trailer = ficha.trailer;
     MANUALES_MEMORIA.forEach(function (k) {
@@ -1825,6 +1863,7 @@
         (ficha._tmdbCompletoRevisado && ficha._busquedaAmpliaLogo &&
          ficha._busquedaAmpliaFondo)) entrada.rev = Number(ficha.rev) >= 3 ? 3 : (Number(ficha.rev) >= 2 ? 2 : 1);
     var vale = entrada.tmdb_id || entrada.portada || entrada.fondo ||
+      entrada.fondoDestacada || entrada.fondoDetalle ||
       entrada.logo || entrada.trailer || entrada.rev ||
       MANUALES_MEMORIA.some(function (k) { return entrada[k]; });
     return vale ? entrada : null;
@@ -1862,7 +1901,9 @@
         tipo: nueva.tipo, titulo: nueva.titulo, anio: nueva.anio
       };
       ['tmdb_id', 'portada', '_portadaM3u', 'fondo', '_fondoM3u',
-       'fondoSinTexto', 'logo', 'trailer'].forEach(function (k) {
+       'fondoSinTexto', 'fondoDestacada', '_fondoDestacadaSinTexto',
+       'fondoDetalle', '_fondoDetalleSinTexto',
+       'logo', 'trailer'].forEach(function (k) {
         if (nueva[k]) limpia[k] = nueva[k];
       });
       MANUALES_MEMORIA.concat(MARCAS_MEMORIA).forEach(function (k) {
@@ -1904,6 +1945,18 @@
       salida.fondo = nueva.fondo;
       salida.fondoSinTexto = true;
     }
+    ['fondoDestacada', 'fondoDetalle'].forEach(function (campo) {
+      var manual = '_' + campo + 'Manual';
+      var sinTexto = '_' + campo + 'SinTexto';
+      if (nueva[manual] && nueva[campo]) {
+        salida[campo] = nueva[campo];
+        salida[manual] = true;
+        salida[sinTexto] = !!nueva[sinTexto];
+      } else if (!salida[campo] && nueva[campo]) {
+        salida[campo] = nueva[campo];
+        salida[sinTexto] = !!nueva[sinTexto];
+      }
+    });
     if (nueva._logoManual && nueva.logo) {
       salida.logo = nueva.logo;
       salida._logoManual = true;
@@ -2031,6 +2084,7 @@
       if (!e) return;
       var antes = JSON.stringify([ficha.tmdb_id, ficha.anio,
         ficha.portada, ficha._portadaM3u, ficha.fondo,
+        ficha.fondoDestacada, ficha.fondoDetalle,
         ficha._fondoM3u, ficha._fondoSinTextoTmdb, ficha.logo,
         ficha.trailer, ficha.rev]);
       if (!ficha.tmdb_id && e.tmdb_id) ficha.tmdb_id = e.tmdb_id;
@@ -2050,6 +2104,19 @@
           guardarRespaldoM3u(ficha, campo, respaldo, e[campo]);
         } else if (!ficha[campo] && e[campo]) {
           ficha[campo] = e[campo];
+        }
+      });
+      ['fondoDestacada', 'fondoDetalle'].forEach(function (campo) {
+        var manual = '_' + campo + 'Manual';
+        var sinTexto = '_' + campo + 'SinTexto';
+        if (ficha[manual]) return;
+        if (e[manual] && e[campo]) {
+          ficha[campo] = e[campo];
+          ficha[manual] = true;
+          ficha[sinTexto] = !!e[sinTexto];
+        } else if (!ficha[campo] && e[campo]) {
+          ficha[campo] = e[campo];
+          ficha[sinTexto] = !!e[sinTexto];
         }
       });
       if (e.fondoSinTexto && esImagenTMDb(e.fondo) &&
@@ -2085,7 +2152,8 @@
         if (!e.tmdb_id) ficha._sinCoincidencia = true;
       }
       if (JSON.stringify([ficha.tmdb_id, ficha.anio, ficha.portada,
-          ficha._portadaM3u, ficha.fondo, ficha._fondoM3u,
+          ficha._portadaM3u, ficha.fondo, ficha.fondoDestacada,
+          ficha.fondoDetalle, ficha._fondoM3u,
           ficha._fondoSinTextoTmdb, ficha.logo, ficha.trailer,
           ficha.rev]) !== antes) cambiadas++;
     });
@@ -2197,6 +2265,21 @@
       // v47: la app necesita saber que la portada fue escogida
       // a mano para que mande al fusionar duplicadas.
       portadaManual: !!f._portadaManual,
+      // v48: fondos separados escogidos a mano. Solo salen si
+      // Erick los escogió; si no, la app usa el fondo de siempre.
+      // El logo con nombre no se toca: va encima igual.
+      fondoDestacada: f._fondoDestacadaManual
+        ? (f.fondoDestacada || '') : '',
+      fondoDestacadaManual: !!f._fondoDestacadaManual &&
+        !!f.fondoDestacada,
+      fondoDestacadaSinTexto: !!f._fondoDestacadaManual &&
+        !!f._fondoDestacadaSinTexto,
+      fondoDetalle: f._fondoDetalleManual
+        ? (f.fondoDetalle || '') : '',
+      fondoDetalleManual: !!f._fondoDetalleManual &&
+        !!f.fondoDetalle,
+      fondoDetalleSinTexto: !!f._fondoDetalleManual &&
+        !!f._fondoDetalleSinTexto,
       // v31: marca compacta de búsqueda TMDb completa. El
       // automático de Supabase la usa para no repetir fichas
       // ya revisadas (aunque TMDb no tenga logo/tráiler).
@@ -3621,6 +3704,56 @@
     return lista;
   }
 
+  /*
+   * v48: TODOS los fondos (backdrops) de una película/serie para
+   * elegir a mano el de la destacada y el de Más información,
+   * separados de la portada normal. Sin duplicados: primero el
+   * que ya se ve, luego sin idioma (sin nombre impreso, para
+   * que el logo con nombre se vea encima igual), español,
+   * inglés y demás; dentro de cada idioma, mejor votación y
+   * resolución. Miniatura w500 y elegido w1280 (la app sube a
+   * original en destacada, como siempre).
+   */
+  function ordenarFondosTMDb(images, fondoActual) {
+    var backdrops = Array.isArray(images) ? images
+      : ((images && images.backdrops) || []);
+    var actual = String(fondoActual || '')
+      .match(/image\.tmdb\.org\/t\/p\/[^/]+(\/.+)$/i);
+    var rutaActual = actual ? actual[1] : '';
+    var vistas = {};
+    var lista = [];
+    backdrops.forEach(function (fondo) {
+      if (!fondo || !fondo.file_path || vistas[fondo.file_path]) return;
+      vistas[fondo.file_path] = true;
+      lista.push({
+        file_path: fondo.file_path,
+        url: 'https://image.tmdb.org/t/p/w1280' + fondo.file_path,
+        miniatura: 'https://image.tmdb.org/t/p/w500' + fondo.file_path,
+        idioma: fondo.iso_639_1 || '',
+        ancho: fondo.width || 0,
+        alto: fondo.height || 0,
+        voto: fondo.vote_average || 0,
+        votos: fondo.vote_count || 0,
+        actual: !!rutaActual && fondo.file_path === rutaActual
+      });
+    });
+    function puntajeFondo(idioma) {
+      if (!idioma) return 40;
+      if (idioma === 'es') return 30;
+      if (idioma === 'en') return 20;
+      return puntajeIdioma(idioma);
+    }
+    lista.sort(function (a, b) {
+      if (a.actual !== b.actual) return a.actual ? -1 : 1;
+      var idioma = puntajeFondo(b.idioma) - puntajeFondo(a.idioma);
+      if (idioma) return idioma;
+      if (b.voto !== a.voto) return b.voto - a.voto;
+      if (b.votos !== a.votos) return b.votos - a.votos;
+      return (b.ancho * b.alto) - (a.ancho * a.alto);
+    });
+    return lista;
+  }
+
   // Deja cualquier link de YouTube como https://www.youtube.com/watch?v=ID.
   // Devuelve '' si no se reconoce (para avisar en el editor manual).
   function normalizarTrailerYoutube(valor) {
@@ -3923,8 +4056,18 @@
       tendencia: tendencia > 0 && tendencia <= 999 ? tendencia : null,
       _tipoManual: !!f._tipoManual,
       _tipoExplicito: !!f._tipoExplicito,
-      _portadaManual: !!f._portadaManual,
+      _portadaManual: !!(f._portadaManual || f.portadaManual),
       _fondoManual: !!f._fondoManual,
+      fondoDestacada: sanitizarUrl(f.fondoDestacada),
+      _fondoDestacadaManual: !!(f._fondoDestacadaManual ||
+        f.fondoDestacadaManual),
+      _fondoDestacadaSinTexto: !!(f._fondoDestacadaSinTexto ||
+        f.fondoDestacadaSinTexto),
+      fondoDetalle: sanitizarUrl(f.fondoDetalle),
+      _fondoDetalleManual: !!(f._fondoDetalleManual ||
+        f.fondoDetalleManual),
+      _fondoDetalleSinTexto: !!(f._fondoDetalleSinTexto ||
+        f.fondoDetalleSinTexto),
       _logoManual: !!f._logoManual || !!sanitizarUrl(f.logo),
       _trailerManual: !!f._trailerManual || !!normalizarTrailerYoutube(f.trailer || ''),
       _fondoSinTextoTmdb: !!(f._fondoSinTextoTmdb || f.fondoSinTexto),
@@ -4504,13 +4647,20 @@
         if (limpia) {
           ['_sinopsisManual', '_destacadaManual',
            '_ordenDestacadaManual', '_tipoManual', '_tipoExplicito',
-           '_portadaManual', '_fondoManual', '_logoManual',
+           '_portadaManual', '_fondoManual', '_fondoDestacadaManual',
+           '_fondoDestacadaSinTexto', '_fondoDetalleManual',
+           '_fondoDetalleSinTexto', '_logoManual',
            '_trailerManual', '_fondoSinTextoTmdb'].forEach(function (k) {
             if (limpia[k]) variante[k] = limpia[k];
           });
           if (limpia.sinopsis && !variante.sinopsis) {
             variante.sinopsis = limpia.sinopsis;
           }
+          ['fondoDestacada', 'fondoDetalle'].forEach(function (campo) {
+            if (limpia[campo] && !variante[campo]) {
+              variante[campo] = limpia[campo];
+            }
+          });
         }
         limpia = variante;
       }
@@ -4765,6 +4915,7 @@
     elegirFondoTMDb: elegirFondoTMDb,
     elegirLogoTMDb: elegirLogoTMDb,
     ordenarPortadasTMDb: ordenarPortadasTMDb,
+    ordenarFondosTMDb: ordenarFondosTMDb,
     IDIOMAS_IMAGENES_TMDB: IDIOMAS_IMAGENES_TMDB,
     elegirTrailerTMDb: elegirTrailerTMDb,
     normalizarTrailerYoutube: normalizarTrailerYoutube,

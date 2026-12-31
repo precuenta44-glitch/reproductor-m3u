@@ -63,6 +63,10 @@
   var portadasFiltroIdioma = 'todos';
   var portadasVisibles = 60;
   var portadasToken = 0;
+  // v48: sin-texto pendiente del fondo recién escogido en la
+  // galería (null = no viene de la galería).
+  var fondoDestacadaSinTextoPendiente = null;
+  var fondoDetalleSinTextoPendiente = null;
 
   var CLAVES = {
     tmdb: 'panel-m3u.clave-tmdb',
@@ -1121,7 +1125,12 @@
     $('editor-tipo').value = ficha.tipo;
     $('editor-categoria').value = ficha.categoria || '';
     $('editor-portada').value = ficha.portada || '';
-    $('editor-fondo').value = ficha.fondo || '';
+    $('editor-fondo-destacada').value =
+      ficha._fondoDestacadaManual ? (ficha.fondoDestacada || '') : '';
+    $('editor-fondo-detalle').value =
+      ficha._fondoDetalleManual ? (ficha.fondoDetalle || '') : '';
+    fondoDestacadaSinTextoPendiente = null;
+    fondoDetalleSinTextoPendiente = null;
     $('editor-logo').value = ficha.logo || '';
     $('editor-trailer').value = ficha.trailer || '';
     $('editor-sinopsis').value = ficha.sinopsis || '';
@@ -1132,6 +1141,7 @@
     $('btn-portadas-tmdb-ficha').hidden = !ficha.tmdb_id;
     aviso('aviso-editor', '');
     pintarPortadaEditor(ficha.portada);
+    pintarImagenesSeparadas(ficha);
     pintarLogoEditor(ficha.logo);
     renderVersionesEditor(ficha);
     mostrarSeccion('corregir');
@@ -1181,6 +1191,35 @@
       $('editor-sin-logo').hidden = false;
       $('editor-sin-logo').textContent = 'Sin logo: no saldrá en destacadas.';
     }
+  }
+
+  // v48: vista previa de las tres imágenes separadas. Si no
+  // escogió fondo de destacada/detalle, se ve el de siempre.
+  // El logo con nombre no se toca.
+  function pintarImagenesSeparadas(ficha) {
+    if (!ficha) return;
+    var pares = [
+      ['img-portada-normal', ficha.portada || ficha.fondo || ''],
+      ['img-fondo-destacada',
+        (ficha._fondoDestacadaManual && ficha.fondoDestacada) ||
+        ficha.fondo || ficha.portada || ''],
+      ['img-fondo-detalle',
+        (ficha._fondoDetalleManual && ficha.fondoDetalle) ||
+        ficha.fondo || ficha.portada || '']
+    ];
+    pares.forEach(function (par) {
+      var img = $(par[0]);
+      if (!img) return;
+      if (par[1]) { img.src = par[1]; img.hidden = false; }
+      else { img.removeAttribute('src'); img.hidden = true; }
+    });
+    document.querySelectorAll('[data-usar-siempre]')
+      .forEach(function (boton) {
+        var uso = boton.getAttribute('data-usar-siempre');
+        boton.hidden = !(uso === 'destacada'
+          ? ficha._fondoDestacadaManual
+          : ficha._fondoDetalleManual);
+      });
   }
 
   function filaVersion(v, atributos) {
@@ -1264,10 +1303,15 @@
     }
     var tipoNuevo = $('editor-tipo').value;
     var portadaNueva = $('editor-portada').value.trim();
-    var fondoNuevo = $('editor-fondo').value.trim();
+    var fondoDestacadaNuevo =
+      $('editor-fondo-destacada').value.trim();
+    var fondoDetalleNuevo = $('editor-fondo-detalle').value.trim();
     var logoNuevo = $('editor-logo').value.trim();
     var camposUrl = [
-      [portadaNueva, 'portada'], [fondoNuevo, 'fondo'], [logoNuevo, 'logo']
+      [portadaNueva, 'portada'],
+      [fondoDestacadaNuevo, 'fondo de la destacada'],
+      [fondoDetalleNuevo, 'fondo de Más información'],
+      [logoNuevo, 'logo']
     ];
     for (var i = 0; i < camposUrl.length; i++) {
       if (camposUrl[i][0] && !A.sanitizarUrl(camposUrl[i][0])) {
@@ -1361,12 +1405,35 @@
         });
       }
     }
-    if (fondoNuevo !== (ficha.fondo || '')) {
-      ficha.fondo = fondoNuevo;
-      ficha._fondoManual = !!fondoNuevo;
-      ficha._fondoSinTextoTmdb = false;
-      ficha._sinFondoSinTextoTmdb = false;
-    }
+    // v48: cada fondo separado se guarda por su lado y se
+    // sincroniza a las duplicadas (mismo tipo+tmdb_id), igual
+    // que la portada en v47. Vacío = vuelve el de siempre.
+    [['fondoDestacada', fondoDestacadaNuevo,
+      fondoDestacadaSinTextoPendiente],
+     ['fondoDetalle', fondoDetalleNuevo,
+      fondoDetalleSinTextoPendiente]].forEach(function (par) {
+      var campo = par[0];
+      var nuevo = par[1];
+      var manual = '_' + campo + 'Manual';
+      var sinTexto = '_' + campo + 'SinTexto';
+      var actual = ficha[manual] ? (ficha[campo] || '') : '';
+      if (nuevo === actual) return;
+      ficha[campo] = nuevo;
+      ficha[manual] = !!nuevo;
+      ficha[sinTexto] = !!nuevo && par[2] === true;
+      if (ficha.tmdb_id) {
+        estado.fichas.forEach(function (otra) {
+          if (otra !== ficha && otra.tipo === ficha.tipo &&
+              otra.tmdb_id === ficha.tmdb_id) {
+            otra[campo] = nuevo;
+            otra[manual] = !!nuevo;
+            otra[sinTexto] = ficha[sinTexto];
+          }
+        });
+      }
+    });
+    fondoDestacadaSinTextoPendiente = null;
+    fondoDetalleSinTextoPendiente = null;
     if (logoNuevo !== (ficha.logo || '')) {
       ficha.logo = logoNuevo;
       ficha._logoManual = !!logoNuevo;
@@ -1415,6 +1482,7 @@
       }
       renderTodo();
       pintarPortadaEditor(ficha.portada);
+      pintarImagenesSeparadas(ficha);
       pintarLogoEditor(ficha.logo);
       renderVersionesEditor(ficha);
       aviso('aviso-editor',
@@ -3100,11 +3168,24 @@
     if (!codigo) return 'Sin idioma';
     return NOMBRES_IDIOMA_PORTADA[codigo] || codigo.toUpperCase();
   }
-  function rutaPortadaActual() {
+  function rutaImagenActual() {
     var ficha = buscarFicha(editorId);
-    var m = String((ficha && ficha.portada) || '')
+    var uso = portadasContexto && portadasContexto.uso;
+    var url = !ficha ? ''
+      : uso === 'destacada'
+        ? ((ficha._fondoDestacadaManual && ficha.fondoDestacada) ||
+           ficha.fondo || '')
+        : uso === 'detalle'
+          ? ((ficha._fondoDetalleManual && ficha.fondoDetalle) ||
+             ficha.fondo || '')
+          : (ficha.portada || '');
+    var m = String(url || '')
       .match(/image\.tmdb\.org\/t\/p\/[^/]+(\/.+)$/i);
     return m ? m[1] : '';
+  }
+  function sustantivoImagenes() {
+    return portadasContexto && portadasContexto.uso !== 'portada'
+      ? 'fondos' : 'portadas';
   }
   function pintarGaleriaPortadas() {
     var galeria = $('galeria-portadas-tmdb');
@@ -3125,7 +3206,7 @@
           (item.poster.idioma || 'sin-idioma') === portadasFiltroIdioma;
       });
     var visibles = filtradas.slice(0, portadasVisibles);
-    var rutaActual = rutaPortadaActual();
+    var rutaActual = rutaImagenActual();
     var opciones = '<option value="todos"' +
       (portadasFiltroIdioma === 'todos' ? ' selected' : '') +
       '>Todos los idiomas (' + portadasManuales.length + ')</option>' +
@@ -3137,15 +3218,21 @@
       }).join('');
     galeria.innerHTML =
       '<div class="galeria-portadas-cabecera"><div>' +
-      '<h4>Portadas de «' + esc(portadasContexto.titulo) + '»</h4>' +
-      '<p class="ayuda">' + portadasManuales.length +
-      ' portadas en TMDb. Toca la que quieras: se guarda sola y ' +
-      'se sube sola a tu app.</p></div>' +
+      '<h4>' + (sustantivoImagenes() === 'fondos'
+        ? 'Fondos' : 'Portadas') + ' de «' +
+      esc(portadasContexto.titulo) + '»</h4>' +
+      '<p class="ayuda">' + portadasManuales.length + ' ' +
+      sustantivoImagenes() +
+      ' en TMDb. Toca la que quieras: se guarda sola y ' +
+      'se sube sola a tu app. El logo con nombre queda encima igual.</p></div>' +
       '<label class="campo galeria-portadas-filtro"><span>Idioma</span>' +
       '<select id="filtro-idioma-portadas">' + opciones +
       '</select></label></div>' +
       (filtradas.length
-        ? '<div class="grilla-portadas-tmdb">' + visibles.map(function (item) {
+        ? '<div class="grilla-portadas-tmdb' +
+          (sustantivoImagenes() === 'fondos'
+            ? ' grilla-fondos-tmdb' : '') + '">' +
+          visibles.map(function (item) {
             var poster = item.poster;
             var elegida = !!rutaActual && poster.file_path === rutaActual;
             return '<button type="button" class="portada-tmdb' +
@@ -3160,13 +3247,14 @@
               '</span></button>';
           }).join('') + '</div>' +
           '<p class="conteo">Mostrando ' + visibles.length + ' de ' +
-          filtradas.length + ' portadas' +
+          filtradas.length + ' ' + sustantivoImagenes() + '' +
           (portadasFiltroIdioma === 'todos' ? '' : ' en este idioma') +
           '.</p>' +
           (filtradas.length > visibles.length
             ? '<button type="button" class="boton" data-ver-mas-portadas>' +
-              'Ver más portadas</button>' : '')
-        : '<p class="conteo">No hay portadas en este idioma.</p>');
+              'Ver más ' + sustantivoImagenes() + '</button>' : '')
+        : '<p class="conteo">No hay ' + sustantivoImagenes() +
+          ' en este idioma.</p>');
     galeria.hidden = false;
   }
   function cargarPortadasTmdb(contexto) {
@@ -3184,11 +3272,14 @@
     portadasFiltroIdioma = 'todos';
     portadasVisibles = 60;
     var galeria = $('galeria-portadas-tmdb');
-    galeria.innerHTML = '<p class="conteo">Buscando todas las portadas en TMDb…</p>';
+    var sustantivo = contexto.uso && contexto.uso !== 'portada'
+      ? 'fondos' : 'portadas';
+    galeria.innerHTML = '<p class="conteo">Buscando todos los ' +
+      sustantivo + ' en TMDb…</p>';
     galeria.hidden = false;
     aviso('aviso-editor',
-      'Buscando todas las portadas de «' + contexto.titulo + '» en TMDb…',
-      'info');
+      'Buscando todos los ' + sustantivo + ' de «' +
+      contexto.titulo + '» en TMDb…', 'info');
     var base = (contexto.tipo === 'serie' ? 'tv/' : 'movie/') +
       encodeURIComponent(contexto.tmdbId);
     // Sin language/include_image_language: TMDb devuelve los
@@ -3198,18 +3289,27 @@
         if (token !== portadasToken || editorId !== idEditor) return;
         var fichaActual = buscarFicha(editorId);
         if (!fichaActual) return;
-        portadasManuales = A.ordenarPortadasTMDb(
-          images, fichaActual.portada);
+        portadasManuales = contexto.uso === 'destacada'
+          ? A.ordenarFondosTMDb(images,
+              (fichaActual._fondoDestacadaManual &&
+               fichaActual.fondoDestacada) || fichaActual.fondo)
+          : contexto.uso === 'detalle'
+            ? A.ordenarFondosTMDb(images,
+                (fichaActual._fondoDetalleManual &&
+                 fichaActual.fondoDetalle) || fichaActual.fondo)
+            : A.ordenarPortadasTMDb(images, fichaActual.portada);
         if (!portadasManuales.length) {
-          galeria.innerHTML = '<p class="conteo">TMDb no tiene portadas ' +
-            'para «' + esc(contexto.titulo) + '».</p>';
+          galeria.innerHTML = '<p class="conteo">TMDb no tiene ' +
+            sustantivo + ' para «' + esc(contexto.titulo) + '».</p>';
           aviso('aviso-editor',
-            'TMDb no tiene portadas para esta película o serie.', 'error');
+            'TMDb no tiene ' + sustantivo +
+            ' para esta película o serie.', 'error');
           return;
         }
         pintarGaleriaPortadas();
         aviso('aviso-editor',
-          portadasManuales.length + ' portadas encontradas. ' +
+          portadasManuales.length + ' ' + sustantivo +
+          ' encontrados. ' +
           'Toca la que quieras y se guarda y se sube sola a tu app.',
           'ok');
         galeria.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -3223,21 +3323,32 @@
       });
   }
   function verPortadasDeEstaFicha() {
+    verImagenesDeEstaFicha('portada');
+  }
+  function verImagenesDeEstaFicha(uso) {
     var ficha = buscarFicha(editorId);
-    if (!ficha || !ficha.tmdb_id) return;
+    if (!ficha) return;
+    if (!ficha.tmdb_id) {
+      aviso('aviso-editor',
+        'Primero toca Buscar en TMDb y elige la correcta; ' +
+        'después podrás escoger cada imagen por separado.', 'info');
+      return;
+    }
     cargarPortadasTmdb({
       tipo: ficha.tipo,
       tmdbId: ficha.tmdb_id,
-      titulo: ficha.titulo || 'esta película'
+      titulo: ficha.titulo || 'esta película',
+      uso: uso || 'portada'
     });
   }
-  function verPortadasResultado(indice) {
+  function verPortadasResultado(indice, uso) {
     var resultado = resultadosManuales[indice];
     if (!resultado || !resultado.id) return;
     cargarPortadasTmdb({
       tipo: $('editor-tipo').value,
       tmdbId: resultado.id,
-      titulo: resultado.title || resultado.name || 'esta película'
+      titulo: resultado.title || resultado.name || 'esta película',
+      uso: uso || 'portada'
     });
   }
   function elegirPortadaTmdb(indice) {
@@ -3246,18 +3357,33 @@
     if (!ficha || !poster || !portadasContexto) return;
     clearTimeout(correccionAutoTemporizador);
     // Queda como corrección manual: el automático y el servidor
-    // nunca pisan la portada que Erick escogió.
+    // nunca pisan la imagen que Erick escogió. El logo con
+    // nombre no se toca.
     ficha.tmdb_id = portadasContexto.tmdbId;
     ficha._sinCoincidencia = false;
     delete ficha._sinCoincidenciaEn;
-    ficha._portadaManual = true;
-    $('editor-portada').value = poster.url;
-    pintarPortadaEditor(poster.url);
+    var uso = portadasContexto.uso || 'portada';
+    var nombre = 'Portada elegida';
+    if (uso === 'destacada') {
+      $('editor-fondo-destacada').value = poster.url;
+      fondoDestacadaSinTextoPendiente = !poster.idioma;
+      nombre = 'Fondo de la destacada elegido';
+    } else if (uso === 'detalle') {
+      $('editor-fondo-detalle').value = poster.url;
+      fondoDetalleSinTextoPendiente = !poster.idioma;
+      nombre = 'Fondo de Más información elegido';
+    } else {
+      ficha._portadaManual = true;
+      $('editor-portada').value = poster.url;
+      pintarPortadaEditor(poster.url);
+    }
     aviso('aviso-editor',
-      'Portada elegida. Guardando y subiendo a tu app solo…', 'info');
+      nombre + '. Guardando y subiendo a tu app solo…', 'info');
     guardarFichaEditor().then(function () {
-      $('btn-portadas-tmdb-ficha').hidden = !buscarFicha(editorId) ||
-        !buscarFicha(editorId).tmdb_id;
+      var actual = buscarFicha(editorId);
+      $('btn-portadas-tmdb-ficha').hidden = !actual ||
+        !actual.tmdb_id;
+      if (actual) pintarImagenesSeparadas(actual);
       pintarGaleriaPortadas();
     });
   }
@@ -3299,7 +3425,11 @@
           '<span><span class="titulo">' + esc(titulo) + ' (' + anio + ')</span>' +
           '<span class="meta">' + esc((r.overview || 'Sin sinopsis.').slice(0, 140)) + '</span></span></button>' +
           '<button type="button" class="boton chico" data-portadas-resultado="' + i + '">' +
-          icono('imagen') + 'Ver todas las portadas</button></div>';
+          icono('imagen') + 'Ver todas las portadas</button>' +
+          '<button type="button" class="boton chico" data-fondos-resultado="' + i + '|destacada">' +
+          icono('imagen') + 'Fondos de la destacada</button>' +
+          '<button type="button" class="boton chico" data-fondos-resultado="' + i + '|detalle">' +
+          icono('imagen') + 'Fondos de Más información</button></div>';
       }).join('');
       aviso('aviso-editor', 'Toca el resultado correcto para aplicar sus datos, o «Ver todas las portadas» para escoger entre todos los carteles de TMDb.', 'info');
     }).catch(function (error) {
@@ -3332,12 +3462,12 @@
       aplicarDatosTmdb(ficha, datosCompletos, { manual: true });
       // Reflejar en el editor sin pisar el título que Erick escribió.
       $('editor-portada').value = ficha.portada || '';
-      $('editor-fondo').value = ficha.fondo || '';
       $('editor-logo').value = ficha.logo || '';
       $('editor-trailer').value = ficha.trailer || '';
       $('editor-sinopsis').value = ficha.sinopsis || '';
       if (ficha.anio) $('editor-anio').value = ficha.anio;
       pintarPortadaEditor(ficha.portada);
+      pintarImagenesSeparadas(ficha);
       pintarLogoEditor(ficha.logo);
       $('btn-portadas-tmdb-ficha').hidden = !ficha.tmdb_id;
       marcarCambioCatalogo();
@@ -5464,7 +5594,8 @@
     // categoría, sinopsis o destacada guarda solo (espera a que
     // deje de escribir) y se sube solo a la app.
     ['editor-titulo', 'editor-anio', 'editor-categoria',
-     'editor-portada', 'editor-fondo', 'editor-logo',
+     'editor-portada', 'editor-fondo-destacada',
+     'editor-fondo-detalle', 'editor-logo',
      'editor-trailer', 'editor-sinopsis'].forEach(function (id) {
       $(id).addEventListener('input', programarGuardadoCorreccion);
     });
@@ -5479,6 +5610,34 @@
     });
     $('editor-portada').addEventListener('input', function () {
       pintarPortadaEditor($('editor-portada').value.trim());
+    });
+    $('editor-fondo-destacada').addEventListener('input', function () {
+      fondoDestacadaSinTextoPendiente = null;
+    });
+    $('editor-fondo-detalle').addEventListener('input', function () {
+      fondoDetalleSinTextoPendiente = null;
+    });
+    $('editor-contenido').addEventListener('click', function (evento) {
+      var ver = evento.target.closest('button[data-ver-imagenes]');
+      if (ver) {
+        verImagenesDeEstaFicha(ver.getAttribute('data-ver-imagenes'));
+        return;
+      }
+      var siempre = evento.target.closest('button[data-usar-siempre]');
+      if (siempre) {
+        var uso = siempre.getAttribute('data-usar-siempre');
+        if (uso === 'destacada') {
+          $('editor-fondo-destacada').value = '';
+          fondoDestacadaSinTextoPendiente = null;
+        } else {
+          $('editor-fondo-detalle').value = '';
+          fondoDetalleSinTextoPendiente = null;
+        }
+        aviso('aviso-editor',
+          'Vuelve el fondo de siempre. Guardando y subiendo solo…',
+          'info');
+        guardarFichaEditor();
+      }
     });
     $('editor-logo').addEventListener('input', function () {
       pintarLogoEditor($('editor-logo').value.trim());
@@ -5502,6 +5661,14 @@
       if (botonPortadas) {
         verPortadasResultado(parseInt(
           botonPortadas.getAttribute('data-portadas-resultado'), 10));
+        return;
+      }
+      var botonFondos = evento.target.closest(
+        'button[data-fondos-resultado]');
+      if (botonFondos) {
+        var partes = botonFondos.getAttribute(
+          'data-fondos-resultado').split('|');
+        verPortadasResultado(parseInt(partes[0], 10), partes[1]);
         return;
       }
       var boton = evento.target.closest('button[data-resultado]');

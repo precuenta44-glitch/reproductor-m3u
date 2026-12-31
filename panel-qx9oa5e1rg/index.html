@@ -6,7 +6,7 @@
 <title>Razer Max — Panel de mi catálogo</title>
 <meta name="description" content="Panel privado de Razer Max para importar, ordenar y publicar el catálogo.">
 <meta name="theme-color" content="#000000">
-<link rel="stylesheet" href="styles.css?v=47">
+<link rel="stylesheet" href="styles.css?v=48">
 </head>
 <body>
 
@@ -41,7 +41,7 @@
 <header class="cabecera">
   <div class="contenedor">
     <div class="marca">
-      <img class="logo-r" src="logo.png?v=47" alt="" aria-hidden="true">
+      <img class="logo-r" src="logo.png?v=48" alt="" aria-hidden="true">
       <div class="marca-texto">
         <h1>RAZER MAX</h1>
         <p class="marca-sub">Mi panel · simple y en orden</p>
@@ -245,8 +245,12 @@
               <input type="url" id="editor-portada" placeholder="Link de la portada" autocomplete="off">
             </label>
             <label class="campo">
-              <span>Fondo sin nombre</span>
-              <input type="url" id="editor-fondo" placeholder="Link del fondo sin texto" autocomplete="off">
+              <span>Fondo de la destacada</span>
+              <input type="url" id="editor-fondo-destacada" placeholder="Vacío = el fondo de siempre" autocomplete="off">
+            </label>
+            <label class="campo">
+              <span>Fondo de Más información</span>
+              <input type="url" id="editor-fondo-detalle" placeholder="Vacío = el fondo de siempre" autocomplete="off">
             </label>
             <label class="campo">
               <span>Logo del título</span>
@@ -276,10 +280,37 @@
       </div>
 
       <div class="bloque">
+        <h3>Imágenes separadas</h3>
+        <p class="ayuda">Escoge cada una por separado. La que toques <strong>se guarda sola y se sube sola a tu app</strong>. El logo con nombre queda encima igual, sin cambiar.</p>
+        <div class="imagenes-separadas">
+          <div class="imagen-separada">
+            <img id="img-portada-normal" alt="Portada normal actual">
+            <h4>Portada normal (Buscar y tarjetas)</h4>
+            <p class="ayuda">La que se ve en Buscar, Películas, Series y Top 10.</p>
+            <button type="button" class="boton" data-ver-imagenes="portada">Ver todas las portadas</button>
+          </div>
+          <div class="imagen-separada">
+            <img id="img-fondo-destacada" alt="Fondo de la destacada actual">
+            <h4>Fondo de la destacada</h4>
+            <p class="ayuda">La imagen grande de Inicio, con el logo con nombre encima.</p>
+            <button type="button" class="boton" data-ver-imagenes="destacada">Ver todos los fondos</button>
+            <button type="button" class="boton" data-usar-siempre="destacada" hidden>Usar el de siempre</button>
+          </div>
+          <div class="imagen-separada">
+            <img id="img-fondo-detalle" alt="Fondo de Más información actual">
+            <h4>Fondo de Más información</h4>
+            <p class="ayuda">La imagen grande al abrir la película, con el logo con nombre encima.</p>
+            <button type="button" class="boton" data-ver-imagenes="detalle">Ver todos los fondos</button>
+            <button type="button" class="boton" data-usar-siempre="detalle" hidden>Usar el de siempre</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="bloque">
         <div class="bloque-cabecera">
           <div>
             <h3>Buscar la correcta en TMDb</h3>
-            <p class="ayuda">Toca Buscar y elige la que sea igual a esta. Para cambiar solo la portada, toca <strong>Ver todas las portadas</strong> y escoge entre todas las de TMDb.</p>
+            <p class="ayuda">Toca Buscar y elige la que sea igual a esta. Para cambiar solo una imagen, usa <strong>Imágenes separadas</strong> de arriba y escoge entre todas las de TMDb.</p>
           </div>
           <div class="fila-botones">
             <button type="button" class="boton" id="btn-portadas-tmdb-ficha" hidden>
@@ -562,12 +593,12 @@
   </section>
 
   <footer class="pie">
-    <p>Razer Max · Panel privado de Erick · v47</p>
+    <p>Razer Max · Panel privado de Erick · v48</p>
   </footer>
 </main>
 
-<script src="agrupador.js?v=47"></script>
-<script src="config.js?v=47"></script>
-<script src="panel.js?v=47"></script>
+<script src="agrupador.js?v=48"></script>
+<script src="config.js?v=48"></script>
+<script src="panel.js?v=48"></script>
 </body>
 </html>

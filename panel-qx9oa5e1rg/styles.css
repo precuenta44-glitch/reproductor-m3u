@@ -727,3 +727,14 @@ body{overscroll-behavior-y:none}
   .grilla-portadas-tmdb{grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:10px}
   .resultado-tmdb-principal img{width:44px;height:66px;flex-basis:44px}
 }
+/* v48: imágenes separadas en Corregir */
+.imagenes-separadas{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin-top:14px}
+.imagen-separada{border:1px solid var(--borde);border-radius:16px;padding:12px;background:rgba(0,0,0,.25)}
+.imagen-separada img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:11px;background:#000}
+.imagen-separada img[src=""]{visibility:hidden}
+.imagen-separada h4{margin:10px 0 4px;font-size:1rem}
+.imagen-separada .ayuda{margin:0 0 10px}
+.imagen-separada .boton{margin:0 6px 6px 0}
+.grilla-fondos-tmdb{grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
+.grilla-fondos-tmdb .portada-tmdb img{aspect-ratio:16/9}
+@media (max-width:640px){.grilla-fondos-tmdb{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}}
