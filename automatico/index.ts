@@ -1661,6 +1661,322 @@ async function tmdbPedir(body: any): Promise<Response> {
   return json({ ok: true, version: 41, datos });
 }
 
+// ---------- v14.8 error 5: salud de enlaces ----------
+// Películas visibles cuyo servidor está caído no reproducen.
+// El cron (solo cuando no hay trabajo de portadas) revisa los
+// enlaces por tandas suaves: 120 cada 25 min como mucho, 4 a
+// la vez, timeout 6 s, HEAD y solo si hace falta GET de 1 byte.
+// Nada se oculta por un fallo temporal: un 404/410 necesita 2
+// confirmaciones separadas y un fallo de red/servidor necesita
+// 3; 401/403/429 no cuentan (puede ser anti-bot y en el
+// celular sí reproducir). Lo confirmado muerto va a
+// salud-enlaces.json en el repo del catálogo (hashes del
+// enlace, sin credenciales) y la app oculta solo esa versión;
+// si otra versión está viva la película se queda. Los muertos
+// se re-revisan en cada tanda: si reviven, salen de la lista y
+// reaparecen solos. El estado vive en la fila oculta id=7 (la
+// lectura pública sigue solo id=1 e id=4); el catálogo y las
+// correcciones manuales del panel no se tocan. Cuota: el
+// catálogo se lee del CDN gratis, no de Supabase.
+// SALUD PURA INICIO (sin tipos: las pruebas lo extraen tal cual)
+function hashEnlaceSalud(link) {
+  const t = String(link || "").trim();
+  let h1 = 0x811c9dc5, h2 = 5381;
+  for (let i = 0; i < t.length; i++) {
+    const c = t.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = (Math.imul(h2, 33) ^ c) >>> 0;
+  }
+  return h1.toString(16) + "-" + h2.toString(16) + "-" + t.length;
+}
+function hostEnlaceSalud(link) {
+  const m = String(link || "").trim()
+    .match(/^[a-z][a-z0-9+.-]*:\/\/([^/?#]+)/i);
+  return m ? m[1].toLowerCase() : "";
+}
+function clasificarSalud(status) {
+  if (status >= 200 && status < 400) return "vivo";
+  if (status === 404 || status === 410) return "duro";
+  if (status === 401 || status === 403 || status === 429) {
+    return "neutro";
+  }
+  return "blando"; // red, timeout o 5xx: puede ser temporal
+}
+const SALUD_SEPARACION_MS = 15 * 60 * 1000;
+function registrarResultadoSalud(estado, hash, host, resultado, ahora) {
+  estado.sospechosos = estado.sospechosos || {};
+  estado.muertos = estado.muertos || {};
+  if (resultado === "vivo") {
+    let cambio = false;
+    if (estado.muertos[hash]) { delete estado.muertos[hash]; cambio = true; }
+    if (estado.sospechosos[hash]) delete estado.sospechosos[hash];
+    return cambio;
+  }
+  if (resultado === "neutro" || estado.muertos[hash]) return false;
+  const s = estado.sospechosos[hash]
+    || { fallos: 0, duros: 0, ultimo: 0, host: host };
+  // Confirmaciones separadas: dos fallos seguidos en la misma
+  // tanda cuentan como uno (fallo temporal no oculta nada).
+  if (s.ultimo && ahora - s.ultimo < SALUD_SEPARACION_MS) return false;
+  s.fallos++;
+  if (resultado === "duro") s.duros++;
+  s.ultimo = ahora;
+  s.host = host;
+  estado.sospechosos[hash] = s;
+  if (s.duros >= 2 || s.fallos >= 3) {
+    estado.muertos[hash] = { desde: ahora, host: host };
+    delete estado.sospechosos[hash];
+    return true;
+  }
+  return false;
+}
+function registrarLoteHostSalud(estado, host, vivos, blandos, total, ahora) {
+  estado.hosts = estado.hosts || {};
+  const h = estado.hosts[host]
+    || { lotesMalos: 0, ultimo: 0, muertoDesde: 0 };
+  if (vivos > 0) {
+    const cambio = !!h.muertoDesde;
+    h.lotesMalos = 0;
+    h.muertoDesde = 0;
+    h.ultimo = ahora;
+    estado.hosts[host] = h;
+    return cambio;
+  }
+  if (total >= 5 && blandos >= 5
+      && (!h.ultimo || ahora - h.ultimo >= SALUD_SEPARACION_MS)) {
+    h.lotesMalos++;
+    h.ultimo = ahora;
+    estado.hosts[host] = h;
+    if (h.lotesMalos >= 2 && !h.muertoDesde) {
+      h.muertoDesde = ahora;
+      return true;
+    }
+    return false;
+  }
+  estado.hosts[host] = h;
+  return false;
+}
+// SALUD PURA FIN
+const ID_SALUD = 7;
+const SALUD_TANDA = 120;
+const SALUD_CONCURRENCIA = 4;
+const SALUD_TIMEOUT_MS = 6000;
+const SALUD_CADA_MS = 25 * 60 * 1000;
+const SALUD_RECHEQUEO_MAX = 40;
+
+async function probarEnlaceSalud(link: string): Promise<string> {
+  const intentar = async (metodo: string): Promise<number> => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), SALUD_TIMEOUT_MS);
+    try {
+      const r = await fetch(link, {
+        method: metodo,
+        redirect: "follow",
+        signal: ctrl.signal,
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Linux; Android 13) RazerMax/14.8",
+          "Accept": "*/*",
+          ...(metodo === "GET" ? { "Range": "bytes=0-0" } : {}),
+        },
+      });
+      try { await r.body?.cancel(); } catch (_e) { /* ok */ }
+      return r.status;
+    } catch (_e) {
+      return 0;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  let status = await intentar("HEAD");
+  // HEAD no siempre vale (403/405/501) o la red falló: un GET
+  // de 1 byte confirma sin bajar la película.
+  if (status === 0 || status === 403 || status === 405
+      || status === 501) {
+    status = await intentar("GET");
+  }
+  return clasificarSalud(status);
+}
+
+async function enlacesDelCatalogoCdn(
+  hashCatalogo: string,
+): Promise<Map<string, { link: string; host: string }> | null> {
+  try {
+    const r = await fetch(
+      "https://precuenta44-glitch.github.io/reproductor-m3u/" +
+        "catalogo.json.gz?v=" + encodeURIComponent(hashCatalogo || ""));
+    if (!r.ok || !r.body) return null;
+    const DS = (globalThis as any).DecompressionStream;
+    const texto = await new Response(
+      r.body.pipeThrough(new DS("gzip"))).text();
+    const catalogo = JSON.parse(texto);
+    const mapa = new Map<string, { link: string; host: string }>();
+    const agregar = (v: any) => {
+      if (!v || !v.link) return;
+      const link = String(v.link).trim();
+      if (!/^https?:\/\//i.test(link)) return;
+      const hash = hashEnlaceSalud(link);
+      if (!mapa.has(hash)) {
+        mapa.set(hash, { link, host: hostEnlaceSalud(link) });
+      }
+    };
+    for (const f of catalogo.fichas || []) {
+      for (const v of f.versiones || []) agregar(v);
+      for (const t of f.temporadas || []) {
+        for (const e of t.episodios || []) {
+          for (const v of e.versiones || []) agregar(v);
+        }
+      }
+    }
+    return mapa.size ? mapa : null;
+  } catch (_e) {
+    return null;
+  }
+}
+
+async function revisarSaludEnlaces(
+  hashCatalogo: string,
+): Promise<Record<string, unknown> | null> {
+  const filas = await rest("catalogo?id=eq." + ID_SALUD + "&select=datos")
+    .catch(() => null);
+  const estado: any = (filas && filas[0] && filas[0].datos) || {};
+  const ahora = Date.now();
+  if (estado.ultima && ahora - estado.ultima < SALUD_CADA_MS) {
+    return null; // tanda reciente: no martillar servidores
+  }
+  // Reclamo de la tanda antes de probar: si la función se corta,
+  // la próxima espera igual y no se duplican chequeos.
+  estado.ultima = ahora;
+  estado.sospechosos = estado.sospechosos || {};
+  estado.muertos = estado.muertos || {};
+  estado.hosts = estado.hosts || {};
+  estado.actualizado = new Date(ahora).toISOString();
+  await guardarCatalogo(ID_SALUD, estado);
+
+  const mapa = await enlacesDelCatalogoCdn(hashCatalogo);
+  if (!mapa) return { salud: "sin-catalogo-cdn" };
+  if (estado.catalogoHash !== hashCatalogo) {
+    estado.catalogoHash = hashCatalogo;
+    estado.cursor = 0;
+    estado.cicloInicio = ahora;
+    estado.revisadosCiclo = 0;
+  }
+  // Corrección manual en el panel = enlace nuevo: el hash viejo
+  // ya no está en el catálogo y sale de sospechosos/muertos.
+  let cambioPublicable = false;
+  for (const hash of Object.keys(estado.muertos)) {
+    if (!mapa.has(hash)) {
+      delete estado.muertos[hash];
+      cambioPublicable = true;
+    }
+  }
+  for (const hash of Object.keys(estado.sospechosos)) {
+    if (!mapa.has(hash)) delete estado.sospechosos[hash];
+  }
+
+  const hashes = [...mapa.keys()].sort();
+  const elegidos: string[] = [];
+  const yaElegido = new Set<string>();
+  const elegir = (hash: string) => {
+    if (!yaElegido.has(hash) && mapa.has(hash)
+        && elegidos.length < SALUD_TANDA) {
+      yaElegido.add(hash);
+      elegidos.push(hash);
+    }
+  };
+  // 1) Re-revisar muertos y sospechosos: reviven solos.
+  for (const hash of Object.keys(estado.muertos)) {
+    if (elegidos.length >= SALUD_RECHEQUEO_MAX) break;
+    elegir(hash);
+  }
+  for (const hash of Object.keys(estado.sospechosos)) {
+    if (elegidos.length >= SALUD_RECHEQUEO_MAX) break;
+    elegir(hash);
+  }
+  // 2) Host caído entero: solo 3 muestras para ver si revivió.
+  for (const [host, h] of Object.entries<any>(estado.hosts)) {
+    if (!h.muertoDesde) continue;
+    let muestras = 0;
+    for (const hash of hashes) {
+      if (muestras >= 3) break;
+      if (mapa.get(hash)!.host === host) { elegir(hash); muestras++; }
+    }
+  }
+  // 3) Cursor sobre el resto, en orden de hash (reparte hosts).
+  let cursor = Number(estado.cursor) || 0;
+  let vueltas = 0;
+  while (elegidos.length < SALUD_TANDA && vueltas < hashes.length) {
+    const hash = hashes[cursor % hashes.length];
+    cursor++;
+    vueltas++;
+    elegir(hash);
+  }
+  estado.cursor = cursor % hashes.length;
+  if (vueltas >= hashes.length) {
+    estado.cicloInicio = ahora;
+    estado.revisadosCiclo = 0;
+  }
+
+  const loteHost = new Map<string, { vivos: number; blandos: number; total: number }>();
+  let siguiente = 0;
+  let vivos = 0;
+  const hilo = async (): Promise<void> => {
+    while (siguiente < elegidos.length) {
+      const hash = elegidos[siguiente++];
+      const { link, host } = mapa.get(hash)!;
+      const resultado = await probarEnlaceSalud(link);
+      if (resultado === "vivo") vivos++;
+      const lote = loteHost.get(host)
+        || { vivos: 0, blandos: 0, total: 0 };
+      lote.total++;
+      if (resultado === "vivo") lote.vivos++;
+      if (resultado === "blando") lote.blandos++;
+      loteHost.set(host, lote);
+      if (registrarResultadoSalud(estado, hash, host, resultado, ahora)) {
+        cambioPublicable = true;
+      }
+    }
+  };
+  await Promise.all(Array.from(
+    { length: Math.min(SALUD_CONCURRENCIA, elegidos.length) },
+    () => hilo()));
+  for (const [host, lote] of loteHost) {
+    if (registrarLoteHostSalud(
+      estado, host, lote.vivos, lote.blandos, lote.total, ahora)) {
+      cambioPublicable = true;
+    }
+  }
+  estado.revisadosCiclo = (Number(estado.revisadosCiclo) || 0)
+    + elegidos.length;
+  estado.totalEnlaces = hashes.length;
+
+  const hostsMuertos = Object.entries<any>(estado.hosts)
+    .filter(([_h, v]) => v.muertoDesde).map(([h]) => h);
+  if ((cambioPublicable || !estado.publicadoEn) && GITHUB_TOKEN) {
+    const archivo = {
+      version: 1,
+      actualizado: new Date(ahora).toISOString(),
+      muertos: Object.keys(estado.muertos).sort(),
+      hostsMuertos: hostsMuertos.sort(),
+    };
+    const ok = await publicarGithub(
+      "salud-enlaces.json",
+      new TextEncoder().encode(JSON.stringify(archivo)));
+    if (ok) estado.publicadoEn = ahora;
+  }
+  estado.actualizado = new Date().toISOString();
+  await guardarCatalogo(ID_SALUD, estado);
+  return {
+    revisados: elegidos.length,
+    vivos,
+    muertos: Object.keys(estado.muertos).length,
+    sospechosos: Object.keys(estado.sospechosos).length,
+    hostsMuertos: hostsMuertos.length,
+    totalEnlaces: hashes.length,
+    revisadosCiclo: estado.revisadosCiclo,
+  };
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: CORS });
@@ -1768,7 +2084,11 @@ Deno.serve(async (req: Request) => {
         return json({ sinTrabajo: true, cdn });
       }
     }
-    return json({ sinTrabajo: true });
+    // v14.8 error 5: sin trabajo de portadas, tanda suave de
+    // salud de enlaces (ella misma se limita a cada 25 min).
+    const salud = await revisarSaludEnlaces(publicado.hash)
+      .catch(() => null);
+    return json({ sinTrabajo: true, salud });
   }
 
   if (!(await claveTmdbEfectiva())) {
