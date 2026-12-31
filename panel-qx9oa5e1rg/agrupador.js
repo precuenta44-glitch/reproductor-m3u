@@ -1566,7 +1566,7 @@
     var resto = m % 60;
     return h + ' h' + (resto ? ' ' + resto + ' min' : '');
   }
-  // v35: tiempo de subir/publicar en tiempo real. Con los bytes
+  // v36: tiempo de subir/publicar en tiempo real. Con los bytes
   // ya subidos y el tiempo transcurrido se calcula la velocidad
   // y cuánto falta; se reserva un poco para verificar al final.
   // Si todavía no hay datos suficientes, devuelve null y el
@@ -1883,8 +1883,25 @@
 
   // Firma corta y estable de las fichas publicables (sin fecha):
   // cambia solo si cambia algún dato que ve la app.
+  // v36: firma estable. Supabase (jsonb) reordena las claves al
+  // guardar; con JSON.stringify directo la firma del panel no
+  // calzaba con la del servidor y salía error 409 al finalizar.
+  // Se firma el contenido con claves ordenadas siempre igual.
+  function textoEstable(valor) {
+    if (valor === null || typeof valor !== 'object') {
+      return JSON.stringify(valor === undefined ? null : valor);
+    }
+    if (Array.isArray(valor)) {
+      return '[' + valor.map(textoEstable).join(',') + ']';
+    }
+    return '{' + Object.keys(valor).sort()
+      .filter(function (k) { return valor[k] !== undefined; })
+      .map(function (k) {
+        return JSON.stringify(k) + ':' + textoEstable(valor[k]);
+      }).join(',') + '}';
+  }
   function firmaCatalogo(fichas) {
-    var texto = JSON.stringify(fichas || []);
+    var texto = textoEstable(fichas || []);
     var h1 = 0x811c9dc5;
     var h2 = 0x01000193;
     for (var i = 0; i < texto.length; i++) {
@@ -1952,7 +1969,7 @@
     };
   }
 
-  // v35: publicar por partes chicas. Subir los ~9,9 MB de una
+  // v36: publicar por partes chicas. Subir los ~9,9 MB de una
   // sola vez con la clave anon pasaba el tiempo límite de
   // Supabase y salía error 500 (el automático sí puede porque
   // usa service_role). Cada parte pesa poco, se reintenta sola
@@ -2831,8 +2848,14 @@
       mensaje = 'No publiqué un catálogo incompleto: hay fichas sin link.';
     } else if (codigo === 'sin-catalogo') {
       mensaje = 'No hay fichas con link para publicar. Importa tu lista en la sección 1.';
+    } else if (codigo === 'faltan-partes' ||
+        codigo === 'parte-no-calza' ||
+        codigo === 'catalogo-no-calza') {
+      mensaje = 'Supabase no armó el catálogo completo' +
+        sufijoEstado + '. No publiqué incompleto: tu app sigue ' +
+        'con lo anterior. Toca Publicar otra vez.';
     } else if (codigo === 'funcion-vieja') {
-      mensaje = 'Falta actualizar la función de Supabase a la v35 ' +
+      mensaje = 'Falta actualizar la función de Supabase a la v36 ' +
         'para publicar por partes. No publiqué incompleto.';
     } else if (codigo === 'conexion-invalida') {
       mensaje = 'La conexión de Supabase no está bien puesta en la sección 6.';

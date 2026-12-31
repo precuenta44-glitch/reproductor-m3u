@@ -656,7 +656,7 @@ img{max-width:100%}
 }
 .dato>span{min-width:0}
 
-/* v35: cuánto demora subir/publicar, en tiempo real */
+/* v36: cuánto demora subir/publicar, en tiempo real */
 .publicar-progreso{margin:-8px 0 22px;padding:16px 18px;border:1px solid var(--borde-verde);border-radius:18px;background:rgba(13,43,26,.55)}
 .publicar-progreso .conteo{margin:9px 0 0;color:#dcffe8}
 .publicar-progreso #publicar-progreso-texto{font-weight:850;color:#fff}

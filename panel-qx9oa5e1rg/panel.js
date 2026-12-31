@@ -3344,10 +3344,14 @@
       });
   }
 
-  // v35: cuánto demora subir/publicar, en tiempo real. La barra
+  // v36: cuánto demora subir/publicar, en tiempo real. La barra
   // se repinta cada 250 ms con % , MB, tiempo que lleva, cuánto
   // falta y total estimado según la velocidad real de subida.
   var progresoPublicar = null;
+  // v36: si la publicación del panel falló, el 100% del
+  // automático NO debe decir que todo quedó publicado: ese
+  // 100% es del catálogo anterior y los cambios siguen fuera.
+  var cambiosSinPublicar = false;
   function bytesTexto(texto) {
     if (typeof TextEncoder !== 'undefined') {
       return new TextEncoder().encode(texto).length;
@@ -3506,6 +3510,10 @@
                    respuesta.status === 403) ? 'sin-permiso' : 'http',
               'Supabase', respuesta.status);
             eHttp.detalle = detalle.slice(0, 200);
+            if (datosRespuesta && datosRespuesta.codigo) {
+              eHttp.codigo = datosRespuesta.codigo;
+              eHttp.respuesta = datosRespuesta;
+            }
             throw eHttp;
           }
           if (alProgreso) alProgreso(bytesTexto(cuerpo));
@@ -3539,6 +3547,10 @@
               ? 'sin-permiso' : 'http',
           'Supabase', xhr.status);
         eHttp.detalle = detalle.slice(0, 200);
+        if (datosRespuesta && datosRespuesta.codigo) {
+          eHttp.codigo = datosRespuesta.codigo;
+          eHttp.respuesta = datosRespuesta;
+        }
         reject(eHttp);
       };
       xhr.onerror = function () {
@@ -3644,7 +3656,7 @@
     var boton = $('btn-publicar');
     boton.disabled = true;
     boton.textContent = 'Publicando…';
-    // v35: partes chicas + barra con cuánto demora en tiempo real.
+    // v36: partes chicas + barra con cuánto demora en tiempo real.
     var partesPublicar = A.partesPublicacionCatalogo(catalogo);
     var bytesTotalesPublicar = partesPublicar.reduce(
       function (suma, fichasParte) {
@@ -3701,7 +3713,7 @@
       });
     }
 
-    // v35: subir por partes chicas a la función de Supabase.
+    // v36: subir por partes chicas a la función de Supabase.
     // De una sola vez (9,9 MB con anon) Supabase cortaba por
     // tiempo y salía error 500. Por partes ninguna pasa el
     // límite, cada una se reintenta sola y la función publica
@@ -3756,7 +3768,7 @@
                 bytesTotalesPublicar, bytesAntes + cargados);
             }
           }).then(function () {
-            bytesAntes += bytesParte;
+            bytesAntes = Math.min(bytesTotalesPublicar, bytesAntes + bytesParte);
             if (progresoPublicar) {
               progresoPublicar.bytesSubidos = bytesAntes;
             }
@@ -3797,6 +3809,31 @@
           return verificar().then(function () {
             return { ok: true, hash: catalogo.hash, delta: false };
           }).catch(function () {
+            // v36: 409 al armar se cura solo: se vuelven a subir
+            // las partes que faltan (o todas si no calza) y se
+            // finaliza otra vez, sin que Erick toque nada.
+            if (intento < 2 &&
+                (error.codigo === 'faltan-partes' ||
+                 error.codigo === 'parte-no-calza' ||
+                 error.codigo === 'catalogo-no-calza')) {
+              var faltantes = error.respuesta &&
+                Array.isArray(error.respuesta.faltantes) &&
+                error.respuesta.faltantes.length
+                ? error.respuesta.faltantes
+                : partesPublicar.map(function (_p, i) { return i; });
+              faseProgresoPublicar('reintentando',
+                'Supabase no armó todo: reponiendo ' +
+                faltantes.length + ' parte(s) solo…');
+              var cadena = Promise.resolve();
+              faltantes.forEach(function (i) {
+                cadena = cadena.then(function () {
+                  return subirParte(i, 0);
+                });
+              });
+              return cadena.then(function () {
+                return finalizar(intento + 1);
+              });
+            }
             if (intento < 2 &&
                 (error.codigo === 'red' ||
                  error.codigo === 'timeout' ||
@@ -3810,7 +3847,7 @@
           });
         });
       }
-      // Primero confirmar que la función ya es v35: si es la
+      // Primero confirmar que la función ya es v36: si es la
       // vieja, no se intenta la subida grande que daba 500.
       return pedirFuncionPublicar(datos, token, JSON.stringify({
         accion: 'publicar-estado'
@@ -3929,6 +3966,8 @@
         mensaje += ' Tus amigos bajan solo los cambios, ' +
           'sin gastar tu Supabase gratis.';
       }
+      cambiosSinPublicar = false;
+      pintarProgresoAutomaticoServidor();
       terminarProgresoPublicar(true,
         'Listo: publicado completo y verificado.');
       aviso('aviso-publicar', mensaje, 'ok');
@@ -3954,6 +3993,8 @@
             yaPublicado: error.yaPublicado
           })
         : detalle.mensaje;
+      cambiosSinPublicar = true;
+      pintarProgresoAutomaticoServidor();
       terminarProgresoPublicar(false,
         'No se publicó. Tu app sigue con lo anterior.');
       aviso('aviso-publicar', mensaje, 'error');
@@ -4020,7 +4061,10 @@
     var texto = $('automatico-progreso-texto');
     if (texto) {
       texto.textContent = p.terminado
-        ? '100% · Todo completado y publicado en tu app.'
+        ? (cambiosSinPublicar
+            ? 'Catálogo anterior completo en tu app · ' +
+              'tus cambios del panel aún NO se publicaron.'
+            : '100% · Todo completado y publicado en tu app.')
         : p.porcentaje.toLocaleString('es-PE') + '% · ' +
           p.hechas.toLocaleString('es-PE') + ' de ' +
           p.total.toLocaleString('es-PE') + ' fichas · faltan ' +
@@ -4054,7 +4098,10 @@
     estadoAutomaticoServidorEn = Date.now();
     var caja = $('estado-automatico-servidor');
     if (caja) {
-      caja.textContent = e
+      caja.textContent = cambiosSinPublicar
+        ? 'Tu último cambio del panel no se publicó. ' +
+          'Tu app sigue con el catálogo anterior completo.'
+        : e
         ? (e.mensaje || (e.pendiente
             ? 'Completando solo, sin el panel: faltan ' +
               Number(e.faltan || 0).toLocaleString('es-PE') + ' fichas.'
