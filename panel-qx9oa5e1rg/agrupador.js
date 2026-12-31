@@ -1486,6 +1486,11 @@
   function pendienteTMDb(ficha, modo, reintentar) {
     if (!ficha) return false;
     if (reintentar) return modo === 'logo-trailer' ? !!ficha.tmdb_id : true;
+    // v12.0 portada gris (http de lista muerta o sin portada):
+    // se re-busca una vez aunque ya estuviera revisada.
+    if (modo !== 'logo-trailer' && sinPortadaVisible(ficha) &&
+        (Number(ficha.rev) || 0) < 2) return true;
+    if (modo !== 'logo-trailer' && Number(ficha.rev) >= 2) return false;
     if (modo === 'logo-trailer') {
       if (!ficha.tmdb_id) return false;
       // v27: búsqueda COMPLETA de logos, una vez por ficha sin
@@ -1525,8 +1530,19 @@
   // v31: ¿le falta algo que el automático de Supabase debe
   // buscar sin el panel abierto? Con rev=1 ya se buscó completo
   // (todos los idiomas) y no se repite, aunque no haya logo.
+  // v12.0 igual que el servidor: portada http de la lista (servidor
+  // que ya no resuelve) o sin portada = gris en la app; se re-busca
+  // una vez aunque rev=1 (rev pasa a 2 al terminar en el servidor).
+  function sinPortadaVisible(ficha) {
+    var p = String((ficha && ficha.portada) || '');
+    if (!p) return true;
+    return /^http:\/\//i.test(p) && !esImagenTMDb(p) &&
+      !ficha._portadaManual;
+  }
   function pendienteCompletarServidor(ficha) {
-    if (!ficha || ficha.rev) return false;
+    if (!ficha) return false;
+    if (sinPortadaVisible(ficha)) return (Number(ficha.rev) || 0) < 2;
+    if (ficha.rev) return false;
     return !ficha.tmdb_id || !esImagenTMDb(ficha.portada) ||
       !ficha.logo || !ficha.fondoSinTexto || !ficha.trailer;
   }
@@ -1705,7 +1721,7 @@
         f.generos = s.generos.slice();
       }
       if (s.rev) {
-        f.rev = 1;
+        f.rev = Math.max(Number(f.rev) || 0, Number(s.rev) >= 2 ? 2 : 1);
         f._tmdbRevisado = true;
         f._tmdbCompletoRevisado = true;
         f._busquedaCompletaV27 = true;
@@ -1804,7 +1820,7 @@
     });
     if (ficha.rev || ficha._busquedaCompletaV27 ||
         (ficha._tmdbCompletoRevisado && ficha._busquedaAmpliaLogo &&
-         ficha._busquedaAmpliaFondo)) entrada.rev = 1;
+         ficha._busquedaAmpliaFondo)) entrada.rev = Number(ficha.rev) >= 2 ? 2 : 1;
     var vale = entrada.tmdb_id || entrada.portada || entrada.fondo ||
       entrada.logo || entrada.trailer || entrada.rev ||
       MANUALES_MEMORIA.some(function (k) { return entrada[k]; });
@@ -1849,7 +1865,7 @@
       MANUALES_MEMORIA.concat(MARCAS_MEMORIA).forEach(function (k) {
         if (nueva[k]) limpia[k] = true;
       });
-      if (nueva.rev) limpia.rev = 1;
+      if (nueva.rev) limpia.rev = Number(nueva.rev) >= 2 ? 2 : 1;
       return limpia;
     }
     var salida = {};
@@ -1900,7 +1916,7 @@
     MANUALES_MEMORIA.concat(MARCAS_MEMORIA).forEach(function (k) {
       if (nueva[k]) salida[k] = true;
     });
-    if (nueva.rev) salida.rev = 1;
+    if (nueva.rev) salida.rev = Math.max(Number(salida.rev) || 0, Number(nueva.rev) >= 2 ? 2 : 1);
     return salida;
   }
 
@@ -2057,7 +2073,7 @@
         if (e[k] && !ficha[k]) ficha[k] = true;
       });
       if (e.rev) {
-        ficha.rev = 1;
+        ficha.rev = Math.max(Number(ficha.rev) || 0, Number(e.rev) >= 2 ? 2 : 1);
         ficha._tmdbRevisado = true;
         ficha._tmdbCompletoRevisado = true;
         ficha._busquedaCompletaV27 = true;
@@ -2178,9 +2194,9 @@
       // v31: marca compacta de búsqueda TMDb completa. El
       // automático de Supabase la usa para no repetir fichas
       // ya revisadas (aunque TMDb no tenga logo/tráiler).
-      rev: (f.rev || f._busquedaCompletaV27 ||
-        (f._tmdbCompletoRevisado && f._busquedaAmpliaLogo &&
-         f._busquedaAmpliaFondo)) ? 1 : null,
+      rev: Number(f.rev) >= 2 ? 2 : ((f.rev || f._busquedaCompletaV27 ||
+        (f._tmdbCompletaRevisado && f._busquedaAmpliaLogo &&
+         f._busquedaAmpliaFondo)) ? 1 : null),
       versiones: (f.versiones || []).map(versionPublicable),
       temporadas: (f.temporadas || []).map(function (t) {
         return {
@@ -4711,6 +4727,7 @@
     guardarRespaldoM3u: guardarRespaldoM3u,
     pendienteTMDb: pendienteTMDb,
     pendienteCompletarServidor: pendienteCompletarServidor,
+    sinPortadaVisible: sinPortadaVisible,
     automaticoServidorTrabajando: automaticoServidorTrabajando,
     progresoAutomaticoServidor: progresoAutomaticoServidor,
     formatoDuracionAprox: formatoDuracionAprox,

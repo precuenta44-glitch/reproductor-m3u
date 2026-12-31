@@ -1794,6 +1794,9 @@
     ficha._tmdbCompletoRevisado = true;
     ficha._tmdbRevisado = true;
     ficha._busquedaCompletaV27 = true; // v27: ya buscó completo
+    // v12.0: si tras buscar sigue sin portada visible, rev=2 para
+    // no re-buscarla en cada apertura (igual que el servidor).
+    if (A.sinPortadaVisible && A.sinPortadaVisible(ficha)) ficha.rev = 2;
     return fondoRefrescado;
   }
 
@@ -1803,6 +1806,7 @@
       ficha._sinCoincidenciaEn = Date.now();
       ficha._tmdbRevisado = true; // sin TMDb: queda su portada m3u
       ficha._busquedaCompletaV27 = true; // buscó completo, no repite
+      if (A.sinPortadaVisible && A.sinPortadaVisible(ficha)) ficha.rev = 2;
       return false;
     }
     if (datos.tipo && datos.tipo !== ficha.tipo) {
