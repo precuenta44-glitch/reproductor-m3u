@@ -1552,6 +1552,8 @@
   // que ya no resuelve) o sin portada = gris en la app; se re-busca
   // una vez aunque rev=1 (rev pasa a 2 al terminar en el servidor).
   function sinPortadaVisible(ficha) {
+    // v50: portada quitada a mano = decisión, no falta.
+    if (ficha && ficha._portadaManual && !ficha.portada) return false;
     var p = String((ficha && ficha.portada) || '');
     if (!p) return true;
     return /^http:\/\//i.test(p) && !esImagenTMDb(p) &&
@@ -1569,8 +1571,11 @@
        !ficha._fondoManual);
     if (faltaExtras && rev < 4) return true;
     if (ficha.rev) return false;
-    return !ficha.tmdb_id || !esImagenTMDb(ficha.portada) ||
-      !ficha.logo || !ficha.fondoSinTexto || !ficha.trailer;
+    return !ficha.tmdb_id ||
+      (!esImagenTMDb(ficha.portada) && !ficha._portadaManual) ||
+      (!ficha.logo && !ficha._logoManual) ||
+      (!ficha.fondoSinTexto && !ficha._fondoManual) ||
+      (!ficha.trailer && !ficha._trailerManual);
   }
 
   // v32: mientras Supabase completa solo, el panel NO publica ni
@@ -1938,7 +1943,12 @@
           !nueva[manual] && !salida[respaldo]) {
         salida[respaldo] = nueva[campo];
       }
-      if (nueva[manual] && nueva[campo]) {
+      if (nueva[manual] && !nueva[campo]) {
+        // v50: quitado a mano manda, no resucita al reimportar.
+        delete salida[campo];
+        if (campo === 'fondo') delete salida.fondoSinTexto;
+        salida[manual] = true;
+      } else if (nueva[manual] && nueva[campo]) {
         salida[campo] = nueva[campo];
         salida[manual] = true;
       } else if (esImagenTMDb(nueva[campo]) && !salida[manual]) {
@@ -1949,14 +1959,18 @@
       }
     });
     if (nueva.fondoSinTexto && esImagenTMDb(nueva.fondo) &&
-        !salida._fondoManual) {
+        !salida._fondoManual && !nueva._fondoManual) {
       salida.fondo = nueva.fondo;
       salida.fondoSinTexto = true;
     }
     ['fondoDestacada', 'fondoDetalle'].forEach(function (campo) {
       var manual = '_' + campo + 'Manual';
       var sinTexto = '_' + campo + 'SinTexto';
-      if (nueva[manual] && nueva[campo]) {
+      if (nueva[manual] && !nueva[campo]) {
+        delete salida[campo];
+        delete salida[sinTexto];
+        salida[manual] = true;
+      } else if (nueva[manual] && nueva[campo]) {
         salida[campo] = nueva[campo];
         salida[manual] = true;
         salida[sinTexto] = !!nueva[sinTexto];
@@ -1965,13 +1979,19 @@
         salida[sinTexto] = !!nueva[sinTexto];
       }
     });
-    if (nueva._logoManual && nueva.logo) {
+    if (nueva._logoManual && !nueva.logo) {
+      delete salida.logo;
+      salida._logoManual = true;
+    } else if (nueva._logoManual && nueva.logo) {
       salida.logo = nueva.logo;
       salida._logoManual = true;
     } else if (!salida.logo && nueva.logo) {
       salida.logo = nueva.logo;
     }
-    if (nueva._trailerManual && nueva.trailer) {
+    if (nueva._trailerManual && !nueva.trailer) {
+      delete salida.trailer;
+      salida._trailerManual = true;
+    } else if (nueva._trailerManual && nueva.trailer) {
       salida.trailer = nueva.trailer;
       salida._trailerManual = true;
     } else if (!salida.trailer && nueva.trailer) {
@@ -2101,6 +2121,18 @@
         var manual = '_' + campo + 'Manual';
         var respaldo = '_' + campo + 'M3u';
         if (ficha[manual]) return;
+        if (e[manual] && !e[campo]) {
+          if (ficha[campo] && !esImagenTMDb(ficha[campo])) {
+            ficha[respaldo] = ficha[campo];
+          }
+          delete ficha[campo];
+          if (campo === 'fondo') {
+            ficha._fondoSinTextoTmdb = false;
+            delete ficha.fondoSinTexto;
+          }
+          ficha[manual] = true;
+          return;
+        }
         if (e[respaldo] && !ficha[respaldo]) {
           ficha[respaldo] = e[respaldo];
         }
@@ -2118,6 +2150,11 @@
         var manual = '_' + campo + 'Manual';
         var sinTexto = '_' + campo + 'SinTexto';
         if (ficha[manual]) return;
+        if (e[manual] && !e[campo]) {
+          delete ficha[campo];
+          ficha[manual] = true;
+          return;
+        }
         if (e[manual] && e[campo]) {
           ficha[campo] = e[campo];
           ficha[manual] = true;
@@ -2135,16 +2172,24 @@
         ficha._fondoSinTextoTmdb = true;
         ficha._sinFondoSinTextoTmdb = false;
       }
-      if (e._logoManual && e.logo && !ficha._logoManual) {
+      if (e._logoManual && !e.logo && !ficha._logoManual) {
+        delete ficha.logo;
+        ficha._logoManual = true;
+      } else if (e._logoManual && e.logo && !ficha._logoManual) {
         ficha.logo = e.logo;
         ficha._logoManual = true;
-      } else if (!ficha.logo && e.logo) {
+      } else if (!ficha.logo && e.logo && !ficha._logoManual) {
         ficha.logo = e.logo;
       }
-      if (e._trailerManual && e.trailer && !ficha._trailerManual) {
+      if (e._trailerManual && !e.trailer && !ficha._trailerManual) {
+        delete ficha.trailer;
+        ficha._trailerManual = true;
+      } else if (e._trailerManual && e.trailer &&
+          !ficha._trailerManual) {
         ficha.trailer = e.trailer;
         ficha._trailerManual = true;
-      } else if (!ficha.trailer && e.trailer) {
+      } else if (!ficha.trailer && e.trailer &&
+          !ficha._trailerManual) {
         ficha.trailer = e.trailer;
       }
       MARCAS_MEMORIA.forEach(function (k) {
@@ -3386,6 +3431,9 @@
         sufijoEstado + ' para verificarlo.';
     } else if (codigo === 'cambio') {
       mensaje = 'El catálogo cambió mientras trabajaba. No publiqué a medias.';
+    } else if (codigo === 'base-cambio') {
+      mensaje = 'El servidor publicó algo nuevo mientras subía ' +
+        'lo tuyo. No pisé nada: se reintenta solo.';
     } else if (codigo === 'menor-que-publicado') {
       mensaje = 'No publiqué un catálogo más chico que el que ya está en tu app.';
     } else if (codigo === 'cancelado' || codigo === 'detenido') {

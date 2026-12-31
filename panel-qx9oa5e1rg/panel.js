@@ -1390,7 +1390,8 @@
       (ficha.tipo === 'serie' ? 'Series' : 'Películas');
     if (portadaNueva !== (ficha.portada || '')) {
       ficha.portada = portadaNueva;
-      ficha._portadaManual = !!portadaNueva;
+      // v50: quitarla a mano también manda (manual vacío).
+      ficha._portadaManual = true;
       // v47: la misma película puede estar duplicada con otro
       // título (Vengadores/Avengers Doomsday, mismo tmdb_id);
       // la portada escogida va a todas o la app fusiona y la
@@ -1400,7 +1401,7 @@
           if (otra !== ficha && otra.tipo === ficha.tipo &&
               otra.tmdb_id === ficha.tmdb_id) {
             otra.portada = portadaNueva;
-            otra._portadaManual = !!portadaNueva;
+            otra._portadaManual = true;
           }
         });
       }
@@ -1419,14 +1420,14 @@
       var actual = ficha[manual] ? (ficha[campo] || '') : '';
       if (nuevo === actual) return;
       ficha[campo] = nuevo;
-      ficha[manual] = !!nuevo;
+      ficha[manual] = true; // vacío = usar el de siempre, sin resucitar el viejo
       ficha[sinTexto] = !!nuevo && par[2] === true;
       if (ficha.tmdb_id) {
         estado.fichas.forEach(function (otra) {
           if (otra !== ficha && otra.tipo === ficha.tipo &&
               otra.tmdb_id === ficha.tmdb_id) {
             otra[campo] = nuevo;
-            otra[manual] = !!nuevo;
+            otra[manual] = true;
             otra[sinTexto] = ficha[sinTexto];
           }
         });
@@ -1436,12 +1437,12 @@
     fondoDetalleSinTextoPendiente = null;
     if (logoNuevo !== (ficha.logo || '')) {
       ficha.logo = logoNuevo;
-      ficha._logoManual = !!logoNuevo;
+      ficha._logoManual = true;
       ficha._sinLogoTmdb = false;
     }
     if (trailerNuevo !== (ficha.trailer || '')) {
       ficha.trailer = trailerNuevo;
-      ficha._trailerManual = !!trailerNuevo;
+      ficha._trailerManual = true;
       ficha._sinTrailerTmdb = false;
     }
     $('editor-trailer').value = ficha.trailer || '';
