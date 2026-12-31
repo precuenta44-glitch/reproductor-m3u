@@ -73,7 +73,8 @@
     sesionSupabase: 'panel-m3u.sesion-supabase',
     authRequerida: 'panel-m3u.auth-requerida',
     tiempoPublicacion: 'panel-m3u.tiempo-publicacion',
-    panelServidor: 'panel-m3u.panel-servidor'
+    panelServidor: 'panel-m3u.panel-servidor',
+    borradoPendiente: 'panel-m3u.borrado-pendiente'
   };
 
   // Dos pestañas abiertas no se pisan: cada guardado avisa a las
@@ -3035,13 +3036,49 @@
 
   /* ---------------- 5. Listas guardadas ---------------- */
 
+  // v40: borrar una lista borra también lo guardado en el
+  // servidor y publica el resultado en la app (lo que solo
+  // venía de esa lista se oculta). La memoria permanente de
+  // portadas/logos/tráilers NUNCA se borra: si el título
+  // vuelve en cualquier lista, reaparece heredando todo.
+  var borradoPendienteEn = 0;
+  function borradoPendiente() {
+    try { return localStorage.getItem(CLAVES.borradoPendiente) === '1'; }
+    catch (e) { return false; }
+  }
+  function marcarBorradoPendiente(pendiente) {
+    try {
+      if (pendiente) localStorage.setItem(CLAVES.borradoPendiente, '1');
+      else localStorage.removeItem(CLAVES.borradoPendiente);
+    } catch (e) { /* sigue en memoria de la sesión */ }
+  }
+  function publicarBorradoLista(mensaje) {
+    marcarBorradoPendiente(true);
+    borradoPendienteEn = Date.now();
+    aviso('aviso-listas', mensaje +
+      ' Guardando en el servidor y ocultando en tu app…', 'info');
+    return guardarEstado().then(function () {
+      return publicarSupabase({ borradoConfirmado: true });
+    }).then(function (ok) {
+      if (ok) marcarBorradoPendiente(false);
+      aviso('aviso-listas', ok
+        ? mensaje + ' Ya se borró del servidor y se ocultó ' +
+          'en tu app. Tus portadas y logos quedan guardados: ' +
+          'si vuelve en otra lista, reaparece con todo.'
+        : mensaje + ' Se borró del panel; falta ocultar en ' +
+          'tu app todavía: reintento solo y también puedes tocar Publicar en la sección 6.', ok ? 'ok' : 'error');
+      return ok;
+    });
+  }
   function eliminarLista(id) {
     var lista = estado.listas.filter(function (l) { return l.id === id; })[0];
     if (!lista) return;
     if (!window.confirm(
       '¿Eliminar la lista «' + lista.nombre + '»?\n' +
-      'Se quitan las versiones que solo venían de esa lista. ' +
-      'Si una película también está en otra lista, se queda con las versiones de la otra.')) return;
+      'Se borra del servidor y lo que solo venía de esa lista ' +
+      'se oculta en tu app. Si una película también está en ' +
+      'otra lista, se queda. Tus portadas y logos NO se ' +
+      'borran nunca.')) return;
 
     estado.fichas = estado.fichas.map(function (ficha) {
       var antes = (ficha.versiones || []).length;
@@ -3069,7 +3106,7 @@
     if (editorId && !buscarFicha(editorId)) cerrarEditor();
     guardarEstado();
     renderTodo();
-    aviso('aviso-listas', 'Lista «' + lista.nombre + '» eliminada.', 'ok');
+    publicarBorradoLista('Lista «' + lista.nombre + '» eliminada.');
   }
 
   function borrarTodo() {
@@ -3079,8 +3116,8 @@
     }
     if (!window.confirm(
       '¿Borrar TODO el catálogo del panel?\n' +
-      'Se borra de este navegador y del panel guardado en el servidor. ' +
-      'Lo publicado en Supabase no se toca y la memoria ' +
+      'Se borra de este navegador, del servidor y se oculta ' +
+      'todo en tu app. La memoria ' +
       'permanente de portadas/logos se queda: si una película ' +
       'vuelve en otra lista, hereda todo.')) return;
     estado.fichas = [];
@@ -3090,7 +3127,7 @@
     cerrarEditor();
     guardarEstado();
     renderTodo();
-    aviso('aviso-listas', 'Catálogo borrado del panel en todos tus dispositivos.', 'ok');
+    publicarBorradoLista('Catálogo borrado en todos tus dispositivos.');
   }
 
   /* ---------------- 6. Publicar ---------------- */
@@ -3825,6 +3862,7 @@
       catalogoCambio: !opciones.incremental &&
         !!opciones.automatico && catalogoCambioDuranteTrabajo,
       cantidadUltimoPublicado: ultimo && ultimo.cantidad,
+      borradoConfirmado: !!opciones.borradoConfirmado,
       authRequerida: authRequerida(),
       tieneSesion: !!sesionSupabase()
     });
@@ -3927,7 +3965,8 @@
         actualizado: catalogo.actualizado,
         completo: true,
         hash: catalogo.hash,
-        cantidad: catalogo.fichas.length
+        cantidad: catalogo.fichas.length,
+        borradoConfirmado: !!opciones.borradoConfirmado
       };
       var cuerpos = partesPublicar.map(function (fichasParte, i) {
         return JSON.stringify({
@@ -4061,7 +4100,9 @@
         throw crearErrorServicio('funcion-vieja', 'Supabase',
           error.estado);
       }).then(function (estadoFn) {
-        if (!estadoFn || !estadoFn.publicarPorPartes) {
+        if (!estadoFn || !estadoFn.publicarPorPartes ||
+            (opciones.borradoConfirmado &&
+             !estadoFn.borradoListaServidor)) {
           throw crearErrorServicio('funcion-vieja', 'Supabase');
         }
         var cadena = Promise.resolve();
@@ -4123,6 +4164,7 @@
           cantidadFichas: cantidadInicio,
           cantidadPublicar: catalogo.fichas.length,
           cantidadPublicadaActual: cantidadViva,
+          borradoConfirmado: !!opciones.borradoConfirmado,
           catalogoCambio: cambioMientrasPublica()
         });
         if (!decisionViva.puede) {
@@ -4613,7 +4655,7 @@
       panelServidor.ultimoError = error.codigo || 'error';
       pintarEstadoPanelServidor(
         error.codigo === 'funcion-vieja'
-          ? 'Falta actualizar la función de Supabase a la v39 ' +
+          ? 'Falta actualizar la función de Supabase a la v40 ' +
             'para guardar el panel en el servidor.'
           : error.codigo === 'sin-sesion'
             ? 'Inicia sesión en la sección 6 para guardar tu ' +
@@ -4741,7 +4783,7 @@
       panelServidor.ultimoError = error.codigo || 'error';
       pintarEstadoPanelServidor(
         error.codigo === 'funcion-vieja'
-          ? 'Falta actualizar la función de Supabase a la v39 ' +
+          ? 'Falta actualizar la función de Supabase a la v40 ' +
             'para guardar el panel en el servidor.'
           : error.codigo === 'sin-sesion'
             ? 'Inicia sesión en la sección 6 para traer tu ' +
@@ -5113,7 +5155,7 @@
           error.codigo === 'clave-mala'
             ? 'TMDb rechazó esa clave: no se guardó y la anterior sigue igual.'
             : error.codigo === 'funcion-vieja'
-              ? 'Falta actualizar la función de Supabase a la v39 para guardar la clave en el servidor.'
+              ? 'Falta actualizar la función de Supabase a la v40 para guardar la clave en el servidor.'
               : A.detalleErrorReal(error, 'Supabase').mensaje,
           'error');
       }).then(function () {
@@ -5247,7 +5289,10 @@
     $('btn-cerrar-sesion').addEventListener('click', cerrarSesionSupabase);
     $('btn-importar-catalogo').addEventListener('click', importarCatalogo);
     $('btn-guardar-supabase').addEventListener('click', guardarDatosSupabase);
-    $('btn-publicar').addEventListener('click', publicarSupabase);
+    $('btn-publicar').addEventListener('click', function () {
+      publicarSupabase(borradoPendiente()
+        ? { borradoConfirmado: true } : {});
+    });
     $('btn-copiar-datos').addEventListener('click', function () {
       var texto = $('datos-app-texto');
       texto.select();
@@ -5331,7 +5376,13 @@
     var vigilanciaServidor = setInterval(function () {
       var estaba = servidorCompletandoSolo();
       leerEstadoAutomaticoServidor(true).then(function () {
-        if (estaba && !servidorCompletandoSolo() &&
+        if (!servidorCompletandoSolo() &&
+            !secuenciaEnCurso && !trabajoTmdb && !publicando &&
+            !importando && borradoPendiente() &&
+            Date.now() - borradoPendienteEn > 60000) {
+          borradoPendienteEn = Date.now();
+          publicarBorradoLista('Borrado pendiente.');
+        } else if (estaba && !servidorCompletandoSolo() &&
             !secuenciaEnCurso && !trabajoTmdb && !publicando &&
             !importando) {
           sincronizarCompletadoServidor().then(function () {

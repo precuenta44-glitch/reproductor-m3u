@@ -2979,7 +2979,8 @@
       return { puede: false, motivo: 'trabajando' };
     }
     if (o.errores) return { puede: false, motivo: 'errores' };
-    if (!o.cantidadFichas) return { puede: false, motivo: 'sin-catalogo' };
+    if (!o.cantidadFichas && !o.borradoConfirmado)
+      return { puede: false, motivo: 'sin-catalogo' };
     if (o.cantidadPublicar !== o.cantidadFichas) {
       return { puede: false, motivo: 'incompleto' };
     }
@@ -2991,7 +2992,8 @@
     var yaPublicado = Math.max(
       Number(o.cantidadUltimoPublicado) || 0,
       Number(o.cantidadPublicadaActual) || 0);
-    if (yaPublicado >= 100 && o.cantidadPublicar < yaPublicado * 0.5) {
+    if (!o.borradoConfirmado && yaPublicado >= 100 &&
+        o.cantidadPublicar < yaPublicado * 0.5) {
       return { puede: false, motivo: 'menor-que-publicado',
                yaPublicado: yaPublicado };
     }
@@ -3227,7 +3229,7 @@
         sufijoEstado + '. No publiqué incompleto: tu app sigue ' +
         'con lo anterior. Toca Publicar otra vez.';
     } else if (codigo === 'funcion-vieja') {
-      mensaje = 'Falta actualizar la función de Supabase a la v39 ' +
+      mensaje = 'Falta actualizar la función de Supabase a la v40 ' +
         'para publicar por partes, guardar la memoria permanente y usar tu clave TMDb oculta en el servidor. No publiqué incompleto.';
     } else if (codigo === 'conexion-invalida') {
       mensaje = 'La conexión de Supabase no está bien puesta en la sección 6.';
