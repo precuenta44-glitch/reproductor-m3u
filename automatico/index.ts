@@ -81,8 +81,20 @@ function json(obj: unknown, status = 200): Response {
   });
 }
 
+// v50 error 7: ninguna petición sin timeout (una colgada
+// frenaba la tanda entera y el bloqueo en_curso).
+async function fetchConTimeout(url: string,
+    opciones: RequestInit = {}, ms = 30000): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    return await fetch(url, { ...opciones, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 async function rest(ruta: string, opciones: RequestInit = {}): Promise<any> {
-  const r = await fetch(SUPABASE_URL + "/rest/v1/" + ruta, {
+  const r = await fetchConTimeout(SUPABASE_URL + "/rest/v1/" + ruta, {
     ...opciones,
     headers: {
       apikey: SERVICE_KEY,
@@ -90,7 +102,7 @@ async function rest(ruta: string, opciones: RequestInit = {}): Promise<any> {
       "Content-Type": "application/json",
       ...(opciones.headers || {}),
     },
-  });
+  }, 60000);
   if (!r.ok) throw new Error("Supabase " + r.status + ": " + (await r.text()).slice(0, 200));
   const texto = await r.text();
   return texto ? JSON.parse(texto) : null;
@@ -164,6 +176,8 @@ function esTmdb(url: unknown): boolean {
 // póster: 1.010 quedaron rev=2 sin portada. Se corrige la
 // búsqueda y esas fichas vuelven UNA vez (rev pasa a 3).
 function sinPortadaVisible(f: Ficha): boolean {
+  // v50: portada quitada a mano = decisión, no falta.
+  if (f && f._portadaManual && !f.portada) return false;
   const p = String((f && f.portada) || "");
   if (!p) return true;
   return /^http:\/\//i.test(p) && !esTmdb(p) && !f._portadaManual;
@@ -184,8 +198,11 @@ function pendiente(f: Ficha): boolean {
   if (sinPortadaVisible(f) && rev < 3) return true;
   if (faltaExtras(f) && rev < 4) return true;
   if (f.rev) return false;
-  return !f.tmdb_id || !esTmdb(f.portada) || !f.logo ||
-    !f.fondoSinTexto || !f.trailer;
+  return !f.tmdb_id ||
+    (!esTmdb(f.portada) && !f._portadaManual) ||
+    (!f.logo && !f._logoManual) ||
+    (!f.fondoSinTexto && !f._fondoManual) ||
+    (!f.trailer && !f._trailerManual);
 }
 function revFinal(f: Ficha): number {
   // Sin portada y aún sin probar búsqueda corregida: rev=3
@@ -278,9 +295,9 @@ async function pedirTmdbConClave(
   } else {
     q.set("api_key", clave); // clave API v3
   }
-  return await fetch(
+  return await fetchConTimeout(
     "https://api.themoviedb.org/3/" + ruta + "?" + q,
-    { headers: cabeceras });
+    { headers: cabeceras }, 15000);
 }
 async function tmdb(ruta: string, params: Record<string, string>): Promise<any> {
   const clave = await claveTmdbEfectiva();
@@ -441,7 +458,7 @@ async function completarFicha(f: Ficha): Promise<void> {
     }
     if (mejorPoster) posterPath = mejorPoster.file_path;
   }
-  if (posterPath && !esTmdb(f.portada)) {
+  if (posterPath && !esTmdb(f.portada) && !f._portadaManual) {
     f.portada = "https://image.tmdb.org/t/p/w500" + posterPath;
   }
   // v14.9: si tras el detalle sigue faltando algo, imágenes
@@ -521,9 +538,9 @@ async function publicarGithub(ruta: string, bytes: Uint8Array): Promise<boolean>
     "User-Agent": "razer-max-catalogo",
   };
   let sha: string | undefined;
-  const actual = await fetch(api + "?ref=" + GITHUB_BRANCH, { headers: cab });
+  const actual = await fetchConTimeout(api + "?ref=" + GITHUB_BRANCH, { headers: cab }, 30000);
   if (actual.ok) sha = (await actual.json()).sha;
-  const r = await fetch(api, {
+  const r = await fetchConTimeout(api, {
     method: "PUT",
     headers: { ...cab, "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -532,7 +549,7 @@ async function publicarGithub(ruta: string, bytes: Uint8Array): Promise<boolean>
       branch: GITHUB_BRANCH,
       ...(sha ? { sha } : {}),
     }),
-  });
+  }, 30000);
   return r.ok;
 }
 async function sha256Hex(datos: string | Uint8Array): Promise<string> {
@@ -576,7 +593,7 @@ async function publicarR2(ruta: string, bytes: Uint8Array,
   }
   const firma = [...new Uint8Array(await hmac(clave, aFirmar))]
     .map((b) => b.toString(16).padStart(2, "0")).join("");
-  const r = await fetch("https://" + host + "/" + R2_BUCKET + "/" + ruta, {
+  const r = await fetchConTimeout("https://" + host + "/" + R2_BUCKET + "/" + ruta, {
     method: "PUT",
     headers: {
       "Content-Type": tipo,
@@ -587,7 +604,7 @@ async function publicarR2(ruta: string, bytes: Uint8Array,
         ", Signature=" + firma,
     },
     body: bytes,
-  });
+  }, 30000);
   return r.ok;
 }
 // Copia CDN del catálogo: meta chica + completo comprimido sin
@@ -636,7 +653,7 @@ async function metaCdnAlDia(hash: string): Promise<boolean> {
   ];
   for (const url of urls) {
     try {
-      const r = await fetch(url + "?v=" + Date.now());
+      const r = await fetchConTimeout(url + "?v=" + Date.now(), {}, 10000);
       if (r.ok && (await r.json()).hash === hash) return true;
     } catch (_e) { /* siguiente espejo */ }
   }
@@ -651,6 +668,30 @@ async function guardarEstado(estado: Record<string, unknown>): Promise<void> {
   });
 }
 
+// v50 error 7: escritura condicional (compare-and-swap). Solo
+// escribe si la fila sigue teniendo el hash base que se leyó;
+// si Erick publicó/corrigió mientras tanto, devuelve false y
+// NO se pisa nada: se re-parte del catálogo nuevo.
+async function guardarCatalogoSiHash(id: number, catalogo: any,
+    hashEsperado: string): Promise<boolean> {
+  const filas = await rest(
+    "catalogo?id=eq." + id + "&datos->>hash=eq." +
+      encodeURIComponent(hashEsperado) + "&select=id",
+    {
+      method: "PATCH",
+      headers: { Prefer: "return=representation" },
+      body: JSON.stringify({
+        datos: catalogo, actualizado: catalogo.actualizado,
+      }),
+    });
+  return Array.isArray(filas) && filas.length > 0;
+}
+async function leerHashPublicado(): Promise<string> {
+  const ligero = await rest(
+    "catalogo?id=eq.1&select=" +
+    encodeURIComponent("hash:datos->>hash"));
+  return (ligero && ligero[0] && ligero[0].hash) || "";
+}
 async function guardarCatalogo(id: number, catalogo: any): Promise<void> {
   await rest("catalogo?on_conflict=id", {
     method: "POST",
@@ -678,7 +719,7 @@ const MANUALES_MEMORIA = ["_portadaManual", "_fondoManual",
   "_fondoDestacadaManual", "_fondoDetalleManual",
   "_logoManual", "_trailerManual"];
 type Memoria = { version: number; actualizado: string;
-  entradas: Record<string, Ficha> };
+  entradas: Record<string, Ficha>; _guardadoEn?: string };
 
 function tipoMemoria(f: Ficha): string {
   return f && f.tipo === "serie" ? "serie" : "pelicula";
@@ -776,7 +817,13 @@ function fusionarEntradaMemoria(vieja: Ficha | undefined,
     }
     if (nueva[campo] && !esTmdb(nueva[campo]) && !nueva[manual] &&
         !salida[respaldo]) salida[respaldo] = nueva[campo];
-    if (nueva[manual] && nueva[campo]) {
+    if (nueva[manual] && !nueva[campo]) {
+      // v50: quitado a mano manda: la memoria lo borra y no
+      // resucita al reimportar.
+      delete salida[campo];
+      if (campo === "fondo") delete salida.fondoSinTexto;
+      salida[manual] = true;
+    } else if (nueva[manual] && nueva[campo]) {
       salida[campo] = nueva[campo];
       salida[manual] = true;
     } else if (esTmdb(nueva[campo]) && !salida[manual]) {
@@ -787,14 +834,18 @@ function fusionarEntradaMemoria(vieja: Ficha | undefined,
     }
   }
   if (nueva.fondoSinTexto && esTmdb(nueva.fondo) &&
-      !salida._fondoManual) {
+      !salida._fondoManual && !nueva._fondoManual) {
     salida.fondo = nueva.fondo;
     salida.fondoSinTexto = true;
   }
   for (const campo of ["fondoDestacada", "fondoDetalle"]) {
     const manual = "_" + campo + "Manual";
     const sinTexto = "_" + campo + "SinTexto";
-    if (nueva[manual] && nueva[campo]) {
+    if (nueva[manual] && !nueva[campo]) {
+      delete salida[campo];
+      delete salida[sinTexto];
+      salida[manual] = true;
+    } else if (nueva[manual] && nueva[campo]) {
       salida[campo] = nueva[campo];
       salida[manual] = true;
       salida[sinTexto] = !!nueva[sinTexto];
@@ -803,11 +854,17 @@ function fusionarEntradaMemoria(vieja: Ficha | undefined,
       salida[sinTexto] = !!nueva[sinTexto];
     }
   }
-  if (nueva._logoManual && nueva.logo) {
+  if (nueva._logoManual && !nueva.logo) {
+    delete salida.logo;
+    salida._logoManual = true;
+  } else if (nueva._logoManual && nueva.logo) {
     salida.logo = nueva.logo;
     salida._logoManual = true;
   } else if (!salida.logo && nueva.logo) salida.logo = nueva.logo;
-  if (nueva._trailerManual && nueva.trailer) {
+  if (nueva._trailerManual && !nueva.trailer) {
+    delete salida.trailer;
+    salida._trailerManual = true;
+  } else if (nueva._trailerManual && nueva.trailer) {
     salida.trailer = nueva.trailer;
     salida._trailerManual = true;
   } else if (!salida.trailer && nueva.trailer) {
@@ -881,6 +938,14 @@ function aplicarMemoria(fichas: Ficha[], memoria: Memoria): number {
       const manual = "_" + campo + "Manual";
       const respaldo = "_" + campo + "M3u";
       if (f[manual]) continue;
+      if (e[manual] && !e[campo]) {
+        // Borrado manual guardado: no resucita al reimportar.
+        if (f[campo] && !esTmdb(f[campo])) f[respaldo] = f[campo];
+        delete f[campo];
+        if (campo === "fondo") delete f.fondoSinTexto;
+        f[manual] = true;
+        continue;
+      }
       if (e[respaldo] && !f[respaldo]) f[respaldo] = e[respaldo];
       if (e[manual] && e[campo]) {
         if (f[campo] && !esTmdb(f[campo])) f[respaldo] = f[campo];
@@ -895,6 +960,11 @@ function aplicarMemoria(fichas: Ficha[], memoria: Memoria): number {
       const manual = "_" + campo + "Manual";
       const sinTexto = "_" + campo + "SinTexto";
       if (f[manual] || f[campo + "Manual"]) continue;
+      if (e[manual] && !e[campo]) {
+        delete f[campo];
+        f[manual] = true;
+        continue;
+      }
       if (e[manual] && e[campo]) {
         f[campo] = e[campo];
         f[campo + "Manual"] = true;
@@ -911,14 +981,22 @@ function aplicarMemoria(fichas: Ficha[], memoria: Memoria): number {
       }
       f.fondoSinTexto = true;
     }
-    if (e._logoManual && e.logo && !f._logoManual) {
+    if (e._logoManual && !e.logo && !f._logoManual) {
+      delete f.logo;
+      f._logoManual = true;
+    } else if (e._logoManual && e.logo && !f._logoManual) {
       f.logo = e.logo;
       f._logoManual = true;
-    } else if (!f.logo && e.logo) f.logo = e.logo;
-    if (e._trailerManual && e.trailer && !f._trailerManual) {
+    } else if (!f.logo && e.logo && !f._logoManual) f.logo = e.logo;
+    if (e._trailerManual && !e.trailer && !f._trailerManual) {
+      delete f.trailer;
+      f._trailerManual = true;
+    } else if (e._trailerManual && e.trailer && !f._trailerManual) {
       f.trailer = e.trailer;
       f._trailerManual = true;
-    } else if (!f.trailer && e.trailer) f.trailer = e.trailer;
+    } else if (!f.trailer && e.trailer && !f._trailerManual) {
+      f.trailer = e.trailer;
+    }
     for (const k of MARCAS_MEMORIA) if (e[k] && !f[k]) f[k] = true;
     if (e.rev) f.rev = Math.max(Number(f.rev) || 0, Number(e.rev) >= 4 ? 4 : (Number(e.rev) >= 3 ? 3 : (Number(e.rev) >= 2 ? 2 : 1)));
     if (JSON.stringify([f.tmdb_id, f.anio, f.portada, f.fondo,
@@ -940,13 +1018,14 @@ async function leerMemoria(): Promise<Memoria> {
         version: 1,
         actualizado: datos.actualizado || "",
         entradas: datos.entradas,
-      };
+        _guardadoEn: datos.actualizado || "",
+      } as Memoria;
     }
   } catch (_e) { /* memoria nueva: se siembra del catálogo */ }
   return { version: 1, actualizado: "", entradas: {} };
 }
-async function guardarMemoria(memoria: Memoria): Promise<void> {
-  await guardarCatalogo(ID_MEMORIA, {
+async function guardarMemoria(memoria: Memoria): Promise<boolean> {
+  const datosMemoria = {
     tipo: "memoria-metadatos",
     version: 1,
     actualizado: memoria.actualizado || new Date().toISOString(),
@@ -954,7 +1033,46 @@ async function guardarMemoria(memoria: Memoria): Promise<void> {
     completo: true,
     hash: "memoria-" + Object.keys(memoria.entradas).length,
     entradas: memoria.entradas,
-  });
+  };
+  // v50: si otro guardó memoria mientras tanto, no pisar:
+  // quien llama re-lee, re-fusiona y reintenta.
+  if (memoria._guardadoEn) {
+    const filas = await rest(
+      "catalogo?id=eq." + ID_MEMORIA + "&datos->>actualizado=eq." +
+        encodeURIComponent(memoria._guardadoEn) + "&select=id",
+      {
+        method: "PATCH",
+        headers: { Prefer: "return=representation" },
+        body: JSON.stringify({
+          datos: datosMemoria,
+          actualizado: datosMemoria.actualizado,
+        }),
+      });
+    return Array.isArray(filas) && filas.length > 0;
+  }
+  await guardarCatalogo(ID_MEMORIA, datosMemoria);
+  return true;
+}
+// Fusiona listas de fichas en la memoria FRESCA (re-leída) y
+// guarda con compare-and-swap; si choca, re-fusiona encima de
+// lo nuevo. Nunca borra entradas ajenas ni resucita borrados.
+async function fusionarYGuardarMemoria(
+    listas: Ficha[][]): Promise<number> {
+  for (let intento = 0; intento < 3; intento++) {
+    const memoria = await leerMemoria();
+    let cambios = 0;
+    for (const fichas of listas) {
+      cambios += actualizarMemoria(memoria, fichas || []);
+    }
+    if (!cambios) {
+      return Object.keys(memoria.entradas).length;
+    }
+    if (await guardarMemoria(memoria)) {
+      return Object.keys(memoria.entradas).length;
+    }
+  }
+  const memoria = await leerMemoria();
+  return Object.keys(memoria.entradas).length;
 }
 // El panel pide SOLO las entradas de los títulos que trae su
 // lista nueva (claves exactas + bases título|tipo): cuota chica.
@@ -1031,10 +1149,10 @@ async function esAnonLegado(token: string): Promise<boolean> {
     const ref = new URL(SUPABASE_URL).hostname.split(".")[0];
     if (payload.iss !== "supabase" || payload.ref !== ref ||
         payload.role !== "anon") return false;
-    const r = await fetch(
+    const r = await fetchConTimeout(
       SUPABASE_URL + "/rest/v1/catalogo?id=eq.1&select=id",
       { headers: { apikey: token,
-          Authorization: "Bearer " + token } });
+          Authorization: "Bearer " + token } }, 10000);
     if (r.ok) anonLegadoCache.set(claveCache, Date.now() + 300000);
     return r.ok;
   } catch (_e) {
@@ -1053,9 +1171,9 @@ async function autorizarPanel(req: Request): Promise<boolean> {
   }
   // Sesión de Erick (o cualquier sesión si no hay correo fijado).
   try {
-    const r = await fetch(SUPABASE_URL + "/auth/v1/user", {
+    const r = await fetchConTimeout(SUPABASE_URL + "/auth/v1/user", {
       headers: { apikey: ANON_KEY || token, Authorization: "Bearer " + token },
-    });
+    }, 10000);
     if (!r.ok) return false;
     const usuario = await r.json();
     if (PUBLICAR_SOLO_EMAIL) {
@@ -1161,18 +1279,25 @@ async function publicarFinalizar(body: any): Promise<Response> {
   }
   // Publicación atómica: una sola escritura del completo ya
   // verificado. Antes de esto, la app siguió viendo el anterior.
-  await guardarCatalogo(1, catalogo);
+  // v50 error 7: si el automático promovió (o Erick publicó
+  // desde otro dispositivo) mientras subían las partes, la
+  // base cambió: no pisar, 409 y el panel reintenta solo.
+  if (viejo && viejo.hash &&
+      !(await guardarCatalogoSiHash(1, catalogo, viejo.hash))) {
+    return json({
+      error: "la base cambio mientras publicabas",
+      codigo: "base-cambio",
+    }, 409);
+  }
+  if (!(viejo && viejo.hash)) await guardarCatalogo(1, catalogo);
   // v41: tras la escritura atómica, memoria/delta/CDN/estado/
   // limpieza van EN PARALELO (antes uno tras otro alargaban la
   // espera del panel aunque el catálogo ya estaba publicado).
   const tareaMemoria = async (): Promise<boolean> => {
-    const memoria = await leerMemoria();
-    let cambiosMemoria = 0;
-    if (viejo && Array.isArray(viejo.fichas)) {
-      cambiosMemoria += actualizarMemoria(memoria, viejo.fichas);
-    }
-    cambiosMemoria += actualizarMemoria(memoria, fichas);
-    if (cambiosMemoria > 0) await guardarMemoria(memoria);
+    await fusionarYGuardarMemoria([
+      (viejo && Array.isArray(viejo.fichas)) ? viejo.fichas : [],
+      fichas,
+    ]);
     return true;
   };
   const tareaDelta = async (): Promise<boolean> => {
@@ -1839,9 +1964,10 @@ async function enlacesDelCatalogoCdn(
   hashCatalogo: string,
 ): Promise<Map<string, { link: string; host: string }> | null> {
   try {
-    const r = await fetch(
+    const r = await fetchConTimeout(
       "https://precuenta44-glitch.github.io/reproductor-m3u/" +
-        "catalogo.json.gz?v=" + encodeURIComponent(hashCatalogo || ""));
+        "catalogo.json.gz?v=" + encodeURIComponent(hashCatalogo || ""),
+      {}, 30000);
     if (!r.ok || !r.body) return null;
     const DS = (globalThis as any).DecompressionStream;
     const texto = await new Response(
@@ -2219,6 +2345,27 @@ Deno.serve(async (req: Request) => {
     catalogo.cantidad = fichas.length;
     catalogo.completo = true;
     catalogo.hash = firmaCatalogo(fichas);
+    // v50 error 7: re-verificar la base ANTES de guardar/
+    // promover. Si Erick corrigió, borró una lista o publicó
+    // mientras esta tanda trabajaba, no se pisa nada: lo
+    // completado entra a la memoria y la próxima tanda
+    // re-parte del catálogo nuevo.
+    const hashAhora = await leerHashPublicado().catch(() => "");
+    if (hashAhora && hashAhora !== publicado.hash) {
+      await fusionarYGuardarMemoria([fichas]).catch(() => 0);
+      await guardarEstado({
+        pendiente: true,
+        en_curso: null,
+        hash_visto: null,
+        mensaje: "La base cambió mientras completaba: no pisé " +
+          "nada y re-parte del catálogo nuevo." +
+          " · búsqueda de extras v4",
+      }).catch(() => {});
+      return json({
+        baseCambio: true, hechas, faltan,
+        tanda: tanda.length, errores, promovido: false,
+      });
+    }
     // Avance siempre guardado en el borrador (aunque se cierre todo).
     await guardarCatalogo(2, catalogo);
 
@@ -2230,7 +2377,25 @@ Deno.serve(async (req: Request) => {
       const limpio = { ...catalogo };
       delete limpio.baseHash;
       delete limpio._delta;
-      await guardarCatalogo(1, limpio);
+      // Promoción condicional: solo si id=1 sigue en la base.
+      const promovidoOk = publicado.hash
+        ? await guardarCatalogoSiHash(1, limpio, publicado.hash)
+        : (await guardarCatalogo(1, limpio), true);
+      if (!promovidoOk) {
+        await fusionarYGuardarMemoria([fichas]).catch(() => 0);
+        await guardarEstado({
+          pendiente: true,
+          en_curso: null,
+          hash_visto: null,
+          mensaje: "La base cambió al promover: no pisé nada " +
+            "y re-parte del catálogo nuevo." +
+            " · búsqueda de extras v4",
+        }).catch(() => {});
+        return json({
+          baseCambio: true, hechas, faltan,
+          tanda: tanda.length, errores, promovido: false,
+        });
+      }
       // Delta para las apps que ya tienen la base: solo cambios.
       const cambiadas = Object.values(deltaAcum.cambiadas || {});
       if (!deltaAcum.incompleto && deltaAcum.baseHash &&
@@ -2268,10 +2433,7 @@ Deno.serve(async (req: Request) => {
     // permanente (mejor esfuerzo: el catálogo ya quedó).
     let memoriaEntradas = Object.keys(memoria.entradas).length;
     try {
-      if (actualizarMemoria(memoria, fichas) > 0) {
-        await guardarMemoria(memoria);
-      }
-      memoriaEntradas = Object.keys(memoria.entradas).length;
+      memoriaEntradas = await fusionarYGuardarMemoria([fichas]);
     } catch (_e) { /* la próxima tanda lo reintenta */ }
     await guardarEstado({
       pendiente: faltan > 0,
