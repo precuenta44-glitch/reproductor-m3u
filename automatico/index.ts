@@ -42,6 +42,11 @@
 // v41.1: límites seguros con el catálogo real de Erick
 // (14.599 fichas); 1000/12 moría por recursos.
 const TANDA = 300;
+// v51 CPU probado: extras v4 pide /images+/videos por ficha
+// (respuestas grandes); con 300 la función murió por CPU Time
+// exceeded y en_curso quedó trabado. Tanda de extras: 150.
+// La tanda normal sigue 300/8 como v41.1.
+const TANDA_EXTRAS = 150;
 const CONCURRENCIA = 8;
 const PROMOVER_CADA = 2000;
 const PROMOVER_MS = 6 * 60 * 60 * 1000;
@@ -123,8 +128,26 @@ function textoEstable(valor: any): string {
     .map((k) => JSON.stringify(k) + ":" + textoEstable(valor[k]))
     .join(",") + "}";
 }
-function firmaCatalogo(fichas: Ficha[]): string {
+// v51 CPU: misma firma exacta, pero las claves ordenadas se
+// cachean por forma (miles de fichas/versiones comparten forma:
+// ordenar cada objeto en cada tanda quemaba el límite CPU).
+const clavesOrdenadasCache = new Map<string, string[]>();
+function clavesOrdenadas(valor: Record<string, any>): string[] {
+  const claves = Object.keys(valor);
+  const forma = claves.join("\u0001");
+  let ordenadas = clavesOrdenadasCache.get(forma);
+  if (!ordenadas) {
+    ordenadas = [...claves].sort();
+    if (clavesOrdenadasCache.size < 512) {
+      clavesOrdenadasCache.set(forma, ordenadas);
+    }
+  }
+  return ordenadas;
+}
+function firmaCatalogo(fichas: Ficha[], sinRev = false): string {
   // v41: misma firma, sin armar el texto completo (~12 MB).
+  // v51: sinRev firma saltando «rev» de primer nivel sin copiar
+  // las 14 mil fichas (antes sinRevFichas + firma).
   let h1 = 0x811c9dc5;
   let h2 = 0x01000193;
   let largo = 0;
@@ -136,29 +159,33 @@ function firmaCatalogo(fichas: Ficha[]): string {
       h2 = (Math.imul(h2, 33) ^ c) >>> 0;
     }
   };
-  const recorrer = (valor: any): void => {
+  const recorrer = (valor: any, nivel: number): void => {
     if (valor === null || typeof valor !== "object") {
       alimentar(JSON.stringify(valor === undefined ? null : valor));
       return;
     }
     if (Array.isArray(valor)) {
       alimentar("[");
-      valor.forEach((v, i) => { if (i) alimentar(","); recorrer(v); });
+      for (let i = 0; i < valor.length; i++) {
+        if (i) alimentar(",");
+        recorrer(valor[i], nivel + 1);
+      }
       alimentar("]");
       return;
     }
     alimentar("{");
     let primero = true;
-    for (const k of Object.keys(valor).sort()) {
+    for (const k of clavesOrdenadas(valor)) {
       if (valor[k] === undefined) continue;
+      if (sinRev && nivel === 1 && k === "rev") continue;
       if (!primero) alimentar(",");
       primero = false;
       alimentar(JSON.stringify(k) + ":");
-      recorrer(valor[k]);
+      recorrer(valor[k], nivel + 1);
     }
     alimentar("}");
   };
-  recorrer(fichas || []);
+  recorrer(fichas || [], 0);
   return h1.toString(16) + "-" + h2.toString(16) + "-" + largo;
 }
 
@@ -433,6 +460,44 @@ async function completarFicha(f: Ficha): Promise<void> {
     if (respaldo && !tmdbId) tmdbId = respaldo.id;
   }
   if (!tmdbId) { f.rev = revFinal(f); return; } // sin coincidencia: no repetir
+  // v51 CPU (extras v4): con tmdb_id, portada visible y solo
+  // faltantes de logo/fondo/tráiler, el detalle completo con
+  // imágenes en ~70 idiomas era la respuesta más pesada por
+  // ficha y encima se pedía /images otra vez. Camino corto:
+  // solo /images si falta logo/fondo y solo /videos si falta
+  // tráiler. Manuales intactos; rev=4 igual que antes.
+  if (f.tmdb_id && !sinPortadaVisible(f) && faltaExtras(f) &&
+      f.sinopsis && f.anio &&
+      Array.isArray(f.generos) && f.generos.length) {
+    if ((!f.logo && !f._logoManual) ||
+        (!f.fondoSinTexto && !f._fondoManual)) {
+      try {
+        const imgs = await tmdb(rutaTipo + "/" + tmdbId + "/images", {});
+        const fondo = elegirFondo(imgs, "");
+        if (!f._fondoManual && fondo.fondo && fondo.fondoSinTexto &&
+            !f.fondoSinTexto) {
+          f.fondo = fondo.fondo;
+          f.fondoSinTexto = true;
+        } else if (!f._fondoManual && fondo.fondo &&
+            !esTmdb(f.fondo)) {
+          f.fondo = fondo.fondo;
+          if (fondo.fondoSinTexto) f.fondoSinTexto = true;
+        }
+        const logo = elegirLogo(imgs);
+        if (logo && !f.logo && !f._logoManual) f.logo = logo;
+      } catch (_e) { /* rev=4: no repetir en bucle */ }
+    }
+    if (!f.trailer && !f._trailerManual) {
+      try {
+        const vids = await tmdb(rutaTipo + "/" + tmdbId + "/videos",
+          { include_video_language: "es,en,null" });
+        const trailer = elegirTrailer(vids);
+        if (trailer) f.trailer = trailer;
+      } catch (_e) { /* rev=4: no repetir en bucle */ }
+    }
+    f.rev = revFinal(f);
+    return;
+  }
   const detalle = await tmdb(rutaTipo + "/" + tmdbId, {
     language: "es-ES",
     append_to_response: "videos,images",
@@ -464,22 +529,25 @@ async function completarFicha(f: Ficha): Promise<void> {
   // v14.9: si tras el detalle sigue faltando algo, imágenes
   // SIN filtro de idioma (todos) y vídeos es/en/sin idioma.
   // Solo rellena faltantes; nunca pisa lo bueno ni lo manual.
-  if (faltaExtras(f)) {
+  // v51: /images solo si falta logo/fondo (si solo falta el
+  // tráiler, esa respuesta grande no aporta nada).
+  if ((!f.logo && !f._logoManual) ||
+      (!f.fondoSinTexto && !f._fondoManual)) {
     try {
       const imgs = await tmdb(rutaTipo + "/" + tmdbId + "/images", {});
       if (imgs && (imgs.logos || imgs.backdrops)) {
         detalle.images = imgs;
       }
     } catch (_e) { /* queda lo del detalle */ }
-    if (!f.trailer && !f._trailerManual) {
-      try {
-        const vids = await tmdb(rutaTipo + "/" + tmdbId + "/videos",
-          { include_video_language: "es,en,null" });
-        if (vids && vids.results && vids.results.length) {
-          detalle.videos = vids;
-        }
-      } catch (_e) { /* queda lo del detalle */ }
-    }
+  }
+  if (!f.trailer && !f._trailerManual) {
+    try {
+      const vids = await tmdb(rutaTipo + "/" + tmdbId + "/videos",
+        { include_video_language: "es,en,null" });
+      if (vids && vids.results && vids.results.length) {
+        detalle.videos = vids;
+      }
+    } catch (_e) { /* queda lo del detalle */ }
   }
   const fondo = elegirFondo(detalle.images, detalle.backdrop_path || "");
   if (!f._fondoManual && fondo.fondo && fondo.fondoSinTexto && !f.fondoSinTexto) {
@@ -742,8 +810,8 @@ function claveTmdbMemoria(f: Ficha): string {
   const id = Number(f && f.tmdb_id) || 0;
   return id > 0 ? tipoMemoria(f) + "|tmdb|" + id : "";
 }
-function entradaMemoria(f: Ficha): Ficha | null {
-  if (!f || !claveMemoria(f)) return null;
+function entradaMemoria(f: Ficha, claveYa?: string): Ficha | null {
+  if (!f || !(claveYa || claveMemoria(f))) return null;
   const e: Ficha = {
     tipo: tipoMemoria(f),
     titulo: tituloLimpio(f.titulo, f.anio),
@@ -880,9 +948,9 @@ function fusionarEntradaMemoria(vieja: Ficha | undefined,
 function actualizarMemoria(memoria: Memoria, fichas: Ficha[]): number {
   let cambiadas = 0;
   for (const f of fichas || []) {
-    const entrada = entradaMemoria(f);
-    if (!entrada) continue;
     const claveM = claveMemoria(f);
+    const entrada = entradaMemoria(f, claveM);
+    if (!entrada) continue;
     const fusionada = fusionarEntradaMemoria(
       memoria.entradas[claveM], entrada);
     if (JSON.stringify(memoria.entradas[claveM] || null) !==
@@ -894,7 +962,12 @@ function actualizarMemoria(memoria: Memoria, fichas: Ficha[]): number {
   if (cambiadas) memoria.actualizado = new Date().toISOString();
   return cambiadas;
 }
-function aplicarMemoria(fichas: Ficha[], memoria: Memoria): number {
+// v51 CPU: índices sin re-normalizar cada título de la
+// memoria (la clave guardada ya es tipo|título|año: la base
+// sale cortando el año) y cambio detectado comparando campos,
+// sin JSON.stringify de cada ficha. Devuelve las cambiadas
+// para anotar el delta sin re-escanear el catálogo.
+function aplicarMemoria(fichas: Ficha[], memoria: Memoria): Ficha[] {
   const porTmdb = new Map<string, Ficha>();
   const porTitulo = new Map<string, Ficha[]>();
   for (const claveM of Object.keys(memoria.entradas)) {
@@ -902,13 +975,15 @@ function aplicarMemoria(fichas: Ficha[], memoria: Memoria): number {
     if (!e) continue;
     const ct = claveTmdbMemoria(e);
     if (ct && !porTmdb.has(ct)) porTmdb.set(ct, e);
-    const base = claveTituloMemoria(e);
+    const corte = claveM.lastIndexOf("|");
+    const base = corte > 0 ? claveM.slice(0, corte) : "";
     if (base) {
-      if (!porTitulo.has(base)) porTitulo.set(base, []);
-      porTitulo.get(base)!.push(e);
+      const lista = porTitulo.get(base);
+      if (lista) lista.push(e);
+      else porTitulo.set(base, [e]);
     }
   }
-  let cambiadas = 0;
+  const cambiadas: Ficha[] = [];
   for (const f of fichas || []) {
     if (!f) continue;
     let e = porTmdb.get(claveTmdbMemoria(f)) || null;
@@ -929,9 +1004,9 @@ function aplicarMemoria(fichas: Ficha[], memoria: Memoria): number {
       if (candidatas.length === 1) e = candidatas[0];
     }
     if (!e) continue;
-    const antes = JSON.stringify([f.tmdb_id, f.anio, f.portada,
-      f.fondo, f.fondoDestacada, f.fondoDetalle,
-      f.fondoSinTexto, f.logo, f.trailer, f.rev]);
+    const antes = [f.tmdb_id, f.anio, f.portada, f.fondo,
+      f.fondoDestacada, f.fondoDetalle, f.fondoSinTexto,
+      f.logo, f.trailer, f.rev];
     if (!f.tmdb_id && e.tmdb_id) f.tmdb_id = e.tmdb_id;
     if (!f.anio && e.anio) f.anio = e.anio;
     for (const campo of ["portada", "fondo"]) {
@@ -999,10 +1074,13 @@ function aplicarMemoria(fichas: Ficha[], memoria: Memoria): number {
     }
     for (const k of MARCAS_MEMORIA) if (e[k] && !f[k]) f[k] = true;
     if (e.rev) f.rev = Math.max(Number(f.rev) || 0, Number(e.rev) >= 4 ? 4 : (Number(e.rev) >= 3 ? 3 : (Number(e.rev) >= 2 ? 2 : 1)));
-    if (JSON.stringify([f.tmdb_id, f.anio, f.portada, f.fondo,
-        f.fondoDestacada, f.fondoDetalle,
-        f.fondoSinTexto, f.logo, f.trailer, f.rev]) !== antes) {
-      cambiadas++;
+    if (antes[0] !== f.tmdb_id || antes[1] !== f.anio ||
+        antes[2] !== f.portada || antes[3] !== f.fondo ||
+        antes[4] !== f.fondoDestacada ||
+        antes[5] !== f.fondoDetalle ||
+        antes[6] !== f.fondoSinTexto || antes[7] !== f.logo ||
+        antes[8] !== f.trailer || antes[9] !== f.rev) {
+      cambiadas.push(f);
     }
   }
   return cambiadas;
@@ -1057,9 +1135,14 @@ async function guardarMemoria(memoria: Memoria): Promise<boolean> {
 // guarda con compare-and-swap; si choca, re-fusiona encima de
 // lo nuevo. Nunca borra entradas ajenas ni resucita borrados.
 async function fusionarYGuardarMemoria(
-    listas: Ficha[][]): Promise<number> {
+    listas: Ficha[][], memoriaYa?: Memoria): Promise<number> {
+  // v51 CPU: si quien llama ya leyó la memoria en esta misma
+  // invocación, se fusiona sobre esa copia y el CAS de
+  // guardarMemoria sigue protegiendo: solo si choca se
+  // re-lee la fila completa (~5 MB) y se re-fusiona.
   for (let intento = 0; intento < 3; intento++) {
-    const memoria = await leerMemoria();
+    const memoria = intento === 0 && memoriaYa
+      ? memoriaYa : await leerMemoria();
     let cambios = 0;
     for (const fichas of listas) {
       cambios += actualizarMemoria(memoria, fichas || []);
@@ -1317,9 +1400,9 @@ async function publicarFinalizar(body: any): Promise<Response> {
       version: 1,
       tipo: "delta",
       baseHash: viejo.hash,
-      baseHashSinRev: firmaCatalogo(sinRevFichas(viejo.fichas)),
+      baseHashSinRev: firmaCatalogo(viejo.fichas, true),
       hash: catalogo.hash,
-      hashSinRev: firmaCatalogo(sinRevFichas(fichas)),
+      hashSinRev: firmaCatalogo(fichas, true),
       cantidad: fichas.length,
       actualizado: catalogo.actualizado,
       completo: true,
@@ -2278,7 +2361,7 @@ Deno.serve(async (req: Request) => {
     if (!catalogo._delta || typeof catalogo._delta !== "object") {
       catalogo._delta = {
         baseHash: publicado.hash || null,
-        baseHashSinRev: firmaCatalogo(sinRevFichas(fichas)),
+        baseHashSinRev: firmaCatalogo(fichas, true),
         cambiadas: {},
         incompleto: !!(borrador && borrador.baseHash === publicado.hash),
       };
@@ -2287,22 +2370,24 @@ Deno.serve(async (req: Request) => {
     const anotarCambio = (f: Ficha) => {
       if (f && f.id != null) deltaAcum.cambiadas[String(f.id)] = f;
     };
+    // v51 CPU: a la memoria permanente solo van las cambiadas
+    // acumuladas desde la última promoción, no las 14 mil
+    // fichas en cada tanda (eso + re-leer la memoria era el
+    // CPU Time exceeded). Si el delta venía incompleto (una
+    // sola vez), se fusiona el catálogo entero como antes.
+    const listaParaMemoria = (): Ficha[] => deltaAcum.incompleto
+      ? fichas : Object.values(deltaAcum.cambiadas || {});
 
     // v37: heredar la memoria permanente ANTES de buscar en
     // TMDb. Un título que volvió en una lista nueva recupera
     // portada/fondo/logo/tráiler/tmdb_id al instante; uno que
     // no viene sigue oculto del catálogo y guardado aquí.
     const memoria = await leerMemoria();
-    const antesMemoria = new Map(
-      fichas.filter(pendiente).map(
-        (f) => [String(f.id), JSON.stringify(f)]));
-    const heredadas = aplicarMemoria(fichas, memoria);
-    if (heredadas > 0) {
-      for (const f of fichas) {
-        const antes = antesMemoria.get(String(f.id));
-        if (antes && antes !== JSON.stringify(f)) anotarCambio(f);
-      }
-    }
+    // v51 CPU: aplicarMemoria devuelve solo las cambiadas;
+    // antes se stringificaban las ~4.852 pendientes dos veces.
+    const heredadasLista = aplicarMemoria(fichas, memoria);
+    for (const f of heredadasLista) anotarCambio(f);
+    const heredadas = heredadasLista.length;
 
     // Las que ya están completas se marcan sin gastar TMDb.
     for (const f of fichas) {
@@ -2310,9 +2395,11 @@ Deno.serve(async (req: Request) => {
       // v12.1: nunca bajar rev=3 (re-buscaría sin fin).
     }
     const cola = fichas.filter(pendiente);
-    const tanda = cola.slice(0, TANDA);
-    const antesTanda = new Map(
-      tanda.map((f) => [String(f.id), JSON.stringify(f)]));
+    const primeraTanda = cola.slice(0, TANDA);
+    const extrasEnTanda = primeraTanda.filter(
+      (f) => faltaExtras(f) && (Number(f.rev) || 0) >= 1).length;
+    const tanda = extrasEnTanda > TANDA / 2
+      ? primeraTanda.slice(0, TANDA_EXTRAS) : primeraTanda;
     let errores = 0;
     // v41: hilos continuos (antes grupos de 8: una ficha lenta
     // frenaba a las otras 7 hasta terminar el grupo).
@@ -2327,12 +2414,11 @@ Deno.serve(async (req: Request) => {
     await Promise.all(Array.from(
       { length: Math.min(CONCURRENCIA, tanda.length) },
       () => hiloTmdb()));
-    for (const f of tanda) {
-      if (antesTanda.get(String(f.id)) !== JSON.stringify(f)) {
-        anotarCambio(f);
-      }
-    }
-    const faltan = fichas.filter(pendiente).length;
+    // v51: se anota la tanda entera (300) sin stringificarla;
+    // el delta/memoria solo llevan cambiadas acumuladas.
+    for (const f of tanda) anotarCambio(f);
+    const faltan = cola.length -
+      tanda.filter((f) => !pendiente(f)).length;
     const hechas = fichas.length - faltan;
     const desdePromocion = hechas - (Number(estado.hechas_promovidas) || 0);
     const ultimaPromocion = estado.promovido_en
@@ -2352,7 +2438,7 @@ Deno.serve(async (req: Request) => {
     // re-parte del catálogo nuevo.
     const hashAhora = await leerHashPublicado().catch(() => "");
     if (hashAhora && hashAhora !== publicado.hash) {
-      await fusionarYGuardarMemoria([fichas]).catch(() => 0);
+      await fusionarYGuardarMemoria([listaParaMemoria()], memoria).catch(() => 0);
       await guardarEstado({
         pendiente: true,
         en_curso: null,
@@ -2366,8 +2452,10 @@ Deno.serve(async (req: Request) => {
         tanda: tanda.length, errores, promovido: false,
       });
     }
-    // Avance siempre guardado en el borrador (aunque se cierre todo).
-    await guardarCatalogo(2, catalogo);
+    // Avance guardado en el borrador. v51: si se va a promover,
+    // id=1 ya lleva todo y el borrador no se re-escribe entero
+    // (otra serialización completa por tanda de promoción).
+    if (!promover) await guardarCatalogo(2, catalogo);
 
     let hashFuncion = estado.hash_funcion || null;
     let promovidoEn = estado.promovido_en || null;
@@ -2382,7 +2470,7 @@ Deno.serve(async (req: Request) => {
         ? await guardarCatalogoSiHash(1, limpio, publicado.hash)
         : (await guardarCatalogo(1, limpio), true);
       if (!promovidoOk) {
-        await fusionarYGuardarMemoria([fichas]).catch(() => 0);
+        await fusionarYGuardarMemoria([listaParaMemoria()], memoria).catch(() => 0);
         await guardarEstado({
           pendiente: true,
           en_curso: null,
@@ -2407,7 +2495,7 @@ Deno.serve(async (req: Request) => {
           baseHash: deltaAcum.baseHash,
           baseHashSinRev: deltaAcum.baseHashSinRev || null,
           hash: catalogo.hash,
-          hashSinRev: firmaCatalogo(sinRevFichas(fichas)),
+          hashSinRev: firmaCatalogo(fichas, true),
           cantidad: fichas.length,
           actualizado: catalogo.actualizado,
           completo: true,
@@ -2416,25 +2504,25 @@ Deno.serve(async (req: Request) => {
         }).catch(() => {});
       }
       cdn = await publicarCdn(limpio);
-      // El borrador sigue siendo la base: delta nuevo desde aquí.
-      catalogo.baseHash = catalogo.hash;
-      catalogo._delta = {
-        baseHash: catalogo.hash,
-        baseHashSinRev: firmaCatalogo(sinRevFichas(fichas)),
-        cambiadas: {},
-        incompleto: false,
-      };
-      await guardarCatalogo(2, catalogo).catch(() => {});
+      // v51: no se re-guarda el borrador tras promover: su
+      // baseHash viejo ya no calza con lo publicado y la
+      // próxima tanda parte de id=1, que lleva todo el avance.
       hashFuncion = catalogo.hash;
       promovidoEn = new Date().toISOString();
       hechasPromovidas = hechas;
     }
-    // v37: lo completado en esta tanda entra a la memoria
-    // permanente (mejor esfuerzo: el catálogo ya quedó).
+    // v37+v51: lo completado entra a la memoria permanente al
+    // promover (o si la base cambia, arriba). En tandas sin
+    // promoción el avance vive en el borrador y las cambiadas
+    // se acumulan en el delta: guardar la memoria entera en
+    // cada tanda era el costo CPU que trababa extras v4.
     let memoriaEntradas = Object.keys(memoria.entradas).length;
-    try {
-      memoriaEntradas = await fusionarYGuardarMemoria([fichas]);
-    } catch (_e) { /* la próxima tanda lo reintenta */ }
+    if (promover) {
+      try {
+        memoriaEntradas = await fusionarYGuardarMemoria(
+          [listaParaMemoria()], memoria);
+      } catch (_e) { /* la próxima promoción lo reintenta */ }
+    }
     await guardarEstado({
       pendiente: faltan > 0,
       faltan,
