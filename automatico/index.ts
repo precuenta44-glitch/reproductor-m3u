@@ -213,6 +213,31 @@ function sinPortadaVisible(f: Ficha): boolean {
 // portada aunque le faltara logo/fondo sin texto/tráiler
 // (~6.061 con algún faltante). Pasada UNA vez rev=4 solo
 // para esos faltantes; manual = decisión de Erick, no falta.
+// v52 error 8: serie falsa = 1 episodio y todos los enlaces
+// /movie/ (769 de 770 en la auditoría). Pasa a película;
+// tipoManual de Erick manda; 2+ episodios no se toca. Barato:
+// un recorrido, sin relecturas (CPU v51 intacto).
+function reclasificarSeriesFalsas(fichas: Ficha[]): Ficha[] {
+  const cambiadas: Ficha[] = [];
+  for (const f of fichas || []) {
+    if (!f || f.tipo !== "serie" || f._tipoManual || f.tipoManual) continue;
+    const episodios: any[] = [];
+    for (const t of f.temporadas || []) {
+      for (const e of t.episodios || []) episodios.push(e);
+    }
+    if (episodios.length !== 1) continue;
+    const links = (episodios[0].versiones || [])
+      .map((v: any) => v && v.link).filter(Boolean);
+    if (!links.length || !links.every((l: string) => /\/movie\//.test(l))) {
+      continue;
+    }
+    f.versiones = (f.versiones || []).concat(episodios[0].versiones || []);
+    f.temporadas = [];
+    f.tipo = "pelicula";
+    cambiadas.push(f);
+  }
+  return cambiadas;
+}
 function faltaExtras(f: Ficha): boolean {
   return (!f.logo && !f._logoManual) ||
     (!f.trailer && !f._trailerManual) ||
@@ -1425,7 +1450,7 @@ async function publicarFinalizar(body: any): Promise<Response> {
       mensaje: (faltan > 0
         ? "Completando solo, sin el panel: faltan " + faltan + " fichas."
         : "Listo: todo completado y publicado solo, sin el panel.") +
-        " · búsqueda de extras v4",
+        " · búsqueda de extras v4 · series reales v52",
     });
   };
   const [rMemoria, rDelta, rCdn] = await Promise.all([
@@ -2311,7 +2336,8 @@ Deno.serve(async (req: Request) => {
   let pendienteTrabajo = !!estado.pendiente;
   // v12.1: el estado quedó «sin trabajo» con 1.010 fichas rev=2
   // sin portada; sin esta marca el cron nunca reintentaría.
-  if (!String(estado.mensaje || "").includes("búsqueda de extras v4")) {
+  if (!String(estado.mensaje || "").includes("búsqueda de extras v4") ||
+      !String(estado.mensaje || "").includes("series reales v52")) {
     pendienteTrabajo = true;
   }
   if (publicado.hash !== estado.hash_visto &&
@@ -2370,6 +2396,7 @@ Deno.serve(async (req: Request) => {
     const anotarCambio = (f: Ficha) => {
       if (f && f.id != null) deltaAcum.cambiadas[String(f.id)] = f;
     };
+    for (const f of reclasificarSeriesFalsas(fichas)) anotarCambio(f);
     // v51 CPU: a la memoria permanente solo van las cambiadas
     // acumuladas desde la última promoción, no las 14 mil
     // fichas en cada tanda (eso + re-leer la memoria era el
@@ -2445,7 +2472,7 @@ Deno.serve(async (req: Request) => {
         hash_visto: null,
         mensaje: "La base cambió mientras completaba: no pisé " +
           "nada y re-parte del catálogo nuevo." +
-          " · búsqueda de extras v4",
+          " · búsqueda de extras v4 · series reales v52",
       }).catch(() => {});
       return json({
         baseCambio: true, hechas, faltan,
@@ -2477,7 +2504,7 @@ Deno.serve(async (req: Request) => {
           hash_visto: null,
           mensaje: "La base cambió al promover: no pisé nada " +
             "y re-parte del catálogo nuevo." +
-            " · búsqueda de extras v4",
+            " · búsqueda de extras v4 · series reales v52",
         }).catch(() => {});
         return json({
           baseCambio: true, hechas, faltan,
@@ -2535,7 +2562,7 @@ Deno.serve(async (req: Request) => {
       mensaje: (faltan > 0
         ? "Completando solo, sin el panel: faltan " + faltan + " fichas."
         : "Listo: todo completado y publicado solo, sin el panel.") +
-        " · búsqueda de extras v4",
+        " · búsqueda de extras v4 · series reales v52",
     });
     return json({
       hechas, faltan, tanda: tanda.length, errores,
