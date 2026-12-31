@@ -2318,6 +2318,7 @@
       // v47: la app necesita saber que la portada fue escogida
       // a mano para que mande al fusionar duplicadas.
       portadaManual: !!f._portadaManual,
+      tipoManual: !!f._tipoManual,
       // v48: fondos separados escogidos a mano. Solo salen si
       // Erick los escogió; si no, la app usa el fondo de siempre.
       // El logo con nombre no se toca: va encima igual.
@@ -2365,6 +2366,36 @@
     return ficha;
   }
 
+  // v51 error 8: serie falsa = 1 solo episodio y TODOS sus
+  // enlaces son /movie/ (auditoría 2026-12-31: 769 de 770).
+  // Pasa a película con esas versiones. Tipo manual de Erick
+  // manda; serie con 2+ episodios o enlaces /series/ no se toca.
+  function esSerieFalsa(f) {
+    if (!f || f.tipo !== 'serie' || f._tipoManual || f.tipoManual) return false;
+    var episodios = [];
+    (f.temporadas || []).forEach(function (t) {
+      (t.episodios || []).forEach(function (e) { episodios.push(e); });
+    });
+    if (episodios.length !== 1) return false;
+    var links = (episodios[0].versiones || [])
+      .map(function (v) { return v && v.link; }).filter(Boolean);
+    return links.length > 0 && links.every(function (l) {
+      return /\/movie\//.test(l);
+    });
+  }
+  function reclasificarSeriesFalsas(fichas) {
+    var cambiadas = [];
+    (fichas || []).forEach(function (f) {
+      if (!esSerieFalsa(f)) return;
+      var ep = f.temporadas[0].episodios[0];
+      f.versiones = (f.versiones || []).concat(ep.versiones || []);
+      f.temporadas = [];
+      f.tipo = 'pelicula';
+      cambiadas.push(f);
+    });
+    return cambiadas;
+  }
+
   // Solo fichas reproducibles (link http/https): una ficha sin
   // link no se publica como si se pudiera ver. Las versiones sin
   // link válido y los episodios que queden vacíos tampoco salen.
@@ -2373,6 +2404,7 @@
     // en curso, máximo 3 películas + 3 series, con su orden.
     normalizarDestacadasManuales(fichas || [],
       opciones && opciones.anioActual);
+    reclasificarSeriesFalsas(fichas || []);
     var publicables = (fichas || []).filter(esReproducible)
       .map(function (f) {
         var copia = fichaPublicable(f);
@@ -4942,6 +4974,8 @@
     agrupar: agrupar,
     agruparEnTandas: agruparEnTandas,
     fusionarFichas: fusionarFichas,
+    reclasificarSeriesFalsas: reclasificarSeriesFalsas,
+    esSerieFalsa: esSerieFalsa,
     fusionarFichasEnTandas: fusionarFichasEnTandas,
     analizarTitulo: analizarTitulo,
     quitarNumeroCatalogo: quitarNumeroCatalogo,
