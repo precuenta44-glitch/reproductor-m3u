@@ -1721,6 +1721,378 @@
     return cambiadas;
   }
 
+  /* ------------------------------------------------------------------ */
+  /* v37: memoria permanente de metadatos, APARTE del catálogo          */
+  /*                                                                    */
+  /* Portada, fondo, logo, tráiler y tmdb_id ya completados se          */
+  /* guardan en una memoria separada (panel: IndexedDB; Supabase:       */
+  /* fila oculta id=3). Si una película no viene en la lista nueva,     */
+  /* se oculta del catálogo/app pero su memoria NO se borra; si         */
+  /* vuelve en cualquier lista, hereda todo sin volver a buscar en      */
+  /* TMDb. Clave: tipo + título limpio normalizado + año, con alias     */
+  /* por tmdb_id (tipo + tmdb_id) guardado dentro de cada entrada.      */
+  /* ------------------------------------------------------------------ */
+
+  function tipoMemoria(ficha) {
+    return ficha && ficha.tipo === 'serie' ? 'serie' : 'pelicula';
+  }
+  function tituloMemoria(ficha) {
+    var limpio = quitarNumeroCatalogo(
+      ficha && ficha.titulo, ficha && ficha.anio);
+    return limpio.titulo || String((ficha && ficha.titulo) || '').trim();
+  }
+  function anioMemoria(ficha) {
+    var anio = Number(ficha && ficha.anio) || 0;
+    if (!anio) {
+      var limpio = quitarNumeroCatalogo(ficha && ficha.titulo, null);
+      anio = Number(limpio.anioPrefix) || 0;
+    }
+    return anio > 0 ? anio : null;
+  }
+  // Clave exacta título+año+tipo. Sin título no hay clave.
+  function claveMemoriaMetadatos(ficha) {
+    if (!ficha) return '';
+    var clave = claveTitulo(tituloMemoria(ficha));
+    if (!clave) return '';
+    return tipoMemoria(ficha) + '|' + clave + '|' +
+      (anioMemoria(ficha) || '');
+  }
+  // Clave título+tipo (para buscar sin año: solo se hereda si
+  // hay UNA sola entrada con ese título, nunca se adivina).
+  function claveTituloMemoria(ficha) {
+    if (!ficha) return '';
+    var clave = claveTitulo(tituloMemoria(ficha));
+    return clave ? tipoMemoria(ficha) + '|' + clave : '';
+  }
+  function claveTmdbMemoria(ficha) {
+    var id = Number(ficha && ficha.tmdb_id) || 0;
+    return id > 0 ? tipoMemoria(ficha) + '|tmdb|' + id : '';
+  }
+
+  var MARCAS_MEMORIA = ['_sinLogoTmdb', '_sinTrailerTmdb',
+    '_sinFondoSinTextoTmdb', '_sinCoincidencia',
+    '_busquedaCompletaV27', '_busquedaAmpliaLogo',
+    '_busquedaAmpliaFondo', '_tmdbRevisado',
+    '_tmdbCompletoRevisado'];
+  var MANUALES_MEMORIA = ['_portadaManual', '_fondoManual',
+    '_logoManual', '_trailerManual'];
+
+  // Entrada de memoria desde una ficha (del panel o publicada).
+  // Solo metadatos: nada de versiones/links, eso es del catálogo.
+  function entradaMemoriaMetadatos(ficha) {
+    if (!ficha || !claveMemoriaMetadatos(ficha)) return null;
+    var entrada = {
+      tipo: tipoMemoria(ficha),
+      titulo: tituloMemoria(ficha),
+      anio: anioMemoria(ficha)
+    };
+    if (ficha.tmdb_id) entrada.tmdb_id = Number(ficha.tmdb_id) || ficha.tmdb_id;
+    if (ficha.portada) entrada.portada = ficha.portada;
+    if (ficha._portadaM3u) entrada._portadaM3u = ficha._portadaM3u;
+    if (ficha.fondo) entrada.fondo = ficha.fondo;
+    if (ficha._fondoM3u) entrada._fondoM3u = ficha._fondoM3u;
+    if (ficha._fondoSinTextoTmdb || ficha.fondoSinTexto) {
+      entrada.fondoSinTexto = true;
+    }
+    if (ficha.logo) entrada.logo = ficha.logo;
+    if (ficha.trailer) entrada.trailer = ficha.trailer;
+    MANUALES_MEMORIA.forEach(function (k) {
+      if (ficha[k]) entrada[k] = true;
+    });
+    MARCAS_MEMORIA.forEach(function (k) {
+      if (ficha[k]) entrada[k] = true;
+    });
+    if (ficha.rev || ficha._busquedaCompletaV27 ||
+        (ficha._tmdbCompletoRevisado && ficha._busquedaAmpliaLogo &&
+         ficha._busquedaAmpliaFondo)) entrada.rev = 1;
+    var vale = entrada.tmdb_id || entrada.portada || entrada.fondo ||
+      entrada.logo || entrada.trailer || entrada.rev ||
+      MANUALES_MEMORIA.some(function (k) { return entrada[k]; });
+    return vale ? entrada : null;
+  }
+
+  function memoriaVacia() {
+    return { version: 1, actualizado: '', entradas: {} };
+  }
+  function normalizarMemoria(memoria) {
+    if (!memoria || typeof memoria !== 'object' ||
+        !memoria.entradas || typeof memoria.entradas !== 'object') {
+      return memoriaVacia();
+    }
+    return {
+      version: 1,
+      actualizado: memoria.actualizado || '',
+      entradas: memoria.entradas
+    };
+  }
+
+  // Fusiona una entrada nueva sobre la guardada sin perder lo
+  // bueno: manual manda, imagen TMDb manda sobre la de la lista,
+  // y lo que falta se rellena. Si el tmdb_id cambió y la ficha
+  // nueva viene revisada/manual (corrección), manda la nueva
+  // entera: lo viejo era de otra película.
+  function fusionarEntradaMemoria(vieja, nueva) {
+    if (!vieja) return nueva;
+    if (!nueva) return vieja;
+    var correccion = vieja.tmdb_id && nueva.tmdb_id &&
+      Number(vieja.tmdb_id) !== Number(nueva.tmdb_id) &&
+      (nueva.rev || nueva._tmdbCompletoRevisado ||
+       MANUALES_MEMORIA.some(function (k) { return nueva[k]; }));
+    if (correccion) {
+      var limpia = {
+        tipo: nueva.tipo, titulo: nueva.titulo, anio: nueva.anio
+      };
+      ['tmdb_id', 'portada', '_portadaM3u', 'fondo', '_fondoM3u',
+       'fondoSinTexto', 'logo', 'trailer'].forEach(function (k) {
+        if (nueva[k]) limpia[k] = nueva[k];
+      });
+      MANUALES_MEMORIA.concat(MARCAS_MEMORIA).forEach(function (k) {
+        if (nueva[k]) limpia[k] = true;
+      });
+      if (nueva.rev) limpia.rev = 1;
+      return limpia;
+    }
+    var salida = {};
+    Object.keys(vieja).forEach(function (k) { salida[k] = vieja[k]; });
+    salida.tipo = nueva.tipo || salida.tipo;
+    salida.titulo = nueva.titulo || salida.titulo;
+    if (!salida.anio && nueva.anio) salida.anio = nueva.anio;
+    if (!salida.tmdb_id && nueva.tmdb_id) {
+      salida.tmdb_id = nueva.tmdb_id;
+    }
+    ['portada', 'fondo'].forEach(function (campo) {
+      var manual = '_' + campo + 'Manual';
+      var respaldo = '_' + campo + 'M3u';
+      if (nueva[respaldo] && !salida[respaldo]) {
+        salida[respaldo] = nueva[respaldo];
+      }
+      if (nueva[campo] && !esImagenTMDb(nueva[campo]) &&
+          !nueva[manual] && !salida[respaldo]) {
+        salida[respaldo] = nueva[campo];
+      }
+      if (nueva[manual] && nueva[campo]) {
+        salida[campo] = nueva[campo];
+        salida[manual] = true;
+      } else if (esImagenTMDb(nueva[campo]) && !salida[manual]) {
+        salida[campo] = nueva[campo];
+      } else if (!salida[campo] && nueva[campo]) {
+        salida[campo] = nueva[campo];
+        if (nueva[manual]) salida[manual] = true;
+      }
+    });
+    if (nueva.fondoSinTexto && esImagenTMDb(nueva.fondo) &&
+        !salida._fondoManual) {
+      salida.fondo = nueva.fondo;
+      salida.fondoSinTexto = true;
+    }
+    if (nueva._logoManual && nueva.logo) {
+      salida.logo = nueva.logo;
+      salida._logoManual = true;
+    } else if (!salida.logo && nueva.logo) {
+      salida.logo = nueva.logo;
+    }
+    if (nueva._trailerManual && nueva.trailer) {
+      salida.trailer = nueva.trailer;
+      salida._trailerManual = true;
+    } else if (!salida.trailer && nueva.trailer) {
+      salida.trailer = nueva.trailer;
+    }
+    MANUALES_MEMORIA.concat(MARCAS_MEMORIA).forEach(function (k) {
+      if (nueva[k]) salida[k] = true;
+    });
+    if (nueva.rev) salida.rev = 1;
+    return salida;
+  }
+
+  // Suma fichas a la memoria. NUNCA borra entradas de títulos
+  // que no vienen: quedan ocultos del catálogo, no de la memoria.
+  // Devuelve cuántas entradas cambiaron.
+  function actualizarMemoriaMetadatos(memoria, fichas) {
+    var m = normalizarMemoria(memoria);
+    if (memoria && typeof memoria === 'object') {
+      memoria.version = 1;
+      memoria.entradas = m.entradas;
+      m = memoria;
+    }
+    var cambiadas = 0;
+    (fichas || []).forEach(function (ficha) {
+      var entrada = entradaMemoriaMetadatos(ficha);
+      if (!entrada) return;
+      var clave = claveMemoriaMetadatos(ficha);
+      var fusionada = fusionarEntradaMemoria(m.entradas[clave], entrada);
+      if (JSON.stringify(m.entradas[clave] || null) !==
+          JSON.stringify(fusionada)) {
+        m.entradas[clave] = fusionada;
+        cambiadas++;
+      }
+    });
+    if (cambiadas) m.actualizado = new Date().toISOString();
+    return cambiadas;
+  }
+
+  // Suma entradas ya hechas (las que trae el servidor) a la
+  // memoria local, con la misma fusión sin perder lo bueno.
+  function fusionarEntradasMemoria(memoria, entradas) {
+    var m = normalizarMemoria(memoria);
+    if (memoria && typeof memoria === 'object') {
+      memoria.version = 1;
+      memoria.entradas = m.entradas;
+      m = memoria;
+    }
+    var cambiadas = 0;
+    Object.keys(entradas || {}).forEach(function (clave) {
+      var entrada = entradas[clave];
+      if (!entrada || typeof entrada !== 'object') return;
+      var fusionada = fusionarEntradaMemoria(m.entradas[clave], entrada);
+      if (JSON.stringify(m.entradas[clave] || null) !==
+          JSON.stringify(fusionada)) {
+        m.entradas[clave] = fusionada;
+        cambiadas++;
+      }
+    });
+    if (cambiadas) m.actualizado = new Date().toISOString();
+    return cambiadas;
+  }
+
+  function indiceMemoria(memoria) {
+    var entradas = normalizarMemoria(memoria).entradas;
+    var porTmdb = {};
+    var porTitulo = {};
+    Object.keys(entradas).forEach(function (clave) {
+      var e = entradas[clave];
+      if (!e) return;
+      var ct = claveTmdbMemoria(e);
+      if (ct && !porTmdb[ct]) porTmdb[ct] = e;
+      var base = claveTituloMemoria(e);
+      if (base) {
+        if (!porTitulo[base]) porTitulo[base] = [];
+        porTitulo[base].push(e);
+      }
+    });
+    return { entradas: entradas, porTmdb: porTmdb, porTitulo: porTitulo };
+  }
+
+  // Entrada que le toca a una ficha: primero tmdb_id exacto,
+  // luego título+año+tipo exacto, y sin año solo si hay una
+  // sola entrada con ese título+tipo (no se adivina entre años).
+  function buscarEntradaMemoria(indice, ficha) {
+    if (!indice || !ficha) return null;
+    var porTmdb = indice.porTmdb[claveTmdbMemoria(ficha)];
+    if (porTmdb) return porTmdb;
+    var exacta = indice.entradas[claveMemoriaMetadatos(ficha)];
+    if (exacta) {
+      // Otro tmdb_id conocido: es otra obra, no se hereda.
+      if (ficha.tmdb_id && exacta.tmdb_id &&
+          Number(ficha.tmdb_id) !== Number(exacta.tmdb_id)) return null;
+      return exacta;
+    }
+    var candidatas = indice.porTitulo[claveTituloMemoria(ficha)] || [];
+    candidatas = candidatas.filter(function (e) {
+      if (ficha.tmdb_id && e.tmdb_id &&
+          Number(ficha.tmdb_id) !== Number(e.tmdb_id)) return false;
+      // Con año en la ficha, una entrada de otro año no entra;
+      // solo vale la que no trae año.
+      if (anioMemoria(ficha) && e.anio &&
+          Number(e.anio) !== anioMemoria(ficha)) return false;
+      return true;
+    });
+    return candidatas.length === 1 ? candidatas[0] : null;
+  }
+
+  // Hereda la memoria en fichas de cualquier lista: rellena lo
+  // que falta y pone la imagen TMDb sobre la de la lista (la de
+  // la lista queda de respaldo oculto). Nunca pisa correcciones
+  // manuales de la ficha. Devuelve cuántas fichas cambiaron.
+  function aplicarMemoriaMetadatos(fichas, memoria) {
+    var indice = indiceMemoria(memoria);
+    var cambiadas = 0;
+    (fichas || []).forEach(function (ficha) {
+      if (!ficha) return;
+      var e = buscarEntradaMemoria(indice, ficha);
+      if (!e) return;
+      var antes = JSON.stringify([ficha.tmdb_id, ficha.anio,
+        ficha.portada, ficha._portadaM3u, ficha.fondo,
+        ficha._fondoM3u, ficha._fondoSinTextoTmdb, ficha.logo,
+        ficha.trailer, ficha.rev]);
+      if (!ficha.tmdb_id && e.tmdb_id) ficha.tmdb_id = e.tmdb_id;
+      if (!ficha.anio && e.anio) ficha.anio = e.anio;
+      ['portada', 'fondo'].forEach(function (campo) {
+        var manual = '_' + campo + 'Manual';
+        var respaldo = '_' + campo + 'M3u';
+        if (ficha[manual]) return;
+        if (e[respaldo] && !ficha[respaldo]) {
+          ficha[respaldo] = e[respaldo];
+        }
+        if (e[manual] && e[campo]) {
+          guardarRespaldoM3u(ficha, campo, respaldo, e[campo]);
+          ficha[manual] = true;
+        } else if (esImagenTMDb(e[campo]) &&
+            !esImagenTMDb(ficha[campo])) {
+          guardarRespaldoM3u(ficha, campo, respaldo, e[campo]);
+        } else if (!ficha[campo] && e[campo]) {
+          ficha[campo] = e[campo];
+        }
+      });
+      if (e.fondoSinTexto && esImagenTMDb(e.fondo) &&
+          !ficha._fondoManual) {
+        if (!ficha._fondoSinTextoTmdb) {
+          guardarRespaldoM3u(ficha, 'fondo', '_fondoM3u', e.fondo);
+        }
+        ficha._fondoSinTextoTmdb = true;
+        ficha._sinFondoSinTextoTmdb = false;
+      }
+      if (e._logoManual && e.logo && !ficha._logoManual) {
+        ficha.logo = e.logo;
+        ficha._logoManual = true;
+      } else if (!ficha.logo && e.logo) {
+        ficha.logo = e.logo;
+      }
+      if (e._trailerManual && e.trailer && !ficha._trailerManual) {
+        ficha.trailer = e.trailer;
+        ficha._trailerManual = true;
+      } else if (!ficha.trailer && e.trailer) {
+        ficha.trailer = e.trailer;
+      }
+      MARCAS_MEMORIA.forEach(function (k) {
+        if (e[k] && !ficha[k]) ficha[k] = true;
+      });
+      if (e.rev) {
+        ficha.rev = 1;
+        ficha._tmdbRevisado = true;
+        ficha._tmdbCompletoRevisado = true;
+        ficha._busquedaCompletaV27 = true;
+        ficha._busquedaAmpliaLogo = true;
+        ficha._busquedaAmpliaFondo = true;
+        if (!e.tmdb_id) ficha._sinCoincidencia = true;
+      }
+      if (JSON.stringify([ficha.tmdb_id, ficha.anio, ficha.portada,
+          ficha._portadaM3u, ficha.fondo, ficha._fondoM3u,
+          ficha._fondoSinTextoTmdb, ficha.logo, ficha.trailer,
+          ficha.rev]) !== antes) cambiadas++;
+    });
+    return cambiadas;
+  }
+
+  // Claves que el panel le pide al servidor al importar una
+  // lista: exactas título+año+tipo y bases título+tipo (para
+  // heredar aunque la lista nueva no traiga el año).
+  function clavesMemoriaParaPedir(fichas) {
+    var claves = {};
+    var titulos = {};
+    (fichas || []).forEach(function (ficha) {
+      var exacta = claveMemoriaMetadatos(ficha);
+      if (exacta) claves[exacta] = true;
+      var base = claveTituloMemoria(ficha);
+      if (base) titulos[base] = true;
+      var tmdb = claveTmdbMemoria(ficha);
+      if (tmdb) claves[tmdb] = true;
+    });
+    return {
+      claves: Object.keys(claves),
+      titulos: Object.keys(titulos)
+    };
+  }
+
   function resumen(fichas) {
     var r = {
       fichas: fichas.length,
@@ -2855,8 +3227,8 @@
         sufijoEstado + '. No publiqué incompleto: tu app sigue ' +
         'con lo anterior. Toca Publicar otra vez.';
     } else if (codigo === 'funcion-vieja') {
-      mensaje = 'Falta actualizar la función de Supabase a la v36 ' +
-        'para publicar por partes. No publiqué incompleto.';
+      mensaje = 'Falta actualizar la función de Supabase a la v37 ' +
+        'para publicar por partes y guardar la memoria permanente. No publiqué incompleto.';
     } else if (codigo === 'conexion-invalida') {
       mensaje = 'La conexión de Supabase no está bien puesta en la sección 6.';
     } else {
@@ -4050,6 +4422,14 @@
     formatoSegundosAprox: formatoSegundosAprox,
     estimarSubidaPublicacion: estimarSubidaPublicacion,
     fusionarCompletadoServidor: fusionarCompletadoServidor,
+    claveMemoriaMetadatos: claveMemoriaMetadatos,
+    claveTituloMemoria: claveTituloMemoria,
+    claveTmdbMemoria: claveTmdbMemoria,
+    entradaMemoriaMetadatos: entradaMemoriaMetadatos,
+    actualizarMemoriaMetadatos: actualizarMemoriaMetadatos,
+    fusionarEntradasMemoria: fusionarEntradasMemoria,
+    aplicarMemoriaMetadatos: aplicarMemoriaMetadatos,
+    clavesMemoriaParaPedir: clavesMemoriaParaPedir,
     similitudTitulos: similitudTitulos
   };
 

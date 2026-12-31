@@ -16,8 +16,16 @@
 
   var estado = {
     fichas: [],
-    listas: [] // { id, nombre, fecha, entradas }
+    listas: [], // { id, nombre, fecha, entradas }
+    // v37: memoria permanente de metadatos, APARTE del catálogo.
+    // Si una película no viene en la lista, se oculta del
+    // catálogo pero su portada/fondo/logo/tráiler/tmdb_id quedan
+    // aquí; si vuelve en cualquier lista, hereda todo.
+    memoria: { version: 1, actualizado: '', entradas: {} }
   };
+  var memoriaCargada = false;
+  var memoriaSucia = false;
+  var promesaMemoriaLocal = null;
   var mostradas = 30;
   var seccionActual = 'importar';
   var editorId = null;
@@ -260,8 +268,20 @@
       guardadoPendiente = true;
       return guardando;
     }
-    guardando = idbGuardar({ fichas: estado.fichas, listas: estado.listas })
-      .then(function () {
+    // v37: la memoria se actualiza con lo completado y se
+    // guarda APARTE (otra clave de IndexedDB): borrar el
+    // catálogo o una lista nunca la borra.
+    if (A.actualizarMemoriaMetadatos(
+        estado.memoria, estado.fichas) > 0) memoriaSucia = true;
+    var guardarMemoria = memoriaCargada && memoriaSucia
+      ? idbGuardarClave('memoria-metadatos', estado.memoria)
+          .then(function () { memoriaSucia = false; })
+          .catch(function () { /* queda sucia: reintenta luego */ })
+      : Promise.resolve();
+    guardando = Promise.all([
+      idbGuardar({ fichas: estado.fichas, listas: estado.listas }),
+      guardarMemoria
+    ]).then(function () {
         try {
           localStorage.setItem(CLAVES.versionEstado, JSON.stringify({
             tab: pestanaId, ts: Date.now(), fichas: estado.fichas.length
@@ -704,7 +724,17 @@
       nuevas = nuevasFichas;
       resumenNuevas = A.resumen(nuevas);
       pintarProgresoImportar('Sumando a tu catálogo…', 0, nuevas.length);
-      return A.fusionarFichasEnTandas(estado.fichas, nuevas, progreso)
+      // v37: cualquier lista hereda la memoria permanente
+      // (local y de Supabase) antes de fusionar: lo que ya se
+      // completó una vez no se vuelve a buscar en TMDb.
+      return cargarMemoriaLocal().then(function () {
+        A.aplicarMemoriaMetadatos(nuevas, estado.memoria);
+        return pedirMemoriaServidor(nuevas);
+      }).then(function () {
+        A.aplicarMemoriaMetadatos(nuevas, estado.memoria);
+        return A.fusionarFichasEnTandas(
+          estado.fichas, nuevas, progreso);
+      })
         .then(function (fusionadas) {
           estado.fichas = fusionadas;
           reconstruirIndice();
@@ -2886,7 +2916,9 @@
     if (!window.confirm(
       '¿Borrar TODO el catálogo de este navegador?\n' +
       'Se pierden las fichas y tus correcciones guardadas aquí. ' +
-      'Lo publicado en Supabase no se toca.')) return;
+      'Lo publicado en Supabase no se toca y la memoria ' +
+      'permanente de portadas/logos se queda: si una película ' +
+      'vuelve en otra lista, hereda todo.')) return;
     estado.fichas = [];
     estado.listas = [];
     marcarCambioCatalogo();
@@ -3596,6 +3628,9 @@
       return Promise.resolve(false);
     }
     datos.url = valida.url;
+    // v37: antes de publicar, cada ficha hereda la memoria
+    // permanente (por si volvió en una lista nueva).
+    A.aplicarMemoriaMetadatos(estado.fichas, estado.memoria);
     var catalogo = A.crearCatalogo(estado.fichas);
     var revisionInicio = revisionCatalogo;
     var cantidadInicio = estado.fichas.length;
@@ -3847,7 +3882,7 @@
           });
         });
       }
-      // Primero confirmar que la función ya es v36: si es la
+      // Primero confirmar que la función ya es v37: si es la
       // vieja, no se intenta la subida grande que daba 500.
       return pedirFuncionPublicar(datos, token, JSON.stringify({
         accion: 'publicar-estado'
@@ -4020,6 +4055,78 @@
   function cabecerasSupabase(datos) {
     return { 'apikey': datos.anon,
       'Authorization': 'Bearer ' + datos.anon };
+  }
+
+  // v37: memoria permanente local (IndexedDB, clave aparte del
+  // catálogo). Se carga una vez; si no existe todavía, se siembra
+  // con lo ya completado en el catálogo guardado.
+  function cargarMemoriaLocal() {
+    if (promesaMemoriaLocal) return promesaMemoriaLocal;
+    promesaMemoriaLocal = idbLeerClave('memoria-metadatos')
+      .then(function (guardada) {
+        if (guardada && guardada.entradas) {
+          A.fusionarEntradasMemoria(
+            estado.memoria, guardada.entradas);
+        }
+        memoriaCargada = true;
+        if (A.actualizarMemoriaMetadatos(
+            estado.memoria, estado.fichas) > 0) memoriaSucia = true;
+        return true;
+      }).catch(function () {
+        memoriaCargada = true;
+        return false;
+      });
+    return promesaMemoriaLocal;
+  }
+
+  // v37: pide a Supabase SOLO las entradas de memoria de los
+  // títulos que vienen en la lista nueva (no toda la memoria:
+  // cuota cuidada). Mejor esfuerzo: si la función todavía es
+  // vieja o no hay conexión, la memoria local sigue mandando
+  // y la importación no se frena ni da error.
+  function pedirMemoriaServidor(fichas) {
+    var datos = datosSupabase();
+    var valida = A.validarConexionSupabase(datos.url, datos.anon);
+    if (!valida.ok || !fichas || !fichas.length) {
+      return Promise.resolve(false);
+    }
+    datos.url = valida.url;
+    return tokenPublicacion(datos).then(function (token) {
+      var cadena = Promise.resolve(true);
+      for (var i = 0; i < fichas.length; i += 2000) {
+        (function (tanda) {
+          cadena = cadena.then(function (sigue) {
+            if (!sigue) return false;
+            var pedido = A.clavesMemoriaParaPedir(tanda);
+            return fetchConTimeout(
+              datos.url + '/functions/v1/completar-catalogo', {
+                method: 'POST',
+                headers: {
+                  'apikey': datos.anon,
+                  'Authorization': 'Bearer ' + token,
+                  'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                  accion: 'memoria-obtener',
+                  claves: pedido.claves,
+                  titulos: pedido.titulos
+                })
+              }, 30000, 'Supabase').then(function (respuesta) {
+              if (!respuesta.ok) return false;
+              return respuesta.json().then(function (cuerpo) {
+                if (cuerpo && cuerpo.entradas &&
+                    A.fusionarEntradasMemoria(
+                      estado.memoria, cuerpo.entradas) > 0) {
+                  memoriaSucia = true;
+                }
+                return true;
+              });
+            }).catch(function () { return false; });
+          });
+        })(fichas.slice(i, i + 2000));
+      }
+      return cadena;
+    }).catch(function () { return false; });
   }
   // v32: estado del automático de Supabase. Mientras trabaja, el
   // panel no publica ni arranca su automático local encima: eso
@@ -4515,6 +4622,7 @@
     pintarEstadoSesion();
     mostrarDatosApp();
 
+    cargarMemoriaLocal();
     idbLeer().then(function (guardado) {
       if (guardado && Array.isArray(guardado.fichas)) {
         var antes = guardado.fichas.length + '|' + guardado.fichas.map(function (f) {
@@ -4531,6 +4639,15 @@
         });
         estado.listas = Array.isArray(guardado.listas) ? guardado.listas : [];
         reconstruirIndice();
+        // v37: lo guardado hereda la memoria permanente y la
+        // memoria se siembra con lo ya completado.
+        cargarMemoriaLocal().then(function () {
+          var heredadas = A.aplicarMemoriaMetadatos(
+            estado.fichas, estado.memoria);
+          if (heredadas || memoriaSucia) {
+            guardarEstado().then(function () { renderTodo(); });
+          }
+        });
         var despues = estado.fichas.length + '|' + estado.fichas.map(function (f) {
           return f.tipo + ':' + f.titulo;
         }).join(',');
