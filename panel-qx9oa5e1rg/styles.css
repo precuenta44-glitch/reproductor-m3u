@@ -661,3 +661,6 @@ img{max-width:100%}
 .publicar-progreso .conteo{margin:9px 0 0;color:#dcffe8}
 .publicar-progreso #publicar-progreso-texto{font-weight:850;color:#fff}
 .publicar-progreso #publicar-progreso-tiempo{font-weight:750}
+
+/* v41: barra publicar por transform (sin recalcular layout) */
+#publicar-progreso-relleno{width:100%;transform:scaleX(0);transform-origin:left center;transition:transform .25s var(--curva);will-change:transform}

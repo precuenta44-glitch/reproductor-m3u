@@ -276,11 +276,13 @@
 
   var guardando = null;
   var guardadoPendiente = false;
+  var guardadosContador = 0; // v41: caché de foto/hash sin recalcular
   // Guarda sin copiar todo el estado a mano: IndexedDB clona al guardar.
   // Si se pide guardar mientras ya se está guardando (pasa buscando
   // portadas), se coalesce en un solo guardado final con lo último.
   // Devuelve Promise<true|false>, nunca rechaza.
   function guardarEstado() {
+    guardadosContador++;
     if (otraPestanaGuardo) {
       $('estado-guardado').innerHTML = icono('alerta') +
         '<span>Otra pestaña guardó cambios. Recarga esta para seguir.</span>';
@@ -1841,7 +1843,7 @@
   var trabajoTmdb = null;
   // Varias fichas a la vez, con límite prudente: rápido sin saturar
   // TMDb. Ante un 429 todos esperan y se reintenta la misma ficha.
-  var CONCURRENCIA_TMDB = 3;
+  var CONCURRENCIA_TMDB = 6; // v41: tandas seguras, 429 espera solo
 
   var ultimoProgresoTmdb = 0;
   function pintarProgresoTmdb(textoExtra) {
@@ -2554,7 +2556,7 @@
         guardarCadaTanto();
         publicarCadaTanto();
         pintarProgresoTmdb();
-        return dormir(100); // ritmo prudente entre fichas de cada hilo
+        return dormir(25); // v41: ritmo prudente, sin frenar de más
       }).catch(function (error) {
         if (error.codigo === 'clave-mala') {
           trabajo.detenido = true;
@@ -2585,7 +2587,7 @@
           guardarCadaTanto();
           publicarCadaTanto();
           pintarProgresoTmdb();
-          return dormir(100);
+          return dormir(25);
         }
         trabajo.errores++;
         if (A.esErrorReintentable(error.codigo)) {
@@ -2595,7 +2597,7 @@
         trabajo.ultimoError = error;
         trabajo.completadas++;
         pintarProgresoTmdb();
-        return dormir(100);
+        return dormir(25);
       }).then(function () {
         return trabajador();
       });
@@ -3481,11 +3483,18 @@
   // ¿Hay algo completado en el panel que todavía no está en la
   // app? Se compara la firma del catálogo con la última
   // publicada desde este navegador.
+  var cacheHashCatalogo = { clave: '', hash: '' };
   function hayCambiosSinPublicar() {
     if (!estado.fichas.length) return false;
     var ultimo = ultimoPublicado();
     if (!ultimo || !ultimo.hash) return true;
-    return A.crearCatalogo(estado.fichas).hash !== ultimo.hash;
+    var clave = guardadosContador + '|' + estado.fichas.length;
+    if (cacheHashCatalogo.clave !== clave) {
+      cacheHashCatalogo = {
+        clave: clave, hash: A.crearCatalogo(estado.fichas).hash
+      };
+    }
+    return cacheHashCatalogo.hash !== ultimo.hash;
   }
 
   function mensajeNoPublica(motivo, datos) {
@@ -3625,7 +3634,8 @@
     else if (p.fase === 'listo') porcentaje = 100;
     p.porcentaje = porcentaje;
     var relleno = $('publicar-progreso-relleno');
-    if (relleno) relleno.style.width = porcentaje + '%';
+    if (relleno) relleno.style.transform =
+      'scaleX(' + Math.max(0, Math.min(1, porcentaje / 100)) + ')';
     var barra = $('publicar-progreso-barra');
     if (barra) barra.setAttribute('aria-valuenow',
       String(Math.round(porcentaje)));
@@ -3896,11 +3906,9 @@
     boton.disabled = true;
     boton.textContent = 'Publicando…';
     // v36: partes chicas + barra con cuánto demora en tiempo real.
-    var partesPublicar = A.partesPublicacionCatalogo(catalogo);
-    var bytesTotalesPublicar = partesPublicar.reduce(
-      function (suma, fichasParte) {
-        return suma + bytesTexto(JSON.stringify(fichasParte));
-      }, 0) + partesPublicar.length * 512;
+    var planPublicar = A.planPublicacionCatalogo(catalogo);
+    var partesPublicar = planPublicar.partes;
+    var bytesTotalesPublicar = planPublicar.bytesTotales;
     iniciarProgresoPublicar(bytesTotalesPublicar);
     aviso('aviso-publicar', 'Subiendo por partes (' +
       formatoMB(bytesTotalesPublicar) +
@@ -3968,17 +3976,22 @@
         cantidad: catalogo.fichas.length,
         borradoConfirmado: !!opciones.borradoConfirmado
       };
-      var cuerpos = partesPublicar.map(function (fichasParte, i) {
-        return JSON.stringify({
-          accion: 'publicar-parte',
-          sesion: sesionPub,
-          parte: i,
-          totalPartes: partesPublicar.length,
-          catalogo: meta,
-          fichas: fichasParte
+      // v41: 4 partes a la vez (antes una por una: 59 pedidos
+      // seguidos para 14.599 fichas tardaban 2 min 18 s). Cada
+      // cuerpo se arma recién cuando su hilo lo va a subir y el
+      // progreso suma los bytes de las partes en curso.
+      var bytesConfirmados = 0;
+      var bytesEnCurso = {};
+      var partesListas = 0;
+      function pintarBytesSubidos() {
+        if (!progresoPublicar) return;
+        var enCurso = 0;
+        Object.keys(bytesEnCurso).forEach(function (k) {
+          enCurso += bytesEnCurso[k] || 0;
         });
-      });
-      var bytesAntes = 0;
+        progresoPublicar.bytesSubidos = Math.min(
+          bytesTotalesPublicar, bytesConfirmados + enCurso);
+      }
       function esperarReintento(error, intento, texto) {
         var espera = [2000, 5000, 10000][Math.min(intento, 2)];
         if (progresoPublicar) {
@@ -3996,27 +4009,34 @@
         if (cambioMientrasPublica()) {
           return Promise.reject(errorCambio());
         }
-        var bytesParte = bytesTexto(cuerpos[i]);
+        var cuerpo = JSON.stringify({
+          accion: 'publicar-parte',
+          sesion: sesionPub,
+          parte: i,
+          totalPartes: partesPublicar.length,
+          catalogo: meta,
+          fichas: partesPublicar[i]
+        });
+        var bytesParte = planPublicar.bytesPartes[i] ||
+          bytesTexto(cuerpo);
         faseProgresoPublicar('subiendo',
-          'Subiendo parte ' + (i + 1) + ' de ' +
-          partesPublicar.length + ' (' +
+          'Subiendo en paralelo · ' + partesListas + ' de ' +
+          partesPublicar.length + ' partes (' +
           formatoMB(bytesTotalesPublicar) + ' en total)…');
-        return pedirFuncionPublicar(datos, token, cuerpos[i],
+        return pedirFuncionPublicar(datos, token, cuerpo,
           function (cargados) {
-            if (progresoPublicar) {
-              progresoPublicar.bytesSubidos = Math.min(
-                bytesTotalesPublicar, bytesAntes + cargados);
-            }
+            bytesEnCurso[i] = Math.min(bytesParte, cargados);
+            pintarBytesSubidos();
           }).then(function () {
-            bytesAntes = Math.min(bytesTotalesPublicar, bytesAntes + bytesParte);
-            if (progresoPublicar) {
-              progresoPublicar.bytesSubidos = bytesAntes;
-            }
+            delete bytesEnCurso[i];
+            bytesConfirmados = Math.min(bytesTotalesPublicar,
+              bytesConfirmados + bytesParte);
+            partesListas++;
+            pintarBytesSubidos();
             pintarProgresoPublicar();
           }).catch(function (error) {
-            if (progresoPublicar) {
-              progresoPublicar.bytesSubidos = bytesAntes;
-            }
+            delete bytesEnCurso[i];
+            pintarBytesSubidos();
             if (intento < 3 &&
                 (error.codigo === 'red' ||
                  error.codigo === 'timeout' ||
@@ -4029,6 +4049,19 @@
             }
             throw error;
           });
+      }
+      function subirPartesEnParalelo(indices) {
+        var siguiente = 0;
+        function hilo() {
+          if (siguiente >= indices.length) return Promise.resolve();
+          var i = indices[siguiente++];
+          return subirParte(i, 0).then(hilo);
+        }
+        var hilos = [];
+        var totalHilos = Math.min(planPublicar.concurrencia || 4,
+          indices.length);
+        for (var h = 0; h < totalHilos; h++) hilos.push(hilo());
+        return Promise.all(hilos);
       }
       function finalizar(intento) {
         faseProgresoPublicar('verificando',
@@ -4064,13 +4097,7 @@
               faseProgresoPublicar('reintentando',
                 'Supabase no armó todo: reponiendo ' +
                 faltantes.length + ' parte(s) solo…');
-              var cadena = Promise.resolve();
-              faltantes.forEach(function (i) {
-                cadena = cadena.then(function () {
-                  return subirParte(i, 0);
-                });
-              });
-              return cadena.then(function () {
+              return subirPartesEnParalelo(faltantes).then(function () {
                 return finalizar(intento + 1);
               });
             }
@@ -4105,13 +4132,8 @@
              !estadoFn.borradoListaServidor)) {
           throw crearErrorServicio('funcion-vieja', 'Supabase');
         }
-        var cadena = Promise.resolve();
-        partesPublicar.forEach(function (_parte, i) {
-          cadena = cadena.then(function () {
-            return subirParte(i, 0);
-          });
-        });
-        return cadena;
+        return subirPartesEnParalelo(
+          partesPublicar.map(function (_parte, i) { return i; }));
       }).then(function () {
         if (cambioMientrasPublica()) throw errorCambio();
         return finalizar(0);
@@ -4183,8 +4205,11 @@
       });
     }).then(function (resultado) {
       if (cambioMientrasPublica()) throw errorCambio();
+      // v41: la función ya dejó delta/CDN al finalizar; no se
+      // repite ese trabajo ni se clonan las 14.599 fichas a
+      // IndexedDB otra vez (eso daba lag al terminar).
+      if (resultado && resultado.delta) return true;
       return verificar().then(function () {
-        if (resultado && resultado.delta) return true;
         return publicarDeltaCatalogo(
           datos, tokenPublicado, catalogo, hashVivo);
       });
@@ -4357,9 +4382,21 @@
       ultimoPublicado: ultimoPublicado()
     };
   }
+  var cacheFotoPanel = { clave: '', foto: null };
   function fotoPanelActual() {
-    return A.crearEstadoPanel(
-      estado.fichas, estado.listas, ajustesPanelActuales());
+    // v41: sin cambios desde el último guardado, la foto es la
+    // misma; recalcularla cada minuto congelaba con 14.599.
+    var ajustes = ajustesPanelActuales();
+    var clave = guardadosContador + '|' + estado.fichas.length +
+      '|' + JSON.stringify(estado.listas) + '|' +
+      JSON.stringify(ajustes);
+    if (cacheFotoPanel.clave === clave && cacheFotoPanel.foto) {
+      return cacheFotoPanel.foto;
+    }
+    var foto = A.crearEstadoPanel(
+      estado.fichas, estado.listas, ajustes);
+    cacheFotoPanel = { clave: clave, foto: foto };
+    return foto;
   }
   function pintarEstadoPanelServidor(mensaje) {
     var caja = $('estado-panel-servidor');
@@ -4488,7 +4525,7 @@
       });
     }
     var hilos = [];
-    for (var h = 0; h < Math.min(4, partes.length); h++) {
+    for (var h = 0; h < Math.min(6, partes.length); h++) {
       hilos.push(bajarUna());
     }
     return Promise.all(hilos).then(function () {
@@ -4591,19 +4628,25 @@
         _subir: parte.fichas
       };
     });
-    var cadena = Promise.resolve();
-    refs.forEach(function (ref) {
-      if (!ref._subir) return;
-      cadena = cadena.then(function () {
-        return pedirFuncionPanel(datos, token, {
-          accion: 'panel-estado-parte',
-          sesion: sesionPanel, parte: ref.parte,
-          totalPartes: refs.length,
-          hash: ref.hash, fichas: ref._subir
-        });
-      });
-    });
-    return cadena.then(function () {
+    // v41: partes cambiadas en paralelo (4 hilos), igual que
+    // publicar; antes iban una por una y competían con la subida.
+    var porSubir = refs.filter(function (ref) { return ref._subir; });
+    var siguienteParte = 0;
+    function hiloPanel() {
+      if (siguienteParte >= porSubir.length) return Promise.resolve();
+      var ref = porSubir[siguienteParte++];
+      return pedirFuncionPanel(datos, token, {
+        accion: 'panel-estado-parte',
+        sesion: sesionPanel, parte: ref.parte,
+        totalPartes: refs.length,
+        hash: ref.hash, fichas: ref._subir
+      }).then(hiloPanel);
+    }
+    var hilosPanel = [];
+    for (var hp = 0; hp < Math.min(4, porSubir.length); hp++) {
+      hilosPanel.push(hiloPanel());
+    }
+    return Promise.all(hilosPanel).then(function () {
       return pedirFuncionPanel(datos, token, {
         accion: 'panel-estado-finalizar',
         baseRevision: panelServidor.revision,
@@ -4655,7 +4698,7 @@
       panelServidor.ultimoError = error.codigo || 'error';
       pintarEstadoPanelServidor(
         error.codigo === 'funcion-vieja'
-          ? 'Falta actualizar la función de Supabase a la v40 ' +
+          ? 'Falta actualizar la función de Supabase a la v41 ' +
             'para guardar el panel en el servidor.'
           : error.codigo === 'sin-sesion'
             ? 'Inicia sesión en la sección 6 para guardar tu ' +
@@ -4783,7 +4826,7 @@
       panelServidor.ultimoError = error.codigo || 'error';
       pintarEstadoPanelServidor(
         error.codigo === 'funcion-vieja'
-          ? 'Falta actualizar la función de Supabase a la v40 ' +
+          ? 'Falta actualizar la función de Supabase a la v41 ' +
             'para guardar el panel en el servidor.'
           : error.codigo === 'sin-sesion'
             ? 'Inicia sesión en la sección 6 para traer tu ' +
@@ -5155,7 +5198,7 @@
           error.codigo === 'clave-mala'
             ? 'TMDb rechazó esa clave: no se guardó y la anterior sigue igual.'
             : error.codigo === 'funcion-vieja'
-              ? 'Falta actualizar la función de Supabase a la v40 para guardar la clave en el servidor.'
+              ? 'Falta actualizar la función de Supabase a la v41 para guardar la clave en el servidor.'
               : A.detalleErrorReal(error, 'Supabase').mensaje,
           'error');
       }).then(function () {

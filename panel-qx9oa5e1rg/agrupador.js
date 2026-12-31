@@ -1534,14 +1534,14 @@
   // v32: mientras Supabase completa solo, el panel NO publica ni
   // arranca su automático local encima (eso chocaba y daba 500).
   // «Trabajando» = una tanda en curso reciente, o pendiente con
-  // avance reciente (el cron corre cada 15 min). Si el estado
+  // avance reciente (el cron corre cada 5 min). Si el estado
   // quedó viejo (>45 min sin actualizar), no bloquea para siempre.
   function automaticoServidorTrabajando(estadoServidor, ahoraMs) {
     if (!estadoServidor) return false;
     var ahora = Number(ahoraMs) || Date.now();
     var enCurso = estadoServidor.en_curso
       ? new Date(estadoServidor.en_curso).getTime() : NaN;
-    if (isFinite(enCurso) && ahora - enCurso < 15 * 60 * 1000) {
+    if (isFinite(enCurso) && ahora - enCurso < 10 * 60 * 1000) {
       return true;
     }
     if (!estadoServidor.pendiente) return false;
@@ -1549,11 +1549,11 @@
     var actualizado = estadoServidor.actualizado
       ? new Date(estadoServidor.actualizado).getTime() : NaN;
     if (!isFinite(actualizado)) return true;
-    return ahora - actualizado < 45 * 60 * 1000;
+    return ahora - actualizado < 20 * 60 * 1000;
   }
 
   // v33: barra de progreso en tiempo real del automático.
-  // El servidor hace tandas de 500 fichas cada 15 minutos y
+  // v41: el servidor hace tandas de 1.000 fichas cada 5 minutos y
   // publica en la app cada 2.000 fichas completadas (o al
   // terminar). Con hechas/faltan se estima cuánto falta para
   // la próxima publicación y para terminar todo. Es aproximado:
@@ -1628,9 +1628,9 @@
     var enCurso = estadoServidor.en_curso
       ? new Date(estadoServidor.en_curso).getTime() : NaN;
     var tandaEnCurso = isFinite(enCurso) &&
-      ahora - enCurso < 15 * 60 * 1000;
-    var tandasRestantes = Math.ceil(faltan / 500);
-    var finEstimado = base + tandasRestantes * 15 * 60 * 1000;
+      ahora - enCurso < 10 * 60 * 1000;
+    var tandasRestantes = Math.ceil(faltan / 1000);
+    var finEstimado = base + tandasRestantes * 5 * 60 * 1000;
     var minutosRestantes = faltan
       ? Math.max(0, Math.ceil((finEstimado - ahora) / 60000)) : 0;
     // Próxima publicación: cada 2.000 hechas desde la última
@@ -1642,14 +1642,14 @@
     var fichasParaPublicar = faltan
       ? Math.max(0, 2000 - (hechas - promovidas)) : 0;
     var tandasParaPublicar = Math.ceil(
-      Math.min(fichasParaPublicar, faltan) / 500);
+      Math.min(fichasParaPublicar, faltan) / 1000);
     var publicacionEstimada = base +
-      tandasParaPublicar * 15 * 60 * 1000;
+      tandasParaPublicar * 5 * 60 * 1000;
     var minutosParaPublicar = faltan
       ? Math.max(0, Math.ceil((publicacionEstimada - ahora) / 60000))
       : 0;
     var segundosSiguienteTanda = (faltan && !tandaEnCurso)
-      ? Math.max(0, Math.ceil((base + 15 * 60 * 1000 - ahora) / 1000))
+      ? Math.max(0, Math.ceil((base + 5 * 60 * 1000 - ahora) / 1000))
       : 0;
     return {
       hechas: hechas, faltan: faltan, total: total,
@@ -2273,15 +2273,61 @@
       }).join(',') + '}';
   }
   function firmaCatalogo(fichas) {
-    var texto = textoEstable(fichas || []);
+    // v41: misma firma de siempre, pero sin armar un texto de
+    // ~12 MB en memoria (eso congelaba el panel con 14.599
+    // fichas): se firma pedazo a pedazo al recorrer.
     var h1 = 0x811c9dc5;
     var h2 = 0x01000193;
-    for (var i = 0; i < texto.length; i++) {
-      var c = texto.charCodeAt(i);
-      h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
-      h2 = (Math.imul(h2, 33) ^ c) >>> 0;
+    var largo = 0;
+    function alimentar(texto) {
+      largo += texto.length;
+      for (var i = 0; i < texto.length; i++) {
+        var c = texto.charCodeAt(i);
+        h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+        h2 = (Math.imul(h2, 33) ^ c) >>> 0;
+      }
     }
-    return h1.toString(16) + '-' + h2.toString(16) + '-' + texto.length;
+    function recorrer(valor) {
+      if (valor === null || typeof valor !== 'object') {
+        alimentar(JSON.stringify(valor === undefined ? null : valor));
+        return;
+      }
+      if (Array.isArray(valor)) {
+        alimentar('[');
+        valor.forEach(function (v, i) {
+          if (i) alimentar(',');
+          recorrer(v);
+        });
+        alimentar(']');
+        return;
+      }
+      alimentar('{');
+      var primero = true;
+      // v41: casi todas las fichas tienen la misma forma; el
+      // orden de claves se cachea y no se ordena 14.599 veces.
+      var claves = Object.keys(valor);
+      var forma = claves.join('\u0001');
+      var ordenadas = firmaCatalogo._formas &&
+        firmaCatalogo._formas.get(forma);
+      if (!ordenadas) {
+        ordenadas = claves.slice().sort();
+        if (!firmaCatalogo._formas) firmaCatalogo._formas = new Map();
+        if (firmaCatalogo._formas.size > 200) {
+          firmaCatalogo._formas.clear();
+        }
+        firmaCatalogo._formas.set(forma, ordenadas);
+      }
+      ordenadas.forEach(function (k) {
+        if (valor[k] === undefined) return;
+        if (!primero) alimentar(',');
+        primero = false;
+        alimentar(JSON.stringify(k) + ':');
+        recorrer(valor[k]);
+      });
+      alimentar('}');
+    }
+    recorrer(fichas || []);
+    return h1.toString(16) + '-' + h2.toString(16) + '-' + largo;
   }
 
   /*
@@ -2348,8 +2394,8 @@
   // si falla y el catálogo se publica completo o nada al final.
   function partesPublicacionCatalogo(catalogo, maxFichas, maxBytes) {
     var fichas = (catalogo && catalogo.fichas) || [];
-    var limiteFichas = Math.max(1, Number(maxFichas) || 250);
-    var limiteBytes = Math.max(65536, Number(maxBytes) || 350000);
+    var limiteFichas = Math.max(1, Number(maxFichas) || 500);
+    var limiteBytes = Math.max(65536, Number(maxBytes) || 700000);
     var partes = [];
     var actual = [];
     var bytes = 2;
@@ -2367,6 +2413,22 @@
     });
     if (actual.length || !partes.length) partes.push(actual);
     return partes;
+  }
+
+  // v41: plan de subida con bytes por parte ya calculados una
+  // sola vez; el panel sube 4 partes a la vez y arma cada cuerpo
+  // recién cuando le toca (no 59 textos guardados en memoria).
+  function planPublicacionCatalogo(catalogo) {
+    var partes = partesPublicacionCatalogo(catalogo);
+    var bytesPartes = partes.map(function (parte) {
+      return JSON.stringify(parte).length + 512;
+    });
+    return {
+      partes: partes,
+      bytesPartes: bytesPartes,
+      bytesTotales: bytesPartes.reduce(function (a, b) { return a + b; }, 0),
+      concurrencia: 4
+    };
   }
 
   // Copia para el CDN gratis: sin «rev» (marca interna del
@@ -3229,7 +3291,7 @@
         sufijoEstado + '. No publiqué incompleto: tu app sigue ' +
         'con lo anterior. Toca Publicar otra vez.';
     } else if (codigo === 'funcion-vieja') {
-      mensaje = 'Falta actualizar la función de Supabase a la v40 ' +
+      mensaje = 'Falta actualizar la función de Supabase a la v41 ' +
         'para publicar por partes, guardar la memoria permanente y usar tu clave TMDb oculta en el servidor. No publiqué incompleto.';
     } else if (codigo === 'conexion-invalida') {
       mensaje = 'La conexión de Supabase no está bien puesta en la sección 6.';
@@ -4623,6 +4685,7 @@
     firmaCatalogo: firmaCatalogo,
     crearDeltaCatalogo: crearDeltaCatalogo,
     partesPublicacionCatalogo: partesPublicacionCatalogo,
+    planPublicacionCatalogo: planPublicacionCatalogo,
     catalogoParaCdn: catalogoParaCdn,
     metaCdnCatalogo: metaCdnCatalogo,
     debePublicarIncremental: debePublicarIncremental,
