@@ -1044,6 +1044,65 @@
 
   /* ---------------- 3. Corregir una ficha ---------------- */
 
+  // v45: corregir guarda solo y sube solo a la app. Antes
+  // «Guardar cambios» solo guardaba en el panel y había que ir
+  // a la sección 6 a publicar a mano; por eso la corrección no
+  // se veía en la app. La publicación se junta en una sola cola:
+  // si ya está subiendo, si Supabase completa solo o si hay otro
+  // trabajo, queda pendiente y se reintenta sola sin chocar.
+  var correccionPendientePublicar = false;
+  var correccionPublicando = false;
+  var correccionReintento = null;
+  function publicarCorreccionAutomatica() {
+    correccionPendientePublicar = true;
+    if (correccionPublicando) return Promise.resolve(false);
+    correccionPublicando = true;
+    correccionPendientePublicar = false;
+    return publicarSupabase({
+      automatico: true, soloSiCambio: true
+    }).then(function (ok) {
+      correccionPublicando = false;
+      if (ok && !correccionPendientePublicar) {
+        aviso('aviso-editor',
+          'Guardado y publicado en tu app. Se ve al abrirla ' +
+          'o en menos de un minuto si ya está abierta.', 'ok');
+        return true;
+      }
+      // No salió (Supabase completando solo, otro trabajo o
+      // falló) o entró otra corrección mientras subía: queda
+      // pendiente y se reintenta sola.
+      correccionPendientePublicar = true;
+      aviso('aviso-editor',
+        'Guardado. Subiendo a tu app solo… si Supabase está ' +
+        'completando, se publica apenas termine, sin tocar nada.',
+        'info');
+      clearTimeout(correccionReintento);
+      correccionReintento = setTimeout(function () {
+        if (correccionPendientePublicar) {
+          publicarCorreccionAutomatica();
+        }
+      }, 20000);
+      if (correccionReintento && correccionReintento.unref) {
+        correccionReintento.unref();
+      }
+      return false;
+    });
+  }
+  var correccionAutoTemporizador = null;
+  function programarGuardadoCorreccion() {
+    if (!editorId) return;
+    aviso('aviso-editor',
+      'Editando… se guarda solo y se sube solo a tu app.', 'info');
+    clearTimeout(correccionAutoTemporizador);
+    correccionAutoTemporizador = setTimeout(function () {
+      guardarFichaEditor({ automatico: true });
+    }, 1500);
+    if (correccionAutoTemporizador &&
+        correccionAutoTemporizador.unref) {
+      correccionAutoTemporizador.unref();
+    }
+  }
+
   function abrirEditor(id) {
     var ficha = buscarFicha(id);
     if (!ficha) return;
@@ -1169,21 +1228,30 @@
     caja.innerHTML = html;
   }
 
-  function guardarFichaEditor() {
+  function guardarFichaEditor(opciones) {
+    var automatico = !!(opciones && opciones.automatico);
     var ficha = buscarFicha(editorId);
-    if (!ficha) return;
+    if (!ficha) return Promise.resolve(false);
+    // En automático, un dato a medias (título vacío mientras
+    // escribe, link incompleto) no guarda ni borra nada: espera
+    // a que esté completo y el siguiente cambio lo guarda solo.
+    function invalido(mensaje) {
+      aviso('aviso-editor', automatico
+        ? 'Todavía no se guarda: ' + mensaje +
+          ' Se guarda solo apenas esté completo.'
+        : mensaje, automatico ? 'info' : 'error');
+      return Promise.resolve(false);
+    }
     // 1) Leer y validar TODO antes de tocar la ficha: si algo
     // está mal, no se guarda ni la mitad.
     var tituloNuevo = $('editor-titulo').value.trim();
     if (!tituloNuevo) {
-      aviso('aviso-editor', 'El título no puede quedar vacío.', 'error');
-      return;
+      return invalido('El título no puede quedar vacío.');
     }
     var anioTexto = $('editor-anio').value.trim();
     var anioNuevo = anioTexto ? parseInt(anioTexto, 10) : null;
     if (anioTexto && (!anioNuevo || anioNuevo < 1900 || anioNuevo > 2039)) {
-      aviso('aviso-editor', 'El año debe estar entre 1900 y 2039, o déjalo vacío.', 'error');
-      return;
+      return invalido('El año debe estar entre 1900 y 2039, o déjalo vacío.');
     }
     var tipoNuevo = $('editor-tipo').value;
     var portadaNueva = $('editor-portada').value.trim();
@@ -1194,28 +1262,24 @@
     ];
     for (var i = 0; i < camposUrl.length; i++) {
       if (camposUrl[i][0] && !A.sanitizarUrl(camposUrl[i][0])) {
-        aviso('aviso-editor',
-          'El link de ' + camposUrl[i][1] + ' debe empezar con http:// o https://', 'error');
-        return;
+        return invalido(
+          'El link de ' + camposUrl[i][1] + ' debe empezar con http:// o https://');
       }
     }
     var trailerTexto = $('editor-trailer').value.trim();
     var trailerNuevo = trailerTexto ? A.normalizarTrailerYoutube(trailerTexto) : '';
     if (trailerTexto && !trailerNuevo) {
-      aviso('aviso-editor',
-        'Ese link de tráiler no se reconoce como YouTube. Pega un link tipo https://www.youtube.com/watch?v=… o déjalo vacío.', 'error');
-      return;
+      return invalido(
+        'Ese link de tráiler no se reconoce como YouTube. Pega un link tipo https://www.youtube.com/watch?v=… o déjalo vacío.');
     }
     // Destacada a mano: solo de este año y máximo 3 por tipo,
     // contando el año/tipo que Erick está guardando ahora.
     if ($('editor-destacada').checked) {
       if (anioNuevo !== anioManual()) {
-        aviso('aviso-editor', anioNuevo
+        return invalido(anioNuevo
           ? 'No se puede destacar a mano: no es de ' + anioManual() +
             '. Solo destacadas de este año.'
-          : 'No se puede destacar a mano sin año. Pon el año de este año.',
-          'error');
-        return;
+          : 'No se puede destacar a mano sin año. Pon el año de este año.');
       }
       var yaManualMismoTipo = !!ficha._destacadaManual &&
         ficha.tipo === tipoNuevo;
@@ -1223,17 +1287,16 @@
         [tipoNuevo === 'serie' ? 'serie' : 'pelicula']
         .filter(function (f) { return f.id !== ficha.id; }).length;
       if (!yaManualMismoTipo && manualesTipo >= 3) {
-        aviso('aviso-editor', 'Ya tienes 3 ' +
+        return invalido('Ya tienes 3 ' +
           (tipoNuevo === 'serie' ? 'series' : 'películas') +
-          ' destacadas a mano. Quita una en la sección 4.', 'error');
-        return;
+          ' destacadas a mano. Quita una en la sección 4.');
       }
     }
     if (tipoNuevo !== ficha.tipo) {
       var mensaje = tipoNuevo === 'serie'
         ? 'Vas a pasar esta película a serie: sus versiones quedan como Temporada 1, Episodio 1. ¿Seguir?'
         : 'Vas a pasar esta serie a película: todas las versiones de sus episodios quedan juntas como versiones de la película. ¿Seguir?';
-      if (!window.confirm(mensaje)) return;
+      if (!window.confirm(mensaje)) return Promise.resolve(false);
     }
     // 2) Foto de respaldo: si el guardado falla, se revierte todo.
     var respaldo = JSON.parse(JSON.stringify(ficha));
@@ -1318,7 +1381,7 @@
 
     var boton = $('btn-guardar-ficha');
     boton.disabled = true;
-    guardarEstado().then(function (guardado) {
+    return guardarEstado().then(function (guardado) {
       boton.disabled = false;
       if (!guardado) {
         if (indice >= 0) estado.fichas[indice] = respaldo;
@@ -1326,13 +1389,15 @@
         aviso('aviso-editor',
           'No se pudo guardar. No se cambió nada; revisa el espacio o recarga si otra pestaña guardó.', 'error');
         renderTodo();
-        return;
+        return false;
       }
       renderTodo();
       pintarPortadaEditor(ficha.portada);
       pintarLogoEditor(ficha.logo);
       renderVersionesEditor(ficha);
-      aviso('aviso-editor', 'Cambios guardados.', 'ok');
+      aviso('aviso-editor',
+        'Guardado. Subiendo a tu app solo…', 'info');
+      return publicarCorreccionAutomatica();
     });
   }
 
@@ -1360,10 +1425,13 @@
       A.etiquetarVersiones(ficha.versiones);
     }
     marcarCambioCatalogo();
-    guardarEstado();
     renderTodo();
     renderVersionesEditor(ficha);
-    aviso('aviso-editor', 'Versión eliminada.', 'ok');
+    aviso('aviso-editor',
+      'Versión eliminada. Guardando y subiendo a tu app solo…', 'info');
+    guardarEstado().then(function (guardado) {
+      if (guardado) publicarCorreccionAutomatica();
+    });
   }
 
   function eliminarFicha(id) {
@@ -1374,8 +1442,10 @@
     marcarCambioCatalogo();
     indiceFichas.delete(id);
     if (editorId === id) cerrarEditor();
-    guardarEstado();
     renderTodo();
+    guardarEstado().then(function (guardado) {
+      if (guardado) publicarCorreccionAutomatica();
+    });
   }
 
   /* ---------------- 4. TMDb ---------------- */
@@ -3039,14 +3109,16 @@
       pintarPortadaEditor(ficha.portada);
       pintarLogoEditor(ficha.logo);
       marcarCambioCatalogo();
-      guardarEstado();
       renderTodo();
       aviso('aviso-editor',
         'Datos de TMDb aplicados: ' +
         (ficha._fondoSinTextoTmdb ? 'fondo sin nombre, ' : '') +
         (ficha.logo ? 'con logo' : 'sin logo') + ' y ' +
         (ficha.trailer ? 'con tráiler.' : 'sin tráiler.') +
-        ' Toca Guardar cambios para confirmar.', 'ok');
+        ' Guardando y subiendo a tu app solo…', 'info');
+      guardarEstado().then(function (guardado) {
+        if (guardado) publicarCorreccionAutomatica();
+      });
     }).catch(function (error) {
       aviso('aviso-editor',
         error.codigo === 'clave-mala'
@@ -5153,7 +5225,22 @@
       }
     });
 
-    $('btn-guardar-ficha').addEventListener('click', guardarFichaEditor);
+    $('btn-guardar-ficha').addEventListener('click', function () {
+      guardarFichaEditor();
+    });
+    // v45: editar portada, logo, fondo, tráiler, título, año,
+    // categoría, sinopsis o destacada guarda solo (espera a que
+    // deje de escribir) y se sube solo a la app.
+    ['editor-titulo', 'editor-anio', 'editor-categoria',
+     'editor-portada', 'editor-fondo', 'editor-logo',
+     'editor-trailer', 'editor-sinopsis'].forEach(function (id) {
+      $(id).addEventListener('input', programarGuardadoCorreccion);
+    });
+    $('editor-destacada').addEventListener('change',
+      programarGuardadoCorreccion);
+    $('editor-tipo').addEventListener('change', function () {
+      guardarFichaEditor();
+    });
     $('btn-cerrar-editor').addEventListener('click', cerrarEditor);
     $('btn-eliminar-ficha').addEventListener('click', function () {
       if (editorId) eliminarFicha(editorId);
@@ -5448,7 +5535,13 @@
             !secuenciaEnCurso && !trabajoTmdb && !publicando &&
             !importando) {
           sincronizarCompletadoServidor().then(function () {
-            intentarAutoTendenciaAlAbrir();
+            // v45: la corrección que esperaba al servidor se
+            // publica sola apenas termina de completar.
+            if (correccionPendientePublicar) {
+              publicarCorreccionAutomatica();
+            } else {
+              intentarAutoTendenciaAlAbrir();
+            }
           });
         }
       });
