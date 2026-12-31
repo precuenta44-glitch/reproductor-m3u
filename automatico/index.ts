@@ -1,4 +1,4 @@
-// completar-catalogo — Razer Max v39 (v34 cuota CDN/delta +
+// completar-catalogo — Razer Max v40 (v34 cuota CDN/delta +
 // publicar por partes sin error 500 + memoria permanente de
 // metadatos fila oculta id=3 + panel guardado en el servidor
 // fila oculta id=5 + clave TMDb oculta en el servidor fila
@@ -29,6 +29,9 @@
 //                   secretos todo sigue igual por Supabase.
 //   PUBLICAR_SOLO_EMAIL = (opcional, modo seguro) correo de Erick:
 //                   si está, publicar por partes exige su sesión.
+// v40: borrar una lista publica el resultado (aunque quede
+// vacío o mucho menor) y oculta en la app; la memoria id=3
+// nunca se borra y el título reaparece heredando al volver.
 // v39: la clave TMDb también puede guardarse/cambiarse/borrarse
 // desde el panel; queda cifrada en la fila oculta id=6 y nunca
 // se devuelve al navegador. TMDB_API_KEY de Secrets sigue
@@ -805,7 +808,7 @@ async function memoriaObtener(body: any): Promise<Response> {
     }
   }
   return json({
-    ok: true, version: 39, memoriaMetadatos: true, panelServidor: true,
+    ok: true, version: 40, memoriaMetadatos: true, panelServidor: true,
     claveTmdbServidor: true,
     cantidad: Object.keys(entradas).length, entradas,
   });
@@ -879,7 +882,9 @@ async function autorizarPanel(req: Request): Promise<boolean> {
 }
 function metaPublicacionValida(meta: any): boolean {
   return !!meta && typeof meta.hash === "string" && meta.hash.length > 3 &&
-    Number(meta.cantidad) > 0 && meta.completo === true &&
+    Number(meta.cantidad) >= 0 &&
+    (Number(meta.cantidad) > 0 || meta.borradoConfirmado === true) &&
+    meta.completo === true &&
     typeof meta.actualizado === "string" && !!meta.actualizado;
 }
 async function publicarParte(body: any): Promise<Response> {
@@ -962,7 +967,8 @@ async function publicarFinalizar(body: any): Promise<Response> {
   const viejo = viejas && viejas[0] && viejas[0].datos;
   const cantidadVieja = viejo && Array.isArray(viejo.fichas)
     ? viejo.fichas.length : 0;
-  if (cantidadVieja >= 100 && fichas.length < cantidadVieja * 0.5) {
+  if (meta.borradoConfirmado !== true && cantidadVieja >= 100 &&
+      fichas.length < cantidadVieja * 0.5) {
     return json({ error: "catalogo menor que el publicado", codigo: "menor-que-publicado", cantidadVieja }, 409);
   }
   // Publicación atómica: una sola escritura del completo ya
@@ -1117,7 +1123,7 @@ async function panelEstadoObtener(): Promise<Response> {
     }
     : null;
   return json({
-    ok: true, version: 39, panelServidor: true, claveTmdbServidor: true,
+    ok: true, version: 40, panelServidor: true, claveTmdbServidor: true,
     memoriaMetadatos: true, estado, publicado,
   });
 }
@@ -1252,7 +1258,7 @@ async function panelEstadoFinalizar(body: any): Promise<Response> {
     })),
   };
   await guardarCatalogo(ID_PANEL, estado);
-  return json({ ok: true, version: 39, panelServidor: true, claveTmdbServidor: true, estado });
+  return json({ ok: true, version: 40, panelServidor: true, claveTmdbServidor: true, estado });
 }
 
 
@@ -1359,7 +1365,7 @@ async function claveTmdbEfectiva(): Promise<string> {
 function respuestaEstadoClaveTmdb(estado: any): Response {
   // Solo sí/no y origen: la clave (ni un pedazo) nunca sale.
   return json({
-    ok: true, version: 39, claveTmdbServidor: true,
+    ok: true, version: 40, claveTmdbServidor: true,
     guardada: !!estado.guardada, borrada: !!estado.borrada,
     origen: estado.origen || "",
     actualizada: estado.actualizada || "",
@@ -1501,7 +1507,7 @@ async function tmdbPedir(body: any): Promise<Response> {
       error: "TMDb respondio raro", codigo: "respuesta-invalida",
     }, 502);
   }
-  return json({ ok: true, version: 39, datos });
+  return json({ ok: true, version: 40, datos });
 }
 
 Deno.serve(async (req: Request) => {
@@ -1530,9 +1536,9 @@ Deno.serve(async (req: Request) => {
     try {
       if (cuerpo.accion === "publicar-estado") {
         return json({
-          ok: true, version: 39, publicarPorPartes: true,
+          ok: true, version: 40, publicarPorPartes: true,
           memoriaMetadatos: true, panelServidor: true,
-          claveTmdbServidor: true,
+          claveTmdbServidor: true, borradoListaServidor: true,
         });
       }
       if (cuerpo.accion === "tmdb-clave-estado") {
