@@ -1,4 +1,5 @@
-// completar-catalogo — Razer Max v34 (v31 automático + v34 cuota CDN/delta)
+// completar-catalogo — Razer Max v35 (v34 cuota CDN/delta +
+// publicar por partes sin error 500)
 // Completa portadas/fondos sin nombre/logos/tráilers en TMDb y
 // publica en la app SIN que el panel esté abierto. Lo despierta
 // pg_cron cada 15 minutos (ver supabase-automatico.sql).
@@ -23,7 +24,10 @@
 //   R2_BUCKET     = (opcional, cuota) publica la misma copia en
 //                   el R2 de Erick (salida gratis). Sin estos
 //                   secretos todo sigue igual por Supabase.
-// SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY los pone Supabase solo.
+//   PUBLICAR_SOLO_EMAIL = (opcional, modo seguro) correo de Erick:
+//                   si está, publicar por partes exige su sesión.
+// SUPABASE_URL, SUPABASE_ANON_KEY y SUPABASE_SERVICE_ROLE_KEY
+// los pone Supabase solo.
 
 const TANDA = 500;
 const CONCURRENCIA = 8;
@@ -46,13 +50,22 @@ const R2_ACCESS_KEY_ID = Deno.env.get("R2_ACCESS_KEY_ID") || "";
 const R2_SECRET_ACCESS_KEY = Deno.env.get("R2_SECRET_ACCESS_KEY") || "";
 const R2_BUCKET = Deno.env.get("R2_BUCKET") || "peliculas";
 const MAX_FICHAS_DELTA = 4000;
+const ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY") || "";
+const PUBLICAR_SOLO_EMAIL =
+  (Deno.env.get("PUBLICAR_SOLO_EMAIL") || "").trim().toLowerCase();
 
 type Ficha = Record<string, any>;
 
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers":
+    "authorization, apikey, content-type, x-cron-secret",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
 function json(obj: unknown, status = 200): Response {
   return new Response(JSON.stringify(obj), {
     status,
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...CORS },
   });
 }
 
@@ -473,7 +486,218 @@ async function guardarCatalogo(id: number, catalogo: any): Promise<void> {
   });
 }
 
+// ---------- v35: publicar por partes (sin error 500) ----------
+// El panel subía los ~9,9 MB de una sola vez con la clave anon
+// y Supabase cortaba por tiempo límite: error 500. Ahora sube
+// partes chicas aquí; esta función (service_role, tiempo
+// amplio) las guarda como filas temporales que nadie lee,
+// verifica que estén TODAS y que la firma calce, y recién
+// entonces publica el catálogo completo en id=1. Si falta una
+// parte o algo no calza, id=1 no se toca: completo o nada.
+function idPartePublicacion(sesion: string, parte: number): number {
+  let h = 0;
+  for (let i = 0; i < sesion.length; i++) {
+    h = (Math.imul(h, 31) + sesion.charCodeAt(i)) >>> 0;
+  }
+  return 10000 + (h % 8000) * 200 + parte;
+}
+async function autorizarPanel(req: Request): Promise<boolean> {
+  const token = (req.headers.get("authorization") || "")
+    .replace(/^Bearer\s+/i, "").trim();
+  if (!token) return false;
+  if (!PUBLICAR_SOLO_EMAIL && ANON_KEY && token === ANON_KEY) {
+    return true; // modo compatible: igual que publicar con anon
+  }
+  // Sesión de Erick (o cualquier sesión si no hay correo fijado).
+  try {
+    const r = await fetch(SUPABASE_URL + "/auth/v1/user", {
+      headers: { apikey: ANON_KEY || token, Authorization: "Bearer " + token },
+    });
+    if (!r.ok) return false;
+    const usuario = await r.json();
+    if (PUBLICAR_SOLO_EMAIL) {
+      return String(usuario.email || "").toLowerCase() ===
+        PUBLICAR_SOLO_EMAIL;
+    }
+    return !!usuario.id;
+  } catch (_e) {
+    return false;
+  }
+}
+function metaPublicacionValida(meta: any): boolean {
+  return !!meta && typeof meta.hash === "string" && meta.hash.length > 3 &&
+    Number(meta.cantidad) > 0 && meta.completo === true &&
+    typeof meta.actualizado === "string" && !!meta.actualizado;
+}
+async function publicarParte(body: any): Promise<Response> {
+  const sesion = String(body.sesion || "");
+  const parte = Number(body.parte);
+  const totalPartes = Number(body.totalPartes);
+  if (!/^[a-zA-Z0-9-]{8,80}$/.test(sesion) ||
+      !Number.isInteger(parte) || !Number.isInteger(totalPartes) ||
+      totalPartes < 1 || totalPartes > 200 ||
+      parte < 0 || parte >= totalPartes ||
+      !metaPublicacionValida(body.catalogo) ||
+      !Array.isArray(body.fichas) || body.fichas.length > 1000 ||
+      body.fichas.some((f: any) => !f || f.id == null || !f.titulo)) {
+    return json({ error: "parte invalida" }, 400);
+  }
+  await guardarCatalogo(idPartePublicacion(sesion, parte), {
+    tipo: "parte-publicacion",
+    sesion,
+    parte,
+    totalPartes,
+    catalogo: body.catalogo,
+    fichas: body.fichas,
+    actualizado: body.catalogo.actualizado,
+  });
+  return json({ ok: true, parte, totalPartes });
+}
+async function publicarFinalizar(body: any): Promise<Response> {
+  const sesion = String(body.sesion || "");
+  const totalPartes = Number(body.totalPartes);
+  const meta = body.catalogo;
+  if (!/^[a-zA-Z0-9-]{8,80}$/.test(sesion) ||
+      !Number.isInteger(totalPartes) ||
+      totalPartes < 1 || totalPartes > 200 ||
+      !metaPublicacionValida(meta)) {
+    return json({ error: "finalizar invalido" }, 400);
+  }
+  const ids = Array.from({ length: totalPartes },
+    (_v, i) => idPartePublicacion(sesion, i));
+  const filas = await rest(
+    "catalogo?id=in.(" + ids.join(",") + ")&select=id,datos");
+  const porParte = new Map<number, any>();
+  for (const fila of filas || []) {
+    const d = fila && fila.datos;
+    if (d && d.tipo === "parte-publicacion" && d.sesion === sesion) {
+      porParte.set(Number(d.parte), d);
+    }
+  }
+  if (porParte.size !== totalPartes) {
+    return json({
+      error: "faltan partes",
+      recibidas: porParte.size, totalPartes,
+    }, 409);
+  }
+  const fichas: Ficha[] = [];
+  for (let i = 0; i < totalPartes; i++) {
+    const d = porParte.get(i);
+    if (!d || d.totalPartes !== totalPartes ||
+        !d.catalogo || d.catalogo.hash !== meta.hash ||
+        !Array.isArray(d.fichas)) {
+      return json({ error: "parte no calza", parte: i }, 409);
+    }
+    fichas.push(...d.fichas);
+  }
+  if (fichas.length !== Number(meta.cantidad) ||
+      firmaCatalogo(fichas) !== meta.hash) {
+    return json({ error: "catalogo no calza" }, 409);
+  }
+  const catalogo = {
+    version: 1,
+    actualizado: meta.actualizado,
+    completo: true,
+    hash: meta.hash,
+    cantidad: fichas.length,
+    fichas,
+  };
+  // Lo publicado manda: no pisar el grande con uno mucho menor.
+  const viejas = await rest("catalogo?id=eq.1&select=datos");
+  const viejo = viejas && viejas[0] && viejas[0].datos;
+  const cantidadVieja = viejo && Array.isArray(viejo.fichas)
+    ? viejo.fichas.length : 0;
+  if (cantidadVieja >= 100 && fichas.length < cantidadVieja * 0.5) {
+    return json({ error: "catalogo menor que el publicado" }, 409);
+  }
+  // Publicación atómica: una sola escritura del completo ya
+  // verificado. Antes de esto, la app siguió viendo el anterior.
+  await guardarCatalogo(1, catalogo);
+  // Delta id=4 para que las apps bajen solo los cambios.
+  let delta = false;
+  try {
+    if (viejo && viejo.hash && viejo.hash !== catalogo.hash &&
+        Array.isArray(viejo.fichas)) {
+      const antes = new Map(viejo.fichas.map(
+        (f: any) => [String(f.id), JSON.stringify(f)]));
+      const cambiadas = fichas.filter(
+        (f) => antes.get(String(f.id)) !== JSON.stringify(f));
+      const vistos = new Set(fichas.map((f) => String(f.id)));
+      const eliminadas = [...antes.keys()].filter((id) => !vistos.has(id));
+      if (cambiadas.length <= MAX_FICHAS_DELTA) {
+        await guardarCatalogo(4, {
+          version: 1,
+          tipo: "delta",
+          baseHash: viejo.hash,
+          baseHashSinRev: firmaCatalogo(sinRevFichas(viejo.fichas)),
+          hash: catalogo.hash,
+          hashSinRev: firmaCatalogo(sinRevFichas(fichas)),
+          cantidad: fichas.length,
+          actualizado: catalogo.actualizado,
+          completo: true,
+          cambiadas,
+          eliminadas,
+        });
+        delta = true;
+      } else {
+        await rest("catalogo?id=eq.4", { method: "DELETE" })
+          .catch(() => {});
+      }
+    }
+  } catch (_e) { /* el completo ya quedó; delta es ahorro */ }
+  const cdn = await publicarCdn(catalogo).catch(
+    () => ({ github: false, r2: false }));
+  // Estado del automático al día con el catálogo nuevo.
+  try {
+    const faltan = fichas.filter(pendiente).length;
+    await guardarEstado({
+      pendiente: faltan > 0,
+      faltan,
+      hechas: fichas.length - faltan,
+      hash_visto: faltan > 0 ? (viejo && viejo.hash) || null
+        : catalogo.hash,
+      hash_funcion: faltan > 0 ? null : catalogo.hash,
+      hechas_promovidas: faltan > 0 ? 0 : fichas.length - faltan,
+      en_curso: null,
+      mensaje: faltan > 0
+        ? "Completando solo, sin el panel: faltan " + faltan + " fichas."
+        : "Listo: todo completado y publicado solo, sin el panel.",
+    });
+  } catch (_e) { /* el cron lo recalcula */ }
+  // Limpieza de partes temporales (mejor esfuerzo).
+  await rest("catalogo?id=in.(" + ids.join(",") + ")",
+    { method: "DELETE" }).catch(() => {});
+  return json({
+    ok: true, hash: catalogo.hash,
+    cantidad: fichas.length, delta, cdn,
+  });
+}
+
 Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: CORS });
+  }
+  // v35: el panel publica por partes (sin x-cron-secret; se
+  // autoriza con su sesión o, en modo compatible, la anon).
+  let cuerpo: any = null;
+  try { cuerpo = await req.clone().json(); } catch (_e) { /* cron */ }
+  if (cuerpo && (cuerpo.accion === "publicar-parte" ||
+      cuerpo.accion === "publicar-finalizar" ||
+      cuerpo.accion === "publicar-estado")) {
+    if (!(await autorizarPanel(req))) {
+      return json({ error: PUBLICAR_SOLO_EMAIL ? "solo-erick" : "no autorizado" }, 401);
+    }
+    try {
+      if (cuerpo.accion === "publicar-estado") {
+        return json({ ok: true, version: 35, publicarPorPartes: true });
+      }
+      return cuerpo.accion === "publicar-parte"
+        ? await publicarParte(cuerpo)
+        : await publicarFinalizar(cuerpo);
+    } catch (e) {
+      return json({ error: String(e).slice(0, 200) }, 500);
+    }
+  }
   if (!CRON_SECRET || req.headers.get("x-cron-secret") !== CRON_SECRET) {
     return json({ error: "no autorizado" }, 401);
   }
