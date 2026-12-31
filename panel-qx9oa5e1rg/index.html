@@ -6,7 +6,7 @@
 <title>Razer Max — Panel de mi catálogo</title>
 <meta name="description" content="Panel privado de Razer Max para importar, ordenar y publicar el catálogo.">
 <meta name="theme-color" content="#000000">
-<link rel="stylesheet" href="styles.css?v=37">
+<link rel="stylesheet" href="styles.css?v=38">
 </head>
 <body>
 
@@ -41,7 +41,7 @@
 <header class="cabecera">
   <div class="contenedor">
     <div class="marca">
-      <img class="logo-r" src="logo.png?v=37" alt="" aria-hidden="true">
+      <img class="logo-r" src="logo.png?v=38" alt="" aria-hidden="true">
       <div class="marca-texto">
         <h1>RAZER MAX</h1>
         <p class="marca-sub">Mi panel · simple y en orden</p>
@@ -77,7 +77,7 @@
     <ol class="guia-pasos">
       <li><strong>1 · Mi lista</strong><span>Pon tu archivo o tu link.</span></li>
       <li><strong>2 · Espera</strong><span>Solo se completa lo que falta: portada y logo.</span></li>
-      <li><strong>3 · Listo</strong><span>Se guarda solo en tu app, de una vez y por tandas.</span></li>
+      <li><strong>3 · Listo</strong><span>Se guarda solo en el servidor y en tu app: ábrelo en cualquier dispositivo y se ve igual.</span></li>
     </ol>
     <p class="guia-nota">Lo demás es opcional. Si no entiendes algo, no lo toques: no hace falta.</p>
   </div>
@@ -394,9 +394,19 @@
       <span class="numero">5</span>
       <div>
         <h2>Lo guardado</h2>
-        <p class="ayuda">Se guarda solo. Aquí no tienes que hacer nada.</p>
+        <p class="ayuda">Se guarda solo <strong>en el servidor</strong>: abre este panel en cualquier celular o computadora y se ve igual, con tus listas ya importadas. Aquí no tienes que hacer nada.</p>
       </div>
       <svg class="icono-seccion" aria-hidden="true"><use href="#i-lista"/></svg>
+    </div>
+
+    <p id="estado-panel-servidor" class="conteo" aria-live="polite">Revisando lo guardado en el servidor…</p>
+    <div id="conflicto-panel-servidor" class="bloque" hidden>
+      <h3>Hay cambios en dos dispositivos</h3>
+      <p class="ayuda">Este dispositivo y otro guardaron cambios distintos. No se pisó nada: elige cuál queda. El otro se reemplaza.</p>
+      <div class="fila-botones">
+        <button type="button" class="boton principal" id="btn-panel-traer-servidor">Traer lo del servidor</button>
+        <button type="button" class="boton" id="btn-panel-guardar-este">Guardar lo de este dispositivo</button>
+      </div>
     </div>
 
     <div id="lista-origenes"></div>
@@ -405,7 +415,7 @@
     <div class="bloque bloque-peligro">
       <div>
         <h3>Borrar todo</h3>
-        <p class="ayuda">Borra el catálogo de este navegador. Lo publicado no se toca.</p>
+        <p class="ayuda">Borra el catálogo de este navegador y del panel guardado en el servidor. Lo publicado en tu app y la memoria de portadas no se tocan.</p>
       </div>
       <button type="button" class="boton peligro" id="btn-borrar-todo">
         <svg class="icono" aria-hidden="true"><use href="#i-basura"/></svg>Borrar catálogo
@@ -449,7 +459,7 @@
 
       <div class="bloque bloque-automatico">
         <h3>Sin dejar el panel abierto</h3>
-        <p class="ayuda">Supabase completa solo las portadas, fondos sin nombre, logos y tráilers que faltan, y los publica en tu app por tandas. Todo eso queda en una memoria permanente aparte: si cambias de lista, cada película que vuelva hereda su portada, fondo, logo y tráiler sin buscar otra vez; la que no venga se oculta, pero no se borra su memoria. Puedes cerrar el panel y usar otras aplicaciones. Para que 100, 1000 o más amigos no gasten tu Supabase gratis, la app baja el catálogo de espejos CDN gratis y solo los cambios; Supabase queda de respaldo.</p>
+        <p class="ayuda">Supabase completa solo las portadas, fondos sin nombre, logos y tráilers que faltan, y los publica en tu app por tandas. Todo eso queda en una memoria permanente aparte: si cambias de lista, cada película que vuelva hereda su portada, fondo, logo y tráiler sin buscar otra vez; la que no venga se oculta, pero no se borra su memoria. Tu panel también se guarda solo en el servidor: ábrelo en cualquier dispositivo y se ve igual, con todo importado. Puedes cerrar el panel y usar otras aplicaciones. Para que 100, 1000 o más amigos no gasten tu Supabase gratis, la app baja el catálogo de espejos CDN gratis y solo los cambios; Supabase queda de respaldo.</p>
         <p id="estado-automatico-servidor" class="conteo" aria-live="polite">Revisando el automático…</p>
         <div class="progreso" id="automatico-progreso-caja" hidden>
           <div class="progreso-barra" role="progressbar" aria-label="Avance del automático" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="automatico-progreso-barra"><div class="progreso-relleno" id="automatico-progreso-relleno"></div></div>
@@ -546,12 +556,12 @@
   </section>
 
   <footer class="pie">
-    <p>Razer Max · Panel privado de Erick · v37</p>
+    <p>Razer Max · Panel privado de Erick · v38</p>
   </footer>
 </main>
 
-<script src="agrupador.js?v=37"></script>
-<script src="config.js?v=37"></script>
-<script src="panel.js?v=37"></script>
+<script src="agrupador.js?v=38"></script>
+<script src="config.js?v=38"></script>
+<script src="panel.js?v=38"></script>
 </body>
 </html>

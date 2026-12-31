@@ -4,7 +4,8 @@
  * - Importa listas .m3u / .m3u8 / .m3u8.cac (link, archivo o texto pegado).
  * - Agrupa con agrupador.js: una portada por película, versiones adentro.
  * - Portadas TMDb con la clave de Erick guardada SOLO en localStorage.
- * - Estado guardado en IndexedDB para no perder el trabajo al cerrar.
+ * - Estado guardado en IndexedDB y en el servidor (v38): abrir el
+ *   panel en cualquier dispositivo se ve igual, todo importado.
  * - Publica catalogo.json o sube el catálogo a Supabase (tabla catalogo).
  */
 (function () {
@@ -26,6 +27,16 @@
   var memoriaCargada = false;
   var memoriaSucia = false;
   var promesaMemoriaLocal = null;
+  // v38: panel guardado en el servidor, igual en cualquier
+  // dispositivo. revision/hash/partes = última foto que este
+  // navegador sabe que quedó guardada en Supabase.
+  var panelServidor = {
+    listo: false, revision: 0, hash: '', hashBase: '',
+    partes: [], actualizado: '', conflicto: null,
+    sincronizando: false, pendiente: false, sucio: false,
+    temporizador: null,
+    aplicando: false, ultimoError: ''
+  };
   var mostradas = 30;
   var seccionActual = 'importar';
   var editorId = null;
@@ -52,7 +63,8 @@
     bloqueoActivo: 'panel-m3u.bloqueo-activo',
     sesionSupabase: 'panel-m3u.sesion-supabase',
     authRequerida: 'panel-m3u.auth-requerida',
-    tiempoPublicacion: 'panel-m3u.tiempo-publicacion'
+    tiempoPublicacion: 'panel-m3u.tiempo-publicacion',
+    panelServidor: 'panel-m3u.panel-servidor'
   };
 
   // Dos pestañas abiertas no se pisan: cada guardado avisa a las
@@ -279,7 +291,16 @@
           .catch(function () { /* queda sucia: reintenta luego */ })
       : Promise.resolve();
     guardando = Promise.all([
-      idbGuardar({ fichas: estado.fichas, listas: estado.listas }),
+      idbGuardar({
+        fichas: estado.fichas, listas: estado.listas,
+        panelServidor: {
+          revision: panelServidor.revision,
+          hash: panelServidor.hash,
+          hashBase: panelServidor.hashBase,
+          partes: panelServidor.partes,
+          actualizado: panelServidor.actualizado
+        }
+      }),
       guardarMemoria
     ]).then(function () {
         try {
@@ -289,7 +310,15 @@
         } catch (e) { /* sin guardar */ }
         var hora = new Date().toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' });
         $('estado-guardado').innerHTML =
-          icono('check') + '<span>Guardado en este navegador · ' + hora + '</span>';
+          icono('check') + '<span>Guardado · ' + hora +
+          ' · se guarda solo en el servidor para cualquier dispositivo</span>';
+        // v38: el mismo estado va al servidor (con espera corta
+        // para juntar cambios seguidos y subir solo lo que cambió).
+        if (panelServidor.listo && !panelServidor.aplicando &&
+            !panelServidor.conflicto) {
+          panelServidor.sucio = true;
+          programarSincronizacionPanelServidor(2500);
+        }
         return true;
       }).catch(function (error) {
         var sinEspacio = error && (error.name === 'QuotaExceededError' ||
@@ -750,7 +779,7 @@
           mostradas = 30;
           renderTodo();
           marcarCambioCatalogo();
-          pintarProgresoImportar('Guardando tu catálogo en este navegador…', 1, 1);
+          pintarProgresoImportar('Guardando tu catálogo en el servidor…', 1, 1);
           return guardarEstado();
         })
         .then(function (guardado) {
@@ -2914,8 +2943,8 @@
       return;
     }
     if (!window.confirm(
-      '¿Borrar TODO el catálogo de este navegador?\n' +
-      'Se pierden las fichas y tus correcciones guardadas aquí. ' +
+      '¿Borrar TODO el catálogo del panel?\n' +
+      'Se borra de este navegador y del panel guardado en el servidor. ' +
       'Lo publicado en Supabase no se toca y la memoria ' +
       'permanente de portadas/logos se queda: si una película ' +
       'vuelve en otra lista, hereda todo.')) return;
@@ -2926,7 +2955,7 @@
     cerrarEditor();
     guardarEstado();
     renderTodo();
-    aviso('aviso-listas', 'Catálogo borrado de este navegador.', 'ok');
+    aviso('aviso-listas', 'Catálogo borrado del panel en todos tus dispositivos.', 'ok');
   }
 
   /* ---------------- 6. Publicar ---------------- */
@@ -3068,6 +3097,7 @@
     localStorage.setItem(CLAVES.supabaseAnon, datos.anon);
     mostrarDatosApp();
     aviso('aviso-publicar', 'Datos de Supabase guardados en este navegador.', 'ok');
+    sincronizarPanelServidor(true);
   }
 
   function mensajeConexionInvalida(motivo) {
@@ -3197,6 +3227,7 @@
       guardarSesion(sesion, email);
       aviso('aviso-publicar',
         'Sesión iniciada. Ya publicas con tu cuenta; la app sigue leyendo sola.', 'ok');
+      sincronizarPanelServidor(true);
     }).catch(function (error) {
       var mensaje = error.codigo === 'sesion'
         ? 'Supabase rechazó el correo o la contraseña (error ' +
@@ -4042,6 +4073,11 @@
       soltarBloqueo();
       boton.disabled = false;
       boton.innerHTML = icono('publicar') + 'Publicar en mi app';
+      if (ok) {
+        // Lo publicado también queda en el panel del servidor.
+        panelServidor.sucio = true;
+        programarSincronizacionPanelServidor(1200);
+      }
       return ok;
     });
   }
@@ -4128,6 +4164,488 @@
       return cadena;
     }).catch(function () { return false; });
   }
+  /* v38: panel guardado en el servidor, igual en cualquier
+   * dispositivo. El estado completo del panel (fichas con sus
+   * marcas, listas y ajustes seguros) se guarda aparte del
+   * catálogo publicado (fila oculta id=5 + partes chicas).
+   * Al abrir en otro celular/computadora se baja y se ve igual:
+   * todo importado, sin volver a poner la lista. Solo suben las
+   * partes que cambiaron. La clave TMDb, la contraseña y la
+   * sesión nunca se sincronizan. Si dos dispositivos cambian
+   * desde la misma base, no se pisa ninguno: Erick elige. */
+  function ajustesPanelActuales() {
+    return {
+      autoTendencia: autoTendenciaActiva(),
+      authRequerida: authRequerida(),
+      ultimoPublicado: ultimoPublicado()
+    };
+  }
+  function fotoPanelActual() {
+    return A.crearEstadoPanel(
+      estado.fichas, estado.listas, ajustesPanelActuales());
+  }
+  function pintarEstadoPanelServidor(mensaje) {
+    var caja = $('estado-panel-servidor');
+    if (caja && mensaje) caja.textContent = mensaje;
+    var conflicto = $('conflicto-panel-servidor');
+    if (conflicto) conflicto.hidden = !panelServidor.conflicto;
+  }
+  function guardarMetaPanelServidor() {
+    try {
+      localStorage.setItem(CLAVES.panelServidor, JSON.stringify({
+        revision: panelServidor.revision,
+        hash: panelServidor.hash,
+        hashBase: panelServidor.hashBase,
+        partes: panelServidor.partes,
+        actualizado: panelServidor.actualizado
+      }));
+    } catch (e) { /* IndexedDB también lo guarda */ }
+  }
+  function adoptarMetaPanelServidor(meta) {
+    if (!meta) return;
+    panelServidor.revision = Number(meta.revision) || 0;
+    panelServidor.hash = meta.hash || '';
+    panelServidor.hashBase = meta.hash || '';
+    panelServidor.partes = Array.isArray(meta.partes)
+      ? meta.partes : [];
+    panelServidor.actualizado = meta.actualizado || '';
+    panelServidor.sucio = false;
+    guardarMetaPanelServidor();
+  }
+  function pedirFuncionPanel(datos, token, cuerpo) {
+    return pedirFuncionPublicar(
+      datos, token, JSON.stringify(cuerpo));
+  }
+  function conexionPanelServidor() {
+    var datos = datosSupabase();
+    var valida = A.validarConexionSupabase(datos.url, datos.anon);
+    if (!valida.ok) return null;
+    datos.url = valida.url;
+    return datos;
+  }
+  // Token para sincronizar el panel sin tocar la sesión: si
+  // venció, no se renueva ni se borra aquí (eso lo hace publicar);
+  // se avisa iniciar sesión y el panel local sigue intacto.
+  function tokenPanelServidor(datos) {
+    var sesion = sesionSupabase();
+    if (sesion) {
+      return sesionVigente()
+        ? Promise.resolve(sesion.accessToken)
+        : Promise.reject(crearErrorServicio('sin-sesion', 'Supabase'));
+    }
+    if (authRequerida()) {
+      return Promise.reject(crearErrorServicio('sin-sesion', 'Supabase'));
+    }
+    return Promise.resolve(datos.anon);
+  }
+  function obtenerMetaPanelServidor(datos, token) {
+    return pedirFuncionPanel(datos, token, {
+      accion: 'panel-estado-obtener'
+    }).then(function (r) {
+      if (!r || r.panelServidor !== true) {
+        throw crearErrorServicio('funcion-vieja', 'Supabase');
+      }
+      return r;
+    });
+  }
+  function aplicarEstadoPanelServidor(meta, fichas) {
+    panelServidor.aplicando = true;
+    estado.fichas = A.fusionarFichas(fichas || [], []);
+    estado.listas = A.listasPanelGuardadas(meta.listas);
+    reconstruirIndice();
+    cerrarEditor();
+    mostradas = 30;
+    var ajustes = A.ajustesPanelGuardados(meta.ajustes);
+    try {
+      localStorage.setItem(CLAVES.autoTendencia,
+        ajustes.autoTendencia ? '1' : '0');
+      if (ajustes.authRequerida) {
+        localStorage.setItem(CLAVES.authRequerida, '1');
+      } else {
+        localStorage.removeItem(CLAVES.authRequerida);
+      }
+      if (ajustes.ultimoPublicado) {
+        localStorage.setItem(CLAVES.ultimoPublicado,
+          JSON.stringify(ajustes.ultimoPublicado));
+      }
+    } catch (e) { /* sin guardar ajustes locales */ }
+    pintarInterruptorAuto();
+    pintarEstadoSesion();
+    adoptarMetaPanelServidor(meta);
+    panelServidor.conflicto = null;
+    return cargarMemoriaLocal().then(function () {
+      A.aplicarMemoriaMetadatos(estado.fichas, estado.memoria);
+      return guardarEstado();
+    }).then(function () {
+      panelServidor.aplicando = false;
+      renderTodo();
+      pintarEstadoPanelServidor(
+        'Guardado en el servidor: este panel se ve igual en ' +
+        'cualquier dispositivo (' +
+        estado.fichas.length.toLocaleString('es-PE') + ' fichas).');
+      return true;
+    }).catch(function () {
+      panelServidor.aplicando = false;
+      renderTodo();
+      return true;
+    });
+  }
+  function descargarEstadoPanelServidor(datos, token, meta) {
+    var partes = Array.isArray(meta.partes) ? meta.partes : [];
+    var fichasPorParte = new Array(partes.length);
+    var siguiente = 0;
+    function bajarUna() {
+      if (siguiente >= partes.length) return Promise.resolve();
+      var i = siguiente++;
+      var ref = partes[i];
+      return pedirFuncionPanel(datos, token, {
+        accion: 'panel-estado-obtener-parte',
+        sesion: ref.sesion, parte: ref.parte
+      }).then(function (r) {
+        if (!r || !Array.isArray(r.fichas) ||
+            A.firmaCatalogo(r.fichas) !== ref.hash) {
+          throw crearErrorServicio('verificacion', 'Supabase');
+        }
+        fichasPorParte[i] = r.fichas;
+        return bajarUna();
+      });
+    }
+    var hilos = [];
+    for (var h = 0; h < Math.min(4, partes.length); h++) {
+      hilos.push(bajarUna());
+    }
+    return Promise.all(hilos).then(function () {
+      var fichas = [];
+      fichasPorParte.forEach(function (parte) {
+        fichas.push.apply(fichas, parte || []);
+      });
+      if (fichas.length !== Number(meta.cantidad) ||
+          A.firmaCatalogo(fichas) !== meta.hashFichas) {
+        throw crearErrorServicio('verificacion', 'Supabase');
+      }
+      return aplicarEstadoPanelServidor(meta, fichas);
+    });
+  }
+  // Dispositivo nuevo y todavía sin estado del panel en el
+  // servidor: se siembra desde lo ya publicado en la app, para
+  // que se vea todo lo importado sin volver a poner la lista.
+  function sembrarPanelDesdePublicado(datos, token, publicado) {
+    return fetchConTimeout(datos.url +
+      '/rest/v1/catalogo?id=eq.1&select=' +
+      encodeURIComponent('datos'),
+      { headers: cabecerasSupabase(datos) }, 120000, 'Supabase'
+    ).then(function (r) {
+      if (!r.ok) throw crearErrorServicio('lectura', 'Supabase',
+        r.status);
+      return r.json();
+    }).then(function (filas) {
+      var catalogo = filas && filas[0] && filas[0].datos;
+      if (!catalogo || !Array.isArray(catalogo.fichas) ||
+          !catalogo.fichas.length) return false;
+      var fichas = A.fichasPanelDesdePublicado(catalogo.fichas);
+      var entradas = 0;
+      fichas.forEach(function (f) {
+        entradas += A.contarVersiones(f);
+      });
+      panelServidor.aplicando = true;
+      estado.fichas = A.fusionarFichas(fichas, []);
+      estado.listas = [{
+        id: 'servidor',
+        nombre: 'Lista guardada en el servidor',
+        fecha: catalogo.actualizado ||
+          (publicado && publicado.actualizado) || '',
+        entradas: entradas
+      }];
+      reconstruirIndice();
+      try {
+        localStorage.setItem(CLAVES.ultimoPublicado, JSON.stringify({
+          cantidad: catalogo.fichas.length,
+          fecha: catalogo.actualizado || '',
+          hash: catalogo.hash || (publicado && publicado.hash) || '',
+          semana: semanaActual()
+        }));
+      } catch (e) { /* sin guardar */ }
+      return cargarMemoriaLocal().then(function () {
+        A.aplicarMemoriaMetadatos(estado.fichas, estado.memoria);
+        return guardarEstado();
+      }).then(function () {
+        panelServidor.aplicando = false;
+        renderTodo();
+        pintarEstadoPanelServidor(
+          'Traje tu catálogo guardado en el servidor (' +
+          estado.fichas.length.toLocaleString('es-PE') +
+          ' fichas). Se ve igual en cualquier dispositivo.');
+        // Queda guardado como estado del panel para la próxima.
+        return subirEstadoPanelServidor(datos, token, true);
+      });
+    });
+  }
+  function subirEstadoPanelServidor(datos, token, forzar) {
+    if (panelServidor.sincronizando) {
+      panelServidor.pendiente = true;
+      return Promise.resolve(false);
+    }
+    var foto = fotoPanelActual();
+    if (!forzar && panelServidor.hashBase &&
+        foto.hash === panelServidor.hashBase) {
+      pintarEstadoPanelServidor(
+        'Guardado en el servidor: este panel se ve igual en ' +
+        'cualquier dispositivo (' +
+        estado.fichas.length.toLocaleString('es-PE') + ' fichas).');
+      return Promise.resolve(true);
+    }
+    panelServidor.sincronizando = true;
+    pintarEstadoPanelServidor(
+      'Guardando tu panel en el servidor para cualquier dispositivo…');
+    var sesionPanel = 'panel-' + Date.now().toString(36) + '-' +
+      Math.random().toString(36).slice(2, 10);
+    var refs = foto.partes.map(function (parte, i) {
+      var anterior = panelServidor.partes[i];
+      if (anterior && anterior.hash === parte.hash &&
+          anterior.sesion != null) {
+        return {
+          sesion: anterior.sesion, parte: anterior.parte,
+          hash: parte.hash, cantidad: parte.cantidad
+        };
+      }
+      return {
+        sesion: sesionPanel, parte: i,
+        hash: parte.hash, cantidad: parte.cantidad,
+        _subir: parte.fichas
+      };
+    });
+    var cadena = Promise.resolve();
+    refs.forEach(function (ref) {
+      if (!ref._subir) return;
+      cadena = cadena.then(function () {
+        return pedirFuncionPanel(datos, token, {
+          accion: 'panel-estado-parte',
+          sesion: sesionPanel, parte: ref.parte,
+          totalPartes: refs.length,
+          hash: ref.hash, fichas: ref._subir
+        });
+      });
+    });
+    return cadena.then(function () {
+      return pedirFuncionPanel(datos, token, {
+        accion: 'panel-estado-finalizar',
+        baseRevision: panelServidor.revision,
+        estado: {
+          version: 1,
+          actualizado: foto.actualizado,
+          cantidad: foto.cantidad,
+          hash: foto.hash,
+          hashFichas: foto.hashFichas,
+          hashPublicado: foto.hashPublicado,
+          listas: foto.listas,
+          ajustes: foto.ajustes,
+          partes: refs.map(function (ref) {
+            return {
+              sesion: ref.sesion, parte: ref.parte,
+              hash: ref.hash, cantidad: ref.cantidad
+            };
+          })
+        }
+      });
+    }).then(function (r) {
+      if (!r || !r.estado || r.estado.hash !== foto.hash) {
+        throw crearErrorServicio('verificacion', 'Supabase');
+      }
+      adoptarMetaPanelServidor(r.estado);
+      panelServidor.conflicto = null;
+      panelServidor.ultimoError = '';
+      var hora = new Date().toLocaleTimeString('es-PE',
+        { hour: '2-digit', minute: '2-digit' });
+      pintarEstadoPanelServidor(
+        'Guardado en el servidor · ' + hora +
+        ': ábrelo en cualquier dispositivo y se ve igual.');
+      $('estado-guardado').innerHTML = icono('check') +
+        '<span>Guardado en el servidor · ' + hora +
+        ' · igual en cualquier dispositivo</span>';
+      return guardarEstado().then(function () { return true; });
+    }).catch(function (error) {
+      if (error.codigo === 'conflicto-panel') {
+        panelServidor.conflicto = error.respuesta &&
+          error.respuesta.estado || true;
+        pintarEstadoPanelServidor(
+          'Otro dispositivo guardó cambios distintos. ' +
+          'No se pisó nada: elige en la sección 5 · Guardado.');
+        avisoAutomatico(
+          'Otro dispositivo guardó cambios en el panel. ' +
+          'No se pisó nada: elige en 5 · Guardado.', 'error');
+        return false;
+      }
+      panelServidor.ultimoError = error.codigo || 'error';
+      pintarEstadoPanelServidor(
+        error.codigo === 'funcion-vieja'
+          ? 'Falta actualizar la función de Supabase a la v38 ' +
+            'para guardar el panel en el servidor.'
+          : error.codigo === 'sin-sesion'
+            ? 'Inicia sesión en la sección 6 para guardar tu ' +
+              'panel en el servidor.'
+            : 'Guardado en este navegador. No se pudo guardar ' +
+              'en el servidor todavía: reintento solo.');
+      if (error.codigo !== 'funcion-vieja' &&
+          error.codigo !== 'sin-sesion') {
+        programarSincronizacionPanelServidor(30000);
+      }
+      return false;
+    }).then(function (ok) {
+      panelServidor.sincronizando = false;
+      if (panelServidor.pendiente) {
+        panelServidor.pendiente = false;
+        programarSincronizacionPanelServidor(800);
+      }
+      return ok;
+    });
+  }
+  function programarSincronizacionPanelServidor(espera) {
+    if (!panelServidor.listo || panelServidor.conflicto) return;
+    clearTimeout(panelServidor.temporizador);
+    panelServidor.temporizador = setTimeout(function () {
+      sincronizarPanelServidor(false);
+    }, espera == null ? 2500 : espera);
+    if (panelServidor.temporizador &&
+        panelServidor.temporizador.unref) {
+      panelServidor.temporizador.unref();
+    }
+  }
+  // Al abrir (y al reintentar): decide bajar, subir, sembrar
+  // desde lo publicado o avisar conflicto, sin pisar nada.
+  function sincronizarPanelServidor(esInicio) {
+    var datos = conexionPanelServidor();
+    if (!datos) {
+      panelServidor.listo = true;
+      pintarEstadoPanelServidor(
+        'Sin conexión de Supabase: se guarda solo en este navegador.');
+      return Promise.resolve(false);
+    }
+    if (panelServidor.sincronizando) {
+      panelServidor.pendiente = true;
+      return Promise.resolve(false);
+    }
+    return tokenPanelServidor(datos).then(function (token) {
+      return obtenerMetaPanelServidor(datos, token)
+        .then(function (r) {
+          var servidor = r.estado || null;
+          panelServidor.listo = true;
+          if (servidor && !panelServidor.sucio &&
+              panelServidor.revision ===
+                Number(servidor.revision) &&
+              panelServidor.hashBase === servidor.hash) {
+            pintarEstadoPanelServidor(
+              'Guardado en el servidor: este panel se ve igual ' +
+              'en cualquier dispositivo (' +
+              estado.fichas.length.toLocaleString('es-PE') +
+              ' fichas).');
+            return true;
+          }
+          var foto = fotoPanelActual();
+          var ultimo = ultimoPublicado();
+          var decision = A.decisionSincronizacionPanel({
+            cantidad: estado.fichas.length,
+            revision: panelServidor.revision,
+            hash: foto.hash,
+            hashPublicado: foto.hashPublicado,
+            hashBase: panelServidor.hashBase,
+            hashPublicadoBase: ultimo && ultimo.hash || '',
+            listasGenericas:
+              A.listasGenericasServidor(estado.listas)
+          }, servidor, r.publicado || null);
+          if (decision.accion === 'descargar' && servidor) {
+            pintarEstadoPanelServidor(
+              'Trayendo tu panel guardado en el servidor…');
+            return descargarEstadoPanelServidor(
+              datos, token, servidor);
+          }
+          if (decision.accion === 'sembrar-publicado') {
+            pintarEstadoPanelServidor(
+              'Trayendo tu catálogo guardado en el servidor…');
+            return sembrarPanelDesdePublicado(
+              datos, token, r.publicado);
+          }
+          if (decision.accion === 'igual' && servidor) {
+            adoptarMetaPanelServidor(servidor);
+            pintarEstadoPanelServidor(
+              'Guardado en el servidor: este panel se ve igual ' +
+              'en cualquier dispositivo (' +
+              estado.fichas.length.toLocaleString('es-PE') +
+              ' fichas).');
+            return true;
+          }
+          if (decision.accion === 'conflicto') {
+            panelServidor.conflicto = servidor || true;
+            pintarEstadoPanelServidor(
+              'Otro dispositivo guardó cambios distintos. ' +
+              'No se pisó nada: elige en la sección 5 · Guardado.');
+            if (esInicio) {
+              avisoAutomatico(
+                'Hay cambios del panel en dos dispositivos. ' +
+                'Elige cuál queda en 5 · Guardado.', 'error');
+            }
+            return false;
+          }
+          if (decision.accion === 'subir') {
+            if (servidor && panelServidor.revision !==
+                Number(servidor.revision)) {
+              // Subir sobre la revisión nueva del servidor solo
+              // cuando la decisión ya comprobó que lo local manda
+              // (listas de verdad / cambios sin publicar).
+              panelServidor.revision = Number(servidor.revision) || 0;
+              panelServidor.partes = Array.isArray(servidor.partes)
+                ? servidor.partes : panelServidor.partes;
+            }
+            return subirEstadoPanelServidor(datos, token, false);
+          }
+          pintarEstadoPanelServidor(
+            'Tu panel se guardará solo en el servidor al importar tu lista.');
+          return true;
+        });
+    }).catch(function (error) {
+      panelServidor.listo = true;
+      panelServidor.ultimoError = error.codigo || 'error';
+      pintarEstadoPanelServidor(
+        error.codigo === 'funcion-vieja'
+          ? 'Falta actualizar la función de Supabase a la v38 ' +
+            'para guardar el panel en el servidor.'
+          : error.codigo === 'sin-sesion'
+            ? 'Inicia sesión en la sección 6 para traer tu ' +
+              'panel guardado en el servidor.'
+            : 'No se pudo revisar el servidor todavía. ' +
+              'Tu panel sigue guardado en este navegador.');
+      return false;
+    });
+  }
+  function resolverConflictoPanelServidor(traerServidor) {
+    var datos = conexionPanelServidor();
+    if (!datos) return Promise.resolve(false);
+    return tokenPanelServidor(datos).then(function (token) {
+      return obtenerMetaPanelServidor(datos, token)
+        .then(function (r) {
+          var servidor = r.estado || null;
+          panelServidor.conflicto = null;
+          pintarEstadoPanelServidor('');
+          if (traerServidor && servidor) {
+            return descargarEstadoPanelServidor(
+              datos, token, servidor);
+          }
+          if (servidor) {
+            panelServidor.revision =
+              Number(servidor.revision) || 0;
+            panelServidor.partes = Array.isArray(servidor.partes)
+              ? servidor.partes : [];
+          }
+          panelServidor.hashBase = '';
+          return subirEstadoPanelServidor(datos, token, true);
+        });
+    }).catch(function () {
+      aviso('aviso-listas',
+        'No se pudo resolver todavía. Revisa tu conexión e inténtalo otra vez.',
+        'error');
+      return false;
+    });
+  }
+
   // v32: estado del automático de Supabase. Mientras trabaja, el
   // panel no publica ni arranca su automático local encima: eso
   // chocaba con las tandas del servidor y salía error 500.
@@ -4464,6 +4982,8 @@
       var encendido = $('auto-tendencia').checked;
       try { localStorage.setItem(CLAVES.autoTendencia, encendido ? '1' : '0'); }
       catch (e) { /* sin guardar */ }
+      panelServidor.sucio = true;
+      programarSincronizacionPanelServidor(1200);
       if (encendido) {
         avisoAutomatico('Actualización automática encendida.', 'ok');
         intentarAutoTendenciaAlAbrir();
@@ -4505,6 +5025,12 @@
       if (boton) eliminarLista(boton.getAttribute('data-eliminar-lista'));
     });
     $('btn-borrar-todo').addEventListener('click', borrarTodo);
+    $('btn-panel-traer-servidor').addEventListener('click', function () {
+      resolverConflictoPanelServidor(true);
+    });
+    $('btn-panel-guardar-este').addEventListener('click', function () {
+      resolverConflictoPanelServidor(false);
+    });
 
     $('btn-descargar').addEventListener('click', descargarCatalogo);
     $('btn-descargar-tendencias').addEventListener('click', descargarTendencias);
@@ -4516,6 +5042,8 @@
         else localStorage.removeItem(CLAVES.authRequerida);
       } catch (e) { /* sin guardar */ }
       pintarEstadoSesion();
+      panelServidor.sucio = true;
+      programarSincronizacionPanelServidor(1200);
       aviso('aviso-publicar', activada
         ? 'Listo: sin tu sesión ya no se publica desde este navegador.'
         : 'Modo compatible: sin sesión se publica con anon, como antes.',
@@ -4544,8 +5072,11 @@
   }
 
   window.addEventListener('online', function () {
-    // Al volver internet, el reintento pendiente sale ya, sin
-    // esperar a que venza el temporizador.
+    // Al volver internet, el panel se guarda en el servidor y el
+    // reintento pendiente sale ya, sin esperar el temporizador.
+    if (panelServidor.listo && !panelServidor.conflicto) {
+      sincronizarPanelServidor(false);
+    }
     if (!autoTendenciaActiva()) return;
     if (temporizadorReintentoAuto || reintentoAutoVenceEn) {
       ejecutarReintentoAuto(true);
@@ -4559,6 +5090,12 @@
   document.addEventListener('visibilitychange', function () {
     if (document.hidden && estado.fichas.length) {
       guardarEstado(); // todo guardado de una vez al salir
+    }
+    if (!document.hidden && panelServidor.listo &&
+        !panelServidor.conflicto && !importando && !publicando) {
+      // Volver a esta pestaña: si otro dispositivo guardó, se
+      // refleja aquí igual (solo baja si aquí no se tocó nada).
+      sincronizarPanelServidor(false);
     }
     if (!document.hidden && reintentoAutoVenceEn &&
         Date.now() >= reintentoAutoVenceEn) {
@@ -4619,12 +5156,67 @@
       }
     }, 1000);
     if (relojProgreso && relojProgreso.unref) relojProgreso.unref();
+    // v38: cada minuto se revisa si otro dispositivo guardó el
+    // panel (meta chica; solo baja si cambió y aquí no se tocó).
+    var vigilanciaPanel = setInterval(function () {
+      if (panelServidor.listo && !panelServidor.conflicto &&
+          !panelServidor.sincronizando && !importando &&
+          !publicando && !secuenciaEnCurso && !trabajoTmdb) {
+        sincronizarPanelServidor(false);
+      }
+    }, 60000);
+    if (vigilanciaPanel && vigilanciaPanel.unref) {
+      vigilanciaPanel.unref();
+    }
     pintarEstadoSesion();
     mostrarDatosApp();
+
+    // v38: meta de la última foto guardada en el servidor.
+    try {
+      var metaGuardada = JSON.parse(
+        localStorage.getItem(CLAVES.panelServidor) || 'null');
+      if (metaGuardada && metaGuardada.revision) {
+        panelServidor.revision = Number(metaGuardada.revision) || 0;
+        panelServidor.hash = metaGuardada.hash || '';
+        panelServidor.hashBase = metaGuardada.hashBase ||
+          metaGuardada.hash || '';
+        panelServidor.partes = Array.isArray(metaGuardada.partes)
+          ? metaGuardada.partes : [];
+        panelServidor.actualizado = metaGuardada.actualizado || '';
+      }
+    } catch (e) { /* sin meta local: se decide por hash publicado */ }
+
+    function despuesDeCargarLocal() {
+      renderTodo();
+      // Primero el panel guardado en el servidor (igual en
+      // cualquier dispositivo); después el automático.
+      return sincronizarPanelServidor(true).then(function () {
+        return leerEstadoAutomaticoServidor(true);
+      }).then(function () {
+        if (servidorCompletandoSolo()) return null;
+        return sincronizarCompletadoServidor().then(function () {
+          intentarAutoTendenciaAlAbrir();
+        });
+      });
+    }
 
     cargarMemoriaLocal();
     idbLeer().then(function (guardado) {
       if (guardado && Array.isArray(guardado.fichas)) {
+        if (guardado.panelServidor &&
+            guardado.panelServidor.revision) {
+          panelServidor.revision =
+            Number(guardado.panelServidor.revision) || 0;
+          panelServidor.hash = guardado.panelServidor.hash || '';
+          panelServidor.hashBase =
+            guardado.panelServidor.hashBase ||
+            guardado.panelServidor.hash || '';
+          panelServidor.partes =
+            Array.isArray(guardado.panelServidor.partes)
+              ? guardado.panelServidor.partes : [];
+          panelServidor.actualizado =
+            guardado.panelServidor.actualizado || '';
+        }
         var antes = guardado.fichas.length + '|' + guardado.fichas.map(function (f) {
           return f.tipo + ':' + f.titulo;
         }).join(',');
@@ -4653,27 +5245,15 @@
         }).join(',');
         if (antes !== despues) guardarEstado();
         $('estado-guardado').innerHTML = icono('check') + '<span>' + (estado.fichas.length
-          ? 'Se recuperó tu catálogo guardado en este navegador (' +
+          ? 'Se recuperó tu catálogo guardado (' +
             estado.fichas.length + ' fichas).'
-          : 'Tu trabajo se guarda solo en este navegador.') + '</span>';
+          : 'Tu trabajo se guarda solo en el servidor.') + '</span>';
       }
-      renderTodo();
-      leerEstadoAutomaticoServidor(true).then(function () {
-        if (servidorCompletandoSolo()) return null;
-        return sincronizarCompletadoServidor().then(function () {
-          intentarAutoTendenciaAlAbrir();
-        });
-      });
+      return despuesDeCargarLocal();
     }).catch(function () {
       $('estado-guardado').innerHTML = icono('alerta') +
-        '<span>Este navegador no guarda el trabajo. Descarga un respaldo en la sección 6.</span>';
-      renderTodo();
-      leerEstadoAutomaticoServidor(true).then(function () {
-        if (servidorCompletandoSolo()) return null;
-        return sincronizarCompletadoServidor().then(function () {
-          intentarAutoTendenciaAlAbrir();
-        });
-      });
+        '<span>Este navegador no guarda el trabajo. Tu panel se trae del servidor.</span>';
+      return despuesDeCargarLocal();
     });
   }
 

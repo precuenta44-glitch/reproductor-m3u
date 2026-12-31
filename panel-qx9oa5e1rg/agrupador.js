@@ -3227,7 +3227,7 @@
         sufijoEstado + '. No publiqué incompleto: tu app sigue ' +
         'con lo anterior. Toca Publicar otra vez.';
     } else if (codigo === 'funcion-vieja') {
-      mensaje = 'Falta actualizar la función de Supabase a la v37 ' +
+      mensaje = 'Falta actualizar la función de Supabase a la v38 ' +
         'para publicar por partes y guardar la memoria permanente. No publiqué incompleto.';
     } else if (codigo === 'conexion-invalida') {
       mensaje = 'La conexión de Supabase no está bien puesta en la sección 6.';
@@ -4328,6 +4328,188 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /* v38: panel guardado en el servidor, igual en cualquier           */
+  /* dispositivo. El estado completo del panel (fichas con sus        */
+  /* marcas internas, listas y ajustes seguros) vive aparte del      */
+  /* catálogo publicado, en la fila oculta catalogo id=5 + partes.   */
+  /* Abrir el panel en otro celular/computadora baja ese estado y    */
+  /* se ve igual que en el primero: mismas películas, series,        */
+  /* listas, logos y tráilers. La clave TMDb, la contraseña y la     */
+  /* sesión NUNCA se sincronizan.                                    */
+  /* ------------------------------------------------------------------ */
+
+  // Ficha tal como la guarda el panel, sin campos pasajeros de
+  // búsqueda que solo sirven en esta pestaña.
+  function fichaPanelGuardada(ficha) {
+    var copia = {};
+    Object.keys(ficha || {}).forEach(function (k) {
+      if (k === '_claveBusqueda' || k === '_claveTitulo') return;
+      copia[k] = ficha[k];
+    });
+    return JSON.parse(JSON.stringify(copia));
+  }
+  function listasPanelGuardadas(listas) {
+    return (Array.isArray(listas) ? listas : []).slice(0, 200)
+      .map(function (l) {
+        return {
+          id: String((l && l.id) || ''),
+          nombre: String((l && l.nombre) || 'Lista'),
+          fecha: String((l && l.fecha) || ''),
+          entradas: Number(l && l.entradas) || 0
+        };
+      }).filter(function (l) { return l.id; });
+  }
+  // Ajustes seguros que sí viajan entre dispositivos. Nada de
+  // claves: ni TMDb, ni contraseña, ni sesión, ni anon.
+  function ajustesPanelGuardados(ajustes) {
+    ajustes = ajustes || {};
+    var ultimo = ajustes.ultimoPublicado || null;
+    return {
+      autoTendencia: ajustes.autoTendencia !== false,
+      authRequerida: !!ajustes.authRequerida,
+      ultimoPublicado: ultimo && ultimo.hash ? {
+        cantidad: Number(ultimo.cantidad) || 0,
+        fecha: String(ultimo.fecha || ''),
+        hash: String(ultimo.hash),
+        semana: String(ultimo.semana || '')
+      } : null
+    };
+  }
+  // Foto completa del panel lista para guardar en el servidor:
+  // fichas en partes chicas (solo suben las partes que cambiaron)
+  // y firmas para verificar que llegó completo o nada.
+  function crearEstadoPanel(fichas, listas, ajustes, actualizado) {
+    // Primero el hash publicado: crearCatalogo normaliza las
+    // destacadas en las fichas; clonando después, la foto ya
+    // queda estable y la próxima vez solo cambia lo tocado.
+    var hashPublicado = crearCatalogo(fichas || []).hash;
+    var guardadas = (fichas || []).map(fichaPanelGuardada);
+    var listasOk = listasPanelGuardadas(listas);
+    var ajustesOk = ajustesPanelGuardados(ajustes);
+    // Partes de tamaño fijo: corregir una ficha cambia UNA
+    // parte, no corre los bordes de todas las demás.
+    var partes = partesPublicacionCatalogo(
+      { fichas: guardadas }, 250, Number.MAX_SAFE_INTEGER)
+      .map(function (parte) {
+        return {
+          fichas: parte,
+          cantidad: parte.length,
+          hash: firmaCatalogo(parte)
+        };
+      });
+    return {
+      version: 1,
+      actualizado: actualizado || new Date().toISOString(),
+      cantidad: guardadas.length,
+      hashFichas: firmaCatalogo(guardadas),
+      hashPublicado: hashPublicado,
+      hash: firmaCatalogo([{
+        fichas: guardadas, listas: listasOk, ajustes: ajustesOk
+      }]),
+      listas: listasOk,
+      ajustes: ajustesOk,
+      partes: partes
+    };
+  }
+  // Lo publicado en la app, de vuelta a fichas del panel: para
+  // sembrar el panel de un dispositivo nuevo cuando todavía no
+  // hay estado guardado en el servidor (se ve lo importado).
+  function fichasPanelDesdePublicado(fichas) {
+    return (fichas || []).map(function (f) {
+      var copia = JSON.parse(JSON.stringify(f || {}));
+      if (copia.destacadaManual) {
+        copia._destacadaManual = true;
+        var orden = copia.ordenDestacadaManual ||
+          copia.ordenDestacada;
+        if (orden) copia._ordenDestacadaManual = orden;
+      }
+      if (copia.fondoSinTexto) copia._fondoSinTextoTmdb = true;
+      if (copia.rev) {
+        copia._tmdbRevisado = true;
+        copia._tmdbCompletoRevisado = true;
+        copia._busquedaCompletaV27 = true;
+        copia._busquedaAmpliaLogo = true;
+        copia._busquedaAmpliaFondo = true;
+        if (!copia.tmdb_id) copia._sinCoincidencia = true;
+      }
+      if (!Array.isArray(copia.versiones)) copia.versiones = [];
+      if (!Array.isArray(copia.temporadas)) copia.temporadas = [];
+      if (!Array.isArray(copia.generos)) copia.generos = [];
+      return copia;
+    });
+  }
+  function listasGenericasServidor(listas) {
+    var ok = listasPanelGuardadas(listas);
+    return ok.length === 1 && ok[0].id === 'servidor';
+  }
+  /*
+   * Qué hacer al abrir el panel: bajar lo del servidor, subir lo
+   * de este dispositivo, nada (ya igual), sembrar desde lo
+   * publicado en la app, o conflicto (los dos cambiaron desde la
+   * misma base: no se pisa ninguno sin que Erick elija).
+   * local: { cantidad, revision, hash, hashPublicado, hashBase,
+   *          hashPublicadoBase, listasGenericas }
+   * servidor: meta guardada o null. publicado: { hash } o null.
+   */
+  function decisionSincronizacionPanel(local, servidor, publicado) {
+    local = local || {};
+    var cantidadLocal = Number(local.cantidad) || 0;
+    if (!servidor) {
+      if (cantidadLocal > 0) return { accion: 'subir', motivo: 'sembrar-servidor' };
+      if (publicado && publicado.hash) {
+        return { accion: 'sembrar-publicado', motivo: 'dispositivo-nuevo' };
+      }
+      return { accion: 'nada', motivo: 'vacio' };
+    }
+    var revisionServidor = Number(servidor.revision) || 0;
+    var revisionLocal = Number(local.revision) || 0;
+    if (!cantidadLocal) return { accion: 'descargar', motivo: 'dispositivo-nuevo' };
+    if (local.hash && servidor.hash && local.hash === servidor.hash) {
+      return { accion: 'igual', motivo: 'mismo-estado' };
+    }
+    var sucioLocal = !local.hashBase || local.hash !== local.hashBase;
+    if (revisionLocal === revisionServidor) {
+      // Misma base: si este dispositivo cambió, sube; si no, baja.
+      return sucioLocal
+        ? { accion: 'subir', motivo: 'cambios-locales' }
+        : { accion: 'descargar', motivo: 'servidor-nuevo' };
+    }
+    if (revisionLocal > revisionServidor) {
+      return { accion: 'subir', motivo: 'local-nuevo' };
+    }
+    // El servidor va adelante. Si aquí no se tocó nada desde la
+    // base guardada, baja sin preguntar.
+    if (!sucioLocal) return { accion: 'descargar', motivo: 'servidor-nuevo' };
+    // Migración v37 (sin revisión local): se reconoce por el
+    // hash publicado en la app.
+    if (!revisionLocal && local.hashPublicado &&
+        servidor.hashPublicado &&
+        local.hashPublicado === servidor.hashPublicado) {
+      // Mismo catálogo en la app: si las listas de aquí son las
+      // de verdad y las del servidor son la genérica sembrada,
+      // sube lo de aquí para no perder los nombres.
+      return listasGenericasServidor(servidor.listas) &&
+          !local.listasGenericas
+        ? { accion: 'subir', motivo: 'listas-locales' }
+        : { accion: 'descargar', motivo: 'mismo-publicado' };
+    }
+    if (!revisionLocal && local.hashPublicadoBase &&
+        servidor.hashPublicado &&
+        local.hashPublicadoBase === servidor.hashPublicado) {
+      return { accion: 'subir', motivo: 'cambios-sin-publicar' };
+    }
+    if (!revisionLocal && servidor.ajustes &&
+        servidor.ajustes.ultimoPublicado &&
+        servidor.ajustes.ultimoPublicado.hash &&
+        local.hashPublicado &&
+        servidor.ajustes.ultimoPublicado.hash ===
+          local.hashPublicado) {
+      return { accion: 'descargar', motivo: 'servidor-adelante' };
+    }
+    return { accion: 'conflicto', motivo: 'ambos-cambiaron' };
+  }
+
+  /* ------------------------------------------------------------------ */
   var Agrupador = {
     parsearM3U: parsearM3U,
     parsearM3UEnTandas: parsearM3UEnTandas,
@@ -4430,6 +4612,13 @@
     fusionarEntradasMemoria: fusionarEntradasMemoria,
     aplicarMemoriaMetadatos: aplicarMemoriaMetadatos,
     clavesMemoriaParaPedir: clavesMemoriaParaPedir,
+    fichaPanelGuardada: fichaPanelGuardada,
+    listasPanelGuardadas: listasPanelGuardadas,
+    ajustesPanelGuardados: ajustesPanelGuardados,
+    crearEstadoPanel: crearEstadoPanel,
+    fichasPanelDesdePublicado: fichasPanelDesdePublicado,
+    listasGenericasServidor: listasGenericasServidor,
+    decisionSincronizacionPanel: decisionSincronizacionPanel,
     similitudTitulos: similitudTitulos
   };
 
