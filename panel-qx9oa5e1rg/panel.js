@@ -1828,7 +1828,7 @@
       language: 'es-ES',
       append_to_response: 'videos,images',
       include_image_language: 'es,en,null',
-      include_video_language: 'es,en'
+      include_video_language: A.IDIOMAS_IMAGENES_TMDB
     });
     return pedirTmdb(base, parametros).then(function (detalle) {
       var datos = A.datosDesdeTMDb(detalle);

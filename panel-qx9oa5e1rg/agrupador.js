@@ -1565,11 +1565,16 @@
     if (sinPortadaVisible(ficha) && rev < 3) return true;
     // v14.9 error 6: pasada rev=4 solo faltantes logo/fondo
     // sin texto/tráiler (manual no cuenta como falta).
+    // v62 datos finos: pasada rev=5 que además mira año/género
+    // faltantes y reintenta extras con búsqueda más fina.
     var faltaExtras = (!ficha.logo && !ficha._logoManual) ||
       (!ficha.trailer && !ficha._trailerManual) ||
       (!ficha.fondoSinTexto && !ficha._fondoSinTextoTmdb &&
-       !ficha._fondoManual);
-    if (faltaExtras && rev < 4) return true;
+       !ficha._fondoManual) ||
+      (!ficha.anio && !ficha._anioManual) ||
+      ((!Array.isArray(ficha.generos) || !ficha.generos.length) &&
+       !ficha._generosManual);
+    if (faltaExtras && rev < 5) return true;
     if (ficha.rev) return false;
     return !ficha.tmdb_id ||
       (!esImagenTMDb(ficha.portada) && !ficha._portadaManual) ||
@@ -1777,7 +1782,7 @@
         f.generos = s.generos.slice();
       }
       if (s.rev) {
-        f.rev = Math.max(Number(f.rev) || 0, Number(s.rev) >= 4 ? 4 : (Number(s.rev) >= 3 ? 3 : (Number(s.rev) >= 2 ? 2 : 1)));
+        f.rev = Math.max(Number(f.rev) || 0, Number(s.rev) >= 5 ? 5 : (Number(s.rev) >= 4 ? 4 : (Number(s.rev) >= 3 ? 3 : (Number(s.rev) >= 2 ? 2 : 1))));
         f._tmdbRevisado = true;
         f._tmdbCompletoRevisado = true;
         f._busquedaCompletaV27 = true;
@@ -1880,6 +1885,7 @@
     });
     if (ficha.logo) entrada.logo = ficha.logo;
     if (ficha.trailer) entrada.trailer = ficha.trailer;
+    if (Array.isArray(ficha.generos) && ficha.generos.length) entrada.generos = ficha.generos.slice();
     MANUALES_MEMORIA.forEach(function (k) {
       if (ficha[k]) entrada[k] = true;
     });
@@ -1888,7 +1894,7 @@
     });
     if (ficha.rev || ficha._busquedaCompletaV27 ||
         (ficha._tmdbCompletoRevisado && ficha._busquedaAmpliaLogo &&
-         ficha._busquedaAmpliaFondo)) entrada.rev = Number(ficha.rev) >= 4 ? 4 : (Number(ficha.rev) >= 3 ? 3 : (Number(ficha.rev) >= 2 ? 2 : 1));
+         ficha._busquedaAmpliaFondo)) entrada.rev = Number(ficha.rev) >= 5 ? 5 : (Number(ficha.rev) >= 4 ? 4 : (Number(ficha.rev) >= 3 ? 3 : (Number(ficha.rev) >= 2 ? 2 : 1)));
     var vale = entrada.tmdb_id || entrada.portada || entrada.fondo ||
       entrada.fondoDestacada || entrada.fondoDetalle ||
       entrada.logo || entrada.trailer || entrada.rev ||
@@ -1930,13 +1936,13 @@
       ['tmdb_id', 'portada', '_portadaM3u', 'fondo', '_fondoM3u',
        'fondoSinTexto', 'fondoDestacada', '_fondoDestacadaSinTexto',
        'fondoDetalle', '_fondoDetalleSinTexto',
-       'logo', 'trailer'].forEach(function (k) {
+       'logo', 'trailer', 'generos'].forEach(function (k) {
         if (nueva[k]) limpia[k] = nueva[k];
       });
       MANUALES_MEMORIA.concat(MARCAS_MEMORIA).forEach(function (k) {
         if (nueva[k]) limpia[k] = true;
       });
-      if (nueva.rev) limpia.rev = Number(nueva.rev) >= 4 ? 4 : (Number(nueva.rev) >= 3 ? 3 : (Number(nueva.rev) >= 2 ? 2 : 1));
+      if (nueva.rev) limpia.rev = Number(nueva.rev) >= 5 ? 5 : (Number(nueva.rev) >= 4 ? 4 : (Number(nueva.rev) >= 3 ? 3 : (Number(nueva.rev) >= 2 ? 2 : 1)));
       return limpia;
     }
     var salida = {};
@@ -1944,6 +1950,7 @@
     salida.tipo = nueva.tipo || salida.tipo;
     salida.titulo = nueva.titulo || salida.titulo;
     if (!salida.anio && nueva.anio) salida.anio = nueva.anio;
+    if ((!Array.isArray(salida.generos) || !salida.generos.length) && Array.isArray(nueva.generos) && nueva.generos.length) salida.generos = nueva.generos.slice();
     if (!salida.tmdb_id && nueva.tmdb_id) {
       salida.tmdb_id = nueva.tmdb_id;
     }
@@ -2014,7 +2021,7 @@
     MANUALES_MEMORIA.concat(MARCAS_MEMORIA).forEach(function (k) {
       if (nueva[k]) salida[k] = true;
     });
-    if (nueva.rev) salida.rev = Math.max(Number(salida.rev) || 0, Number(nueva.rev) >= 4 ? 4 : (Number(nueva.rev) >= 3 ? 3 : (Number(nueva.rev) >= 2 ? 2 : 1)));
+    if (nueva.rev) salida.rev = Math.max(Number(salida.rev) || 0, Number(nueva.rev) >= 5 ? 5 : (Number(nueva.rev) >= 4 ? 4 : (Number(nueva.rev) >= 3 ? 3 : (Number(nueva.rev) >= 2 ? 2 : 1))));
     return salida;
   }
 
@@ -2131,6 +2138,7 @@
         ficha.trailer, ficha.rev]);
       if (!ficha.tmdb_id && e.tmdb_id) ficha.tmdb_id = e.tmdb_id;
       if (!ficha.anio && e.anio) ficha.anio = e.anio;
+      if ((!Array.isArray(ficha.generos) || !ficha.generos.length) && Array.isArray(e.generos) && e.generos.length && !ficha._generosManual) ficha.generos = e.generos.slice();
       ['portada', 'fondo'].forEach(function (campo) {
         var manual = '_' + campo + 'Manual';
         var respaldo = '_' + campo + 'M3u';
@@ -2210,7 +2218,7 @@
         if (e[k] && !ficha[k]) ficha[k] = true;
       });
       if (e.rev) {
-        ficha.rev = Math.max(Number(ficha.rev) || 0, Number(e.rev) >= 4 ? 4 : (Number(e.rev) >= 3 ? 3 : (Number(e.rev) >= 2 ? 2 : 1)));
+        ficha.rev = Math.max(Number(ficha.rev) || 0, Number(e.rev) >= 5 ? 5 : (Number(e.rev) >= 4 ? 4 : (Number(e.rev) >= 3 ? 3 : (Number(e.rev) >= 2 ? 2 : 1))));
         ficha._tmdbRevisado = true;
         ficha._tmdbCompletoRevisado = true;
         ficha._busquedaCompletaV27 = true;
@@ -2351,10 +2359,10 @@
       // v31: marca compacta de búsqueda TMDb completa. El
       // automático de Supabase la usa para no repetir fichas
       // ya revisadas (aunque TMDb no tenga logo/tráiler).
-      rev: Number(f.rev) >= 4 ? 4 : (Number(f.rev) >= 3 ? 3 : (Number(f.rev) >= 2 ? 2 :
+      rev: Number(f.rev) >= 5 ? 5 : (Number(f.rev) >= 4 ? 4 : (Number(f.rev) >= 3 ? 3 : (Number(f.rev) >= 2 ? 2 :
         ((f.rev || f._busquedaCompletaV27 ||
         (f._tmdbCompletaRevisado && f._busquedaAmpliaLogo &&
-         f._busquedaAmpliaFondo)) ? 1 : null))),
+         f._busquedaAmpliaFondo)) ? 1 : null)))),
       versiones: (f.versiones || []).map(versionPublicable),
       temporadas: (f.temporadas || []).map(function (t) {
         return {
@@ -3886,7 +3894,7 @@
       if (video.type !== 'Trailer' && video.type !== 'Teaser') return;
       var puntaje = (video.type === 'Trailer' ? 100 : 50) +
         (video.official ? 20 : 0) +
-        (video.iso_639_1 === 'es' ? 15 : (video.iso_639_1 === 'en' ? 10 : 0)) +
+        (video.iso_639_1 === 'es' ? 15 : (video.iso_639_1 === 'en' ? 10 : (!video.iso_639_1 ? 5 : 2))) +
         Math.min(video.size || 0, 2160) / 10000;
       if (puntaje > mejorPuntaje) {
         mejorPuntaje = puntaje;
@@ -3909,7 +3917,9 @@
     // revés Inside Out») hacía que TMDb no devolviera nada.
     limpio = limpio
       .replace(/^(es|lat|cast|sub|hd|4k)\s*[-|:]\s*/i, '')
-      .replace(/\\+$/, '').trim();
+      .replace(/\[[^\]]*(hd|4k|1080p|720p|latino|castellano|subtitulado|dual)[^\]]*\]/gi, ' ')
+      .replace(/\b(p|pt|parte|part)\s*\d+\s*$/i, '')
+      .replace(/[\s\-–—\\(]+$/, '').trim();
     var lista = [];
     var vistas = {};
     function agregar(query, anioConsulta, idioma, minSim) {
@@ -3936,6 +3946,28 @@
       agregar(corte, null, 'es-ES', 90);
     }
     agregar(limpio, null, 'en-US');
+    // v62 consultas finas (espejo del servidor): secuela
+    // numerada, lado derecho del guion, año incrustado y
+    // título bilingüe pegado, con parecido alto 90/95.
+    var secuela = limpio.match(/^(.+?)\s+\d+\s*[-–—:]\s*(.+)$/);
+    if (secuela) agregar(secuela[1] + ' ' + secuela[2], null, 'es-ES', 90);
+    var lados = limpio.split(/\s*[-–—]\s+/);
+    if (lados.length > 1) {
+      var derecho = lados.slice(1).join(' ')
+        .replace(/^\d+\s+/, '').trim();
+      if (derecho.length >= 4) agregar(derecho, null, 'es-ES', 90);
+    }
+    var anioIncrustado = limpio.match(/^(.+?)\s+(?:19|20)\d{2}\s+.+$/);
+    if (anioIncrustado && anioIncrustado[1].trim().length >= 4) {
+      agregar(anioIncrustado[1], null, 'es-ES', 90);
+    }
+    var palabras = limpio.split(' ').filter(Boolean);
+    if (palabras.length >= 4) {
+      [1, 2].forEach(function (corteN) {
+        agregar(palabras.slice(0, -corteN).join(' '), null, 'es-ES', 95);
+        agregar(palabras.slice(corteN).join(' '), null, 'es-ES', 95);
+      });
+    }
     return lista;
   }
 
