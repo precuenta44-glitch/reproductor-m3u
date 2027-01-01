@@ -52,7 +52,20 @@ const TANDA_EXTRAS = 150;
 const CONCURRENCIA = 8;
 const PROMOVER_CADA = 2000;
 const PROMOVER_MS = 6 * 60 * 60 * 1000;
-const BLOQUEO_MS = 10 * 60 * 1000;
+// v58 watchdog: la tanda viva late cada 30 s (en_curso
+// fresco); si el latido para 4 min, la tanda murio (CPU/wall
+// de la plataforma, sin catch) y el siguiente cron la reinicia
+// en vez de esperar el bloqueo viejo de 10 min.
+const BLOQUEO_MS = 4 * 60 * 1000;
+const LATIDO_MS = 30 * 1000;
+// v58: presupuesto blando de la tanda. Al vencer no se toman
+// fichas nuevas, las en vuelo terminan y el avance se guarda
+// en el borrador: nunca se pierde el progreso por un corte
+// de la plataforma a mitad de tanda (con 19.650 fichas la
+// tanda de extras moria antes de guardar y hechas quedo
+// clavado en 16.376 reintentando la misma tanda).
+const PRESUPUESTO_TANDA_MS = 90 * 1000;
+const TANDA_MINIMA = 25;
 const IDIOMAS = "es,en,null,pt,fr,it,de,nl,ca,gl,eu,pl,cs,sk,hu,ro,tr,id,vi,ms,tl,sv,da,no,fi,hr,sl,lt,lv,et,sq,bs,af,sw,hi,ja,ko,zh,ru,uk,ar,fa,he,th,el,bg,sr,mk,be,ka,hy,az,kk,uz,mn,ps,ku,am,ha,yo,ig,zu,xh,ur,bn,ta,te,ml,kn,mr,pa,gu,ne,si,km,my,lo,la,eo";
 const LATINOS = ["pt","fr","it","de","nl","ca","gl","eu","pl","cs","sk","hu","ro","tr","id","vi","ms","tl","sv","da","no","fi","hr","sl","lt","lv","et","sq","bs","af","sw","la","eo"];
 
@@ -310,6 +323,29 @@ function marcadorEstado(mensaje: unknown, nombre: string): number {
   const m = String(mensaje || "").match(
     new RegExp(nombre + ":(\\d+)"));
   return m ? Number(m[1]) : 0;
+}
+// WATCHDOG PURO INICIO
+// v58: tanda adaptativa. Si una tanda muere sin guardar
+// (en_curso vencido), la siguiente va a la mitad (minimo
+// 25): una tanda que la plataforma si deja terminar. Al
+// completar una tanda entera, el tope se duplica hasta el
+// normal y la marca desaparece. El avance vive en el
+// borrador id=2, asi que reiniciar no pierde progreso.
+function tandaTrasMuerte(capActual: number): number {
+  const base = capActual > 0 ? capActual : 150;
+  return Math.max(25, Math.floor(base / 2));
+}
+function tandaTrasExito(capActual: number, capNormal: number): number {
+  if (!capActual || capActual >= capNormal) return 0;
+  const siguiente = capActual * 2;
+  return siguiente >= capNormal ? 0 : siguiente;
+}
+function tandaEfectiva(capNormal: number, capActual: number): number {
+  return capActual > 0 ? Math.min(capNormal, capActual) : capNormal;
+}
+// WATCHDOG PURO FIN
+function marcaTanda(cap: number): string {
+  return cap > 0 ? " \u00b7 tanda-actual:" + cap : "";
 }
 function mensajeDetenido(texto: string, reintentarEnMs: number,
     extra = ""): string {
@@ -1568,7 +1604,7 @@ async function publicarFinalizar(body: any): Promise<Response> {
       mensaje: (faltan > 0
         ? "Completando solo, sin el panel: faltan " + faltan + " fichas."
         : "Listo: todo completado y publicado solo, sin el panel.") +
-        " · búsqueda de extras v4 · series reales v52",
+        marcaTanda(capTanda) + MARCAS_ESTADO,
     });
   };
   const [rMemoria, rDelta, rCdn] = await Promise.all([
@@ -2659,9 +2695,20 @@ Deno.serve(async (req: Request) => {
   const estados = await rest("completado_estado?id=eq.1&select=*");
   const estado = (estados && estados[0]) || {};
   const ahora = Date.now();
-  if (estado.en_curso && ahora - new Date(estado.en_curso).getTime() < BLOQUEO_MS) {
+  const enCursoMs = estado.en_curso
+    ? new Date(estado.en_curso).getTime() : NaN;
+  if (isFinite(enCursoMs) && enCursoMs <= ahora + 2 * 60 * 1000 &&
+      ahora - enCursoMs < BLOQUEO_MS) {
     return json({ ocupado: true });
   }
+  // v58 watchdog: en_curso vencido sin estado final = la
+  // tanda anterior murio a mitad (corte de plataforma, sin
+  // catch). Se reinicia ya con tanda a la mitad y sin el
+  // trabajo extra de este ciclo (CDN/salud/limpieza), para
+  // darle todo el presupuesto a completar y guardar avance.
+  const tandaMuerta = isFinite(enCursoMs);
+  let capTanda = marcadorEstado(estado.mensaje, "tanda-actual");
+  if (tandaMuerta) capTanda = tandaTrasMuerte(capTanda);
   const ligero = await rest(
     "catalogo?id=eq.1&select=" +
     encodeURIComponent("hash:datos->>hash,cantidad:datos->cantidad"));
@@ -2674,11 +2721,11 @@ Deno.serve(async (req: Request) => {
     return json({ sinCatalogo: true });
   }
   // v56: espejo CDN al día aunque haya trabajo pendiente.
-  const cdnEstado = await asegurarCdn(publicado, estado, ahora)
-    .catch(() => null);
+  const cdnEstado = tandaMuerta ? null
+    : await asegurarCdn(publicado, estado, ahora).catch(() => null);
   // v57: salud de hosts aunque haya portadas completando.
-  const saludHosts = await revisarSaludHostsGuardados()
-    .catch(() => null);
+  const saludHosts = tandaMuerta ? null
+    : await revisarSaludHostsGuardados().catch(() => null);
   // v55: detenido con backoff y mismo catálogo = no reintentar
   // cada 5 min. Si Erick publicó algo nuevo, se trabaja ya.
   const reintentarDespues = marcadorEstado(
@@ -2731,9 +2778,14 @@ Deno.serve(async (req: Request) => {
     }).catch(() => {});
     return json({ sinClave: true, detenido: true });
   }
-  const limpieza = await limpiarPartesAbandonadas()
-    .catch(() => null);
+  const limpieza = tandaMuerta ? null
+    : await limpiarPartesAbandonadas().catch(() => null);
   await guardarEstado({ en_curso: new Date().toISOString(), pendiente: true });
+  const inicioTanda = Date.now();
+  const latido = setInterval(() => {
+    guardarEstado({ en_curso: new Date().toISOString() })
+      .catch(() => {});
+  }, LATIDO_MS);
   try {
     // 2) Borrador id=2 si sigue siendo del mismo catálogo base;
     //    si el panel publicó otro, se parte del publicado.
@@ -2794,16 +2846,21 @@ Deno.serve(async (req: Request) => {
     const primeraTanda = cola.slice(0, TANDA);
     const extrasEnTanda = primeraTanda.filter(
       (f) => faltaExtras(f) && (Number(f.rev) || 0) >= 1).length;
-    const tanda = extrasEnTanda > TANDA / 2
-      ? primeraTanda.slice(0, TANDA_EXTRAS) : primeraTanda;
+    const capNormal = extrasEnTanda > TANDA / 2
+      ? TANDA_EXTRAS : TANDA;
+    const tanda = primeraTanda.slice(
+      0, tandaEfectiva(capNormal, capTanda));
     let errores = 0;
     let erroresClave = 0;
     // v41: hilos continuos (antes grupos de 8: una ficha lenta
     // frenaba a las otras 7 hasta terminar el grupo).
     let siguienteFicha = 0;
+    let procesadas = 0;
     const hiloTmdb = async (): Promise<void> => {
-      while (siguienteFicha < tanda.length && !erroresClave) {
+      while (siguienteFicha < tanda.length && !erroresClave &&
+          Date.now() - inicioTanda < PRESUPUESTO_TANDA_MS) {
         const f = tanda[siguienteFicha++];
+        procesadas++;
         try { await completarFicha(f); delete f._erroresCompletar; }
         catch (e) {
           errores++;
@@ -2849,7 +2906,7 @@ Deno.serve(async (req: Request) => {
         hash_visto: null,
         mensaje: "La base cambió mientras completaba: no pisé " +
           "nada y re-parte del catálogo nuevo." +
-          " · búsqueda de extras v4 · series reales v52",
+          marcaTanda(capTanda) + MARCAS_ESTADO,
       }).catch(() => {});
       return json({
         baseCambio: true, hechas, faltan,
@@ -2881,7 +2938,7 @@ Deno.serve(async (req: Request) => {
           hash_visto: null,
           mensaje: "La base cambió al promover: no pisé nada " +
             "y re-parte del catálogo nuevo." +
-            " · búsqueda de extras v4 · series reales v52",
+            marcaTanda(capTanda) + MARCAS_ESTADO,
         }).catch(() => {});
         return json({
           baseCambio: true, hechas, faltan,
@@ -2927,6 +2984,10 @@ Deno.serve(async (req: Request) => {
           [listaParaMemoria()], memoria);
       } catch (_e) { /* la próxima promoción lo reintenta */ }
     }
+    // v58: tanda entera completada = el tope se recupera;
+    // corte por presupuesto = se mantiene el tope actual.
+    const capSiguiente = procesadas >= tanda.length
+      ? tandaTrasExito(capTanda, capNormal) : capTanda;
     await guardarEstado({
       pendiente: faltan > 0 || seriesQuedan > 0,
       faltan,
@@ -2947,13 +3008,15 @@ Deno.serve(async (req: Request) => {
               ? " y " + seriesQuedan + " series por reclasificar" : "") + "."
           : "Listo: todo completado y publicado solo, sin el panel.") +
           (cdn && (GITHUB_TOKEN ? cdn.github : cdn.r2)
-            ? "" : marcaCdnActual) + MARCAS_ESTADO,
+            ? "" : marcaCdnActual) + marcaTanda(capSiguiente) +
+          MARCAS_ESTADO,
     });
     return json({
       hechas, faltan, tanda: tanda.length, errores,
       seriesReclasificadas: seriesReclasificadas.length,
       seriesQuedan,
       promovido: promover, cdn, limpieza,
+      watchdog: { tandaMuerta, capTanda, capSiguiente, procesadas },
       detenidoClave: erroresClave > 0,
       memoria: { entradas: memoriaEntradas, heredadas },
     });
@@ -2970,8 +3033,11 @@ Deno.serve(async (req: Request) => {
       mensaje: mensajeDetenido(
         "El automático falló (" + fallos + " vez seguida) y " +
         "reintentará solo: " + String(e).slice(0, 120),
-        Date.now() + espera, " · fallos-seguidos:" + fallos),
+        Date.now() + espera,
+        " · fallos-seguidos:" + fallos + marcaTanda(capTanda)),
     }).catch(() => {});
     return json({ error: String(e).slice(0, 200), fallos }, 500);
+  } finally {
+    clearInterval(latido);
   }
 });
