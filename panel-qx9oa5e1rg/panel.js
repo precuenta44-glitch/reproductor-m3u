@@ -5436,14 +5436,29 @@
     estadoAutomaticoServidorEn = Date.now();
     var caja = $('estado-automatico-servidor');
     if (caja) {
+      // v56 paso 1: si la copia rápida (CDN) quedó atrasada se
+      // dice claro y sin marcas internas; se reintenta sola.
+      var mensajeLimpio = e && e.mensaje
+        ? String(e.mensaje)
+          .replace(/ · cdn-atrasado · cdn-reintentar-despues:\d+/g, '')
+          .replace(/ · detenido-sin-bloquear · reintentar-despues:\d+/g, '')
+          .replace(/ · fallos-seguidos:\d+/g, '')
+        : '';
+      var cdnAtrasado = !!(e && String(e.mensaje || '')
+        .includes('cdn-atrasado'));
       caja.textContent = cambiosSinPublicar
         ? 'Tu último cambio del panel no se publicó. ' +
           'Tu app sigue con el catálogo anterior completo.'
         : e
-        ? (e.mensaje || (e.pendiente
+        ? ((mensajeLimpio || (e.pendiente
             ? 'Completando solo, sin el panel: faltan ' +
               Number(e.faltan || 0).toLocaleString('es-PE') + ' fichas.'
-            : 'Listo: todo completado y publicado solo, sin el panel.'))
+            : 'Listo: todo completado y publicado solo, sin el panel.')) +
+          (cdnAtrasado
+            ? ' La copia rápida para tus amigos quedó atrasada: ' +
+              'se reintenta sola en unos minutos, no tienes ' +
+              'que hacer nada.'
+            : ''))
         : 'Todavía no activado: sigue «Activarlo una sola vez».';
     }
     pintarProgresoAutomaticoServidor();
