@@ -4557,17 +4557,43 @@
       function finalizar(intento) {
         faseProgresoPublicar('verificando',
           'Ya subió todo. Verificando y publicando completo…');
-        return pedirFuncionPublicar(datos, token, JSON.stringify({
-          accion: 'publicar-finalizar',
-          sesion: sesionPub,
-          totalPartes: partesPublicar.length,
-          catalogo: meta
-        })).then(function (resultado) {
+        // v58: con 19.649 fichas el finalizador escribia el
+        // catalogo pero moria antes de responder y el panel
+        // quedaba clavado en 94% reintentando. Mientras espera,
+        // se verifica en paralelo lo publicado: si ya calza,
+        // listo, sin esperar la respuesta perdida.
+        var yaConfirmado = false;
+        var vigilante = setInterval(function () {
+          verificar().then(function () { yaConfirmado = true; })
+            .catch(function () { /* aun no: seguir esperando */ });
+        }, 8000);
+        function pararVigilante() { clearInterval(vigilante); }
+        var esperaConfirmado = new Promise(function (resolve) {
+          var chequeo = setInterval(function () {
+            if (yaConfirmado) {
+              clearInterval(chequeo);
+              resolve({ ok: true, hash: catalogo.hash,
+                delta: false, yaPublicado: true });
+            }
+          }, 1000);
+          setTimeout(function () { clearInterval(chequeo); }, 180000);
+        });
+        var pedidoFinalizar = pedirFuncionPublicar(datos, token,
+          JSON.stringify({
+            accion: 'publicar-finalizar',
+            sesion: sesionPub,
+            totalPartes: partesPublicar.length,
+            catalogo: meta
+          }));
+        return Promise.race([pedidoFinalizar, esperaConfirmado])
+          .then(function (resultado) {
+          pararVigilante();
           if (!resultado || resultado.hash !== catalogo.hash) {
             throw crearErrorServicio('verificacion', 'Supabase');
           }
           return resultado;
         }).catch(function (error) {
+          pararVigilante();
           // Si la respuesta se perdió pero sí publicó, la
           // verificación ligera lo confirma sin republicar.
           return verificar().then(function () {
