@@ -1600,7 +1600,8 @@
   }
 
   // v33: barra de progreso en tiempo real del automático.
-  // v41: el servidor hace tandas de 1.000 fichas cada 5 minutos y
+  // v53: el servidor hace tandas seguras de 300 fichas cada
+  // 5 minutos (extras v4: 150) y
   // publica en la app cada 2.000 fichas completadas (o al
   // terminar). Con hechas/faltan se estima cuánto falta para
   // la próxima publicación y para terminar todo. Es aproximado:
@@ -1676,7 +1677,9 @@
       ? new Date(estadoServidor.en_curso).getTime() : NaN;
     var tandaEnCurso = isFinite(enCurso) &&
       ahora - enCurso < 10 * 60 * 1000;
-    var tandasRestantes = Math.ceil(faltan / 1000);
+    var tamTanda = String(estadoServidor.mensaje || '')
+      .includes('extras v4') ? 150 : 300;
+    var tandasRestantes = Math.ceil(faltan / tamTanda);
     var finEstimado = base + tandasRestantes * 5 * 60 * 1000;
     var minutosRestantes = faltan
       ? Math.max(0, Math.ceil((finEstimado - ahora) / 60000)) : 0;
@@ -1689,7 +1692,7 @@
     var fichasParaPublicar = faltan
       ? Math.max(0, 2000 - (hechas - promovidas)) : 0;
     var tandasParaPublicar = Math.ceil(
-      Math.min(fichasParaPublicar, faltan) / 1000);
+      Math.min(fichasParaPublicar, faltan) / tamTanda);
     var publicacionEstimada = base +
       tandasParaPublicar * 5 * 60 * 1000;
     var minutosParaPublicar = faltan
