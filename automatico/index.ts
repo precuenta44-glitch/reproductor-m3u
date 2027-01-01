@@ -9,7 +9,9 @@
 //
 // Cuota Supabase gratis (5 GB/mes) cuidada así:
 // - Si no hay trabajo, solo lee una fila chica de estado (KB).
-// - Trabaja por tandas de 1.000 fichas (v41, 12 hilos) y guarda el avance en la
+// - Trabaja por tandas seguras de 300 fichas (extras v4: 150;
+//   series falsas: 150) con 8 hilos (v41.1/v51/v52: 1000/12
+//   moría por recursos con el catálogo real) y guarda el avance en la
 //   fila id=2 (borrador); la app lee id=1 y solo baja el
 //   catálogo completo cuando se promueve: cada 2.000 fichas
 //   completadas, a las 6 horas con avance, o al terminar.
@@ -1727,11 +1729,18 @@ function base64BytesTmdb(texto: string): Uint8Array {
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return bytes;
 }
-async function llaveCifradoClaveTmdb(): Promise<CryptoKey> {
+// v53 error 9: la clave guardada se cifra con la llave ESTABLE
+// del servidor (SERVICE_KEY, la pone Supabase), no con
+// CRON_SECRET: rotar el secreto del cron ya no la vuelve
+// ilegible en silencio. Lo cifrado antes con CRON_SECRET se
+// sigue leyendo (legado) y se re-cifra solo con la estable.
+async function llaveCifradoClaveTmdb(
+  materialTexto?: string): Promise<CryptoKey> {
   const material = await crypto.subtle.digest(
     "SHA-256",
     new TextEncoder().encode(
-      "razer-max-clave-tmdb|" + (CRON_SECRET || SERVICE_KEY)));
+      "razer-max-clave-tmdb|" +
+      (materialTexto || SERVICE_KEY || CRON_SECRET)));
   return await crypto.subtle.importKey(
     "raw", material, { name: "AES-GCM" }, false,
     ["encrypt", "decrypt"]);
@@ -1747,17 +1756,30 @@ async function cifrarClaveTmdb(clave: string): Promise<any> {
     datos: bytesBase64(new Uint8Array(cifrado)),
   };
 }
-async function descifrarClaveTmdb(guardado: any): Promise<string> {
-  if (!guardado || !guardado.iv || !guardado.datos) return "";
-  try {
-    const claro = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv: base64BytesTmdb(String(guardado.iv)) },
-      await llaveCifradoClaveTmdb(),
-      base64BytesTmdb(String(guardado.datos)));
-    return new TextDecoder().decode(claro);
-  } catch (_e) {
-    return ""; // no se expone ni se inventa: queda como sin clave
+async function descifrarClaveTmdbDetalle(
+  guardado: any): Promise<{ clave: string; legado: boolean }> {
+  if (!guardado || !guardado.iv || !guardado.datos) {
+    return { clave: "", legado: false };
   }
+  const materiales = [SERVICE_KEY || CRON_SECRET];
+  if (CRON_SECRET && CRON_SECRET !== materiales[0]) {
+    materiales.push(CRON_SECRET); // cifrado viejo pre-v53
+  }
+  for (let i = 0; i < materiales.length; i++) {
+    try {
+      const claro = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: base64BytesTmdb(String(guardado.iv)) },
+        await llaveCifradoClaveTmdb(materiales[i]),
+        base64BytesTmdb(String(guardado.datos)));
+      return {
+        clave: new TextDecoder().decode(claro), legado: i > 0,
+      };
+    } catch (_e) { /* probar el siguiente material */ }
+  }
+  return { clave: "", legado: false };
+}
+async function descifrarClaveTmdb(guardado: any): Promise<string> {
+  return (await descifrarClaveTmdbDetalle(guardado)).clave;
 }
 async function leerClaveTmdbGuardada(): Promise<any> {
   const filas = await rest(
@@ -1774,6 +1796,18 @@ async function estadoClaveTmdb(): Promise<any> {
     };
   }
   if (guardada && guardada.cifrada) {
+    // v53: si quedó ilegible (p. ej. se rotó CRON_SECRET antes
+    // de esta versión), decirlo claro en vez de «guardada» falso.
+    const detalle = await descifrarClaveTmdbDetalle(guardada.cifrada);
+    if (!detalle.clave) {
+      return {
+        guardada: false, borrada: false, origen: "", ilegible: true,
+        aviso: "La clave TMDb guardada ya no se puede leer " +
+          "(se cambió el secreto del servidor): pégala otra vez " +
+          "en la sección 4 y queda guardada de nuevo.",
+        actualizada: guardada.actualizado || "",
+      };
+    }
     return {
       guardada: true, borrada: false, origen: "panel",
       actualizada: guardada.actualizado || "",
@@ -1793,7 +1827,20 @@ async function claveTmdbEfectiva(): Promise<string> {
       const guardada = await leerClaveTmdbGuardada().catch(() => null);
       if (guardada && guardada.borrada) return "";
       if (guardada && guardada.cifrada) {
-        return await descifrarClaveTmdb(guardada.cifrada);
+        const detalle =
+          await descifrarClaveTmdbDetalle(guardada.cifrada);
+        if (detalle.clave && detalle.legado) {
+          // Migración sola a la llave estable: desde aquí rotar
+          // CRON_SECRET ya no afecta la clave guardada.
+          await guardarCatalogo(ID_CLAVE_TMDB, {
+            tipo: "clave-tmdb",
+            version: 1,
+            cifrada: await cifrarClaveTmdb(detalle.clave),
+            actualizado: guardada.actualizado ||
+              new Date().toISOString(),
+          }).catch(() => {});
+        }
+        return detalle.clave;
       }
       return TMDB_KEY || "";
     })();
@@ -1805,6 +1852,7 @@ function respuestaEstadoClaveTmdb(estado: any): Response {
   return json({
     ok: true, version: 41, claveTmdbServidor: true,
     guardada: !!estado.guardada, borrada: !!estado.borrada,
+    ilegible: !!estado.ilegible, aviso: estado.aviso || "",
     origen: estado.origen || "",
     actualizada: estado.actualizada || "",
   });
@@ -2265,6 +2313,72 @@ async function revisarSaludEnlaces(
   };
 }
 
+
+// ---------- v53 error 9: limpieza de partes abandonadas ----
+// Publicar por partes y guardar el panel dejan filas temporales
+// (publicación: id 10000..1609999; panel: id 2000000..3599999).
+// Al finalizar, las de publicación se borran; si la subida se
+// corta, quedan huérfanas ocupando la base gratis. Aquí se
+// borran SOLO huérfanas viejas y con red de seguridad:
+// - publicación: tipo parte-publicacion y >24 h (una publicación
+//   en curso dura minutos y reintentar crea sesión nueva);
+// - panel: tipo panel-estado-parte, >7 días y NO referenciada
+//   por el estado vivo id=5 (esas son el panel guardado: jamás
+//   se tocan, igual que catálogo/listas/memoria/clave id 1..7).
+// Fecha ilegible = no se borra. Máx. 100 por rango y corrida:
+// consulta chica por índice, sin cargar la tanda de extras.
+function partesAbandonadas(
+  filas: any[], tipo: string, corteMs: number,
+  protegidos: Set<number>): number[] {
+  const salida: number[] = [];
+  for (const fila of filas || []) {
+    const id = Number(fila && fila.id);
+    if (!Number.isInteger(id) || protegidos.has(id)) continue;
+    if (!fila || fila.tipo !== tipo) continue;
+    const actualizado = new Date(fila.actualizado || "").getTime();
+    if (!isFinite(actualizado) || actualizado >= corteMs) continue;
+    salida.push(id);
+  }
+  return salida;
+}
+async function limpiarPartesAbandonadas(): Promise<any> {
+  const ahora = Date.now();
+  const estadoPanel = await leerPanelServidor().catch(() => null);
+  const protegidos = new Set<number>(
+    ((estadoPanel && estadoPanel.partes) || []).map(
+      (r: any) => idPartePanel(String(r.sesion), Number(r.parte))));
+  const rangos = [
+    { desde: 10000, hasta: 1610000, tipo: "parte-publicacion",
+      corte: ahora - 24 * 60 * 60 * 1000, protegidos: new Set<number>() },
+    { desde: 2000000, hasta: 3600000, tipo: "panel-estado-parte",
+      corte: ahora - 7 * 24 * 60 * 60 * 1000, protegidos },
+  ];
+  const resultado: any = { publicacion: 0, panel: 0 };
+  for (const rango of rangos) {
+    let consulta = "catalogo?id=gte." + rango.desde +
+      "&id=lt." + rango.hasta +
+      "&select=" + encodeURIComponent(
+        "id,tipo:datos->>tipo,actualizado:datos->>actualizado") +
+      "&order=id&limit=100";
+    if (rango.protegidos.size) {
+      consulta += "&id=not.in.(" +
+        [...rango.protegidos].join(",") + ")";
+    }
+    const filas = await rest(consulta).catch(() => null);
+    const ids = partesAbandonadas(
+      filas || [], rango.tipo, rango.corte, rango.protegidos);
+    if (!ids.length) continue;
+    await rest("catalogo?id=in.(" + ids.join(",") + ")",
+      { method: "DELETE" });
+    if (rango.tipo === "parte-publicacion") {
+      resultado.publicacion = ids.length;
+    } else {
+      resultado.panel = ids.length;
+    }
+  }
+  return resultado;
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: CORS });
@@ -2377,12 +2491,16 @@ Deno.serve(async (req: Request) => {
     // salud de enlaces (ella misma se limita a cada 25 min).
     const salud = await revisarSaludEnlaces(publicado.hash)
       .catch(() => null);
-    return json({ sinTrabajo: true, salud });
+    const limpieza = await limpiarPartesAbandonadas()
+      .catch(() => null);
+    return json({ sinTrabajo: true, salud, limpieza });
   }
 
   if (!(await claveTmdbEfectiva())) {
     return json({ sinClave: true });
   }
+  const limpieza = await limpiarPartesAbandonadas()
+    .catch(() => null);
   await guardarEstado({ en_curso: new Date().toISOString(), pendiente: true });
   try {
     // 2) Borrador id=2 si sigue siendo del mismo catálogo base;
@@ -2591,7 +2709,7 @@ Deno.serve(async (req: Request) => {
       hechas, faltan, tanda: tanda.length, errores,
       seriesReclasificadas: seriesReclasificadas.length,
       seriesQuedan,
-      promovido: promover, cdn,
+      promovido: promover, cdn, limpieza,
       memoria: { entradas: memoriaEntradas, heredadas },
     });
   } catch (e) {
