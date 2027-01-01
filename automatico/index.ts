@@ -57,15 +57,27 @@ const PROMOVER_MS = 6 * 60 * 60 * 1000;
 // de la plataforma, sin catch) y el siguiente cron la reinicia
 // en vez de esperar el bloqueo viejo de 10 min.
 const BLOQUEO_MS = 4 * 60 * 1000;
-const LATIDO_MS = 30 * 1000;
+const LATIDO_MS = 10 * 1000;
 // v58: presupuesto blando de la tanda. Al vencer no se toman
 // fichas nuevas, las en vuelo terminan y el avance se guarda
 // en el borrador: nunca se pierde el progreso por un corte
 // de la plataforma a mitad de tanda (con 19.650 fichas la
 // tanda de extras moria antes de guardar y hechas quedo
 // clavado en 16.376 reintentando la misma tanda).
-const PRESUPUESTO_TANDA_MS = 90 * 1000;
-const TANDA_MINIMA = 25;
+const PRESUPUESTO_TANDA_MS = 60 * 1000;
+const TANDA_MINIMA = 10;
+// v59: checkpoint incremental en fila oculta id=8 (solo las
+// fichas de la tanda en curso, KB): si la plataforma mata la
+// tanda a mitad, el avance ya quedo guardado y la siguiente
+// lo fusiona sin repetir. El borrador id=2 pasa a formato
+// delta (solo cambiadas acumuladas), no el catalogo entero
+// de ~17 MB en cada tanda: parsear+firmar+stringificar las
+// 19.650 fichas en cada ciclo era el costo fijo que mataba
+// la tanda antes de guardar (16.376 clavado, tandas de las
+// 01:25/01:30/01:35/01:40 muertas sin latido).
+const ID_CHECKPOINT = 8;
+const CHECKPOINT_CADA_FICHAS = 10;
+const CHECKPOINT_CADA_MS = 15 * 1000;
 const IDIOMAS = "es,en,null,pt,fr,it,de,nl,ca,gl,eu,pl,cs,sk,hu,ro,tr,id,vi,ms,tl,sv,da,no,fi,hr,sl,lt,lv,et,sq,bs,af,sw,hi,ja,ko,zh,ru,uk,ar,fa,he,th,el,bg,sr,mk,be,ka,hy,az,kk,uz,mn,ps,ku,am,ha,yo,ig,zu,xh,ur,bn,ta,te,ml,kn,mr,pa,gu,ne,si,km,my,lo,la,eo";
 const LATINOS = ["pt","fr","it","de","nl","ca","gl","eu","pl","cs","sk","hu","ro","tr","id","vi","ms","tl","sv","da","no","fi","hr","sl","lt","lv","et","sq","bs","af","sw","la","eo"];
 
@@ -333,7 +345,7 @@ function marcadorEstado(mensaje: unknown, nombre: string): number {
 // borrador id=2, asi que reiniciar no pierde progreso.
 function tandaTrasMuerte(capActual: number): number {
   const base = capActual > 0 ? capActual : 150;
-  return Math.max(25, Math.floor(base / 2));
+  return Math.max(10, Math.floor(base / 2));
 }
 function tandaTrasExito(capActual: number, capNormal: number): number {
   if (!capActual || capActual >= capNormal) return 0;
@@ -2723,9 +2735,19 @@ Deno.serve(async (req: Request) => {
   // v56: espejo CDN al día aunque haya trabajo pendiente.
   const cdnEstado = tandaMuerta ? null
     : await asegurarCdn(publicado, estado, ahora).catch(() => null);
-  // v57: salud de hosts aunque haya portadas completando.
-  const saludHosts = tandaMuerta ? null
-    : await revisarSaludHostsGuardados().catch(() => null);
+  // v57+v59: salud de hosts SIEMPRE, tambien con tanda muerta:
+  // antes se saltaba en recuperacion y como cada ciclo era
+  // recuperacion, el host bloqueado nunca se confirmaba ni se
+  // ocultaba. Es liviana (muestras guardadas, CPU minima) y se
+  // limita sola a cada 25 min.
+  const saludHosts = await revisarSaludHostsGuardados()
+    .catch(() => null);
+  // v59: si este ciclo publico el espejo CDN (descargar+gzip+
+  // base64+GitHub del catalogo entero), no se suma la tanda:
+  // cada trabajo pesado va en su propio ciclo.
+  if (cdnEstado && (cdnEstado as any).cdn) {
+    return json({ cdn: cdnEstado, saludHosts });
+  }
   // v55: detenido con backoff y mismo catálogo = no reintentar
   // cada 5 min. Si Erick publicó algo nuevo, se trabaja ya.
   const reintentarDespues = marcadorEstado(
@@ -2749,7 +2771,7 @@ Deno.serve(async (req: Request) => {
       publicado.hash !== estado.hash_funcion) {
     pendienteTrabajo = true;
   }
-  if (pendienteTrabajo && saludHosts && saludHosts.sinMuestras) {
+  if (pendienteTrabajo && saludHosts && saludHosts.sinMuestras && !tandaMuerta) {
     // Primera vez: tanda completa una sola vez para guardar las
     // muestras por host; ese ciclo no completa portadas (CPU).
     const salud = await revisarSaludEnlaces(publicado.hash)
@@ -2757,6 +2779,34 @@ Deno.serve(async (req: Request) => {
     if (salud && salud.revisados) {
       return json({ salud, cdn: cdnEstado });
     }
+  }
+  // v59: fusionar la memoria permanente va en su propio ciclo
+  // (leer+guardar la fila id=3 entera junto a promover era
+  // parte del costo que mataba la tanda). Solo lee el borrador
+  // delta chico id=2, no el catalogo.
+  if (marcadorEstado(estado.mensaje, "memoria-siguiente") > 0) {
+    const filasB = await rest("catalogo?id=eq.2&select=datos")
+      .catch(() => null);
+    const borr = filasB && filasB[0] && filasB[0].datos;
+    const cambiadasMem = borr && borr.tipo === "borrador-delta-v59" &&
+        borr.cambiadas && typeof borr.cambiadas === "object"
+      ? Object.values(borr.cambiadas) : [];
+    let entradasMem = 0;
+    if (cambiadasMem.length) {
+      entradasMem = await fusionarYGuardarMemoria([cambiadasMem])
+        .catch(() => 0);
+    }
+    await guardarEstado({
+      pendiente: !!estado.pendiente,
+      faltan: Number(estado.faltan) || 0,
+      hechas: Number(estado.hechas) || 0,
+      en_curso: null,
+      mensaje: String(estado.mensaje || "")
+        .replace(/ \u00b7 memoria-siguiente:\d+/g, "") +
+        (String(estado.mensaje || "").includes("extras v4")
+          ? "" : MARCAS_ESTADO),
+    }).catch(() => {});
+    return json({ memoriaFusionada: true, entradasMem, saludHosts });
   }
   if (!pendienteTrabajo) {
     // v14.8 error 5: sin trabajo de portadas, tanda suave de
@@ -2780,8 +2830,22 @@ Deno.serve(async (req: Request) => {
   }
   const limpieza = tandaMuerta ? null
     : await limpiarPartesAbandonadas().catch(() => null);
-  await guardarEstado({ en_curso: new Date().toISOString(), pendiente: true });
-  const inicioTanda = Date.now();
+  // v59: el tope de tanda se PERSISTE al empezar. En v58 solo
+  // se guardaba al final: como la tanda moria antes, cada
+  // reinicio volvia a 75 y moria igual, sin bajar nunca.
+  const mensajeBase = String(estado.mensaje ||
+      "Completando solo, sin el panel.")
+    .replace(/ \u00b7 tanda-actual:\d+/g, "")
+    .replace(/ \u00b7 promover-siguiente:\d+/g, "")
+    .replace(/ \u00b7 memoria-siguiente:\d+/g, "");
+  const soloPromover =
+    marcadorEstado(estado.mensaje, "promover-siguiente") > 0;
+  await guardarEstado({
+    en_curso: new Date().toISOString(), pendiente: true,
+    mensaje: mensajeBase + marcaTanda(capTanda) +
+      (mensajeBase.includes("extras v4") ? "" : MARCAS_ESTADO),
+  });
+  let inicioTanda = Date.now();
   const latido = setInterval(() => {
     guardarEstado({ en_curso: new Date().toISOString() })
       .catch(() => {});
@@ -2790,11 +2854,37 @@ Deno.serve(async (req: Request) => {
     // 2) Borrador id=2 si sigue siendo del mismo catálogo base;
     //    si el panel publicó otro, se parte del publicado.
     let catalogo: any = null;
+    let borradorValido = false;
     const borradores = await rest("catalogo?id=eq.2&select=datos");
     const borrador = borradores && borradores[0] && borradores[0].datos;
     if (borrador && borrador.baseHash === publicado.hash &&
+        borrador.tipo === "borrador-delta-v59" &&
+        borrador.cambiadas && typeof borrador.cambiadas === "object") {
+      // v59 borrador delta: catalogo publicado + cambiadas.
+      const filas = await rest("catalogo?id=eq.1&select=datos");
+      catalogo = filas[0].datos;
+      catalogo.baseHash = publicado.hash;
+      const porId = new Map<string, number>();
+      (catalogo.fichas || []).forEach((f: Ficha, i: number) => {
+        if (f && f.id != null) porId.set(String(f.id), i);
+      });
+      for (const f of Object.values(borrador.cambiadas) as Ficha[]) {
+        const i = f && f.id != null ? porId.get(String(f.id)) : undefined;
+        if (i != null) catalogo.fichas[i] = f;
+      }
+      if (borrador.delta && typeof borrador.delta === "object") {
+        catalogo._delta = {
+          baseHash: borrador.delta.baseHash || publicado.hash,
+          baseHashSinRev: borrador.delta.baseHashSinRev || null,
+          cambiadas: borrador.cambiadas,
+          incompleto: !!borrador.delta.incompleto,
+        };
+      }
+      borradorValido = true;
+    } else if (borrador && borrador.baseHash === publicado.hash &&
         Array.isArray(borrador.fichas)) {
       catalogo = borrador;
+      borradorValido = true;
     } else {
       const filas = await rest("catalogo?id=eq.1&select=datos");
       catalogo = filas[0].datos;
@@ -2815,6 +2905,28 @@ Deno.serve(async (req: Request) => {
     const anotarCambio = (f: Ficha) => {
       if (f && f.id != null) deltaAcum.cambiadas[String(f.id)] = f;
     };
+    // v59: fusionar el checkpoint de una tanda muerta (id=8):
+    // su avance no se repite ni se pierde.
+    const checkpointPrevias: Record<string, Ficha> = {};
+    const filasCk = await rest(
+      "catalogo?id=eq." + ID_CHECKPOINT + "&select=datos")
+      .catch(() => null);
+    const ck = filasCk && filasCk[0] && filasCk[0].datos;
+    if (ck && ck.baseHash === publicado.hash && ck.cambiadas &&
+        typeof ck.cambiadas === "object") {
+      const porIdCk = new Map<string, number>();
+      fichas.forEach((f, i) => {
+        if (f && f.id != null) porIdCk.set(String(f.id), i);
+      });
+      for (const f of Object.values(ck.cambiadas) as Ficha[]) {
+        const i = f && f.id != null ? porIdCk.get(String(f.id)) : undefined;
+        if (i != null) {
+          fichas[i] = f;
+          checkpointPrevias[String(f.id)] = f;
+          anotarCambio(f);
+        }
+      }
+    }
     const seriesReclasificadas = reclasificarSeriesFalsas(fichas);
     for (const f of seriesReclasificadas) anotarCambio(f);
     const seriesQuedan = Number((seriesReclasificadas as any).quedan) || 0;
@@ -2830,12 +2942,20 @@ Deno.serve(async (req: Request) => {
     // TMDb. Un título que volvió en una lista nueva recupera
     // portada/fondo/logo/tráiler/tmdb_id al instante; uno que
     // no viene sigue oculto del catálogo y guardado aquí.
-    const memoria = await leerMemoria();
-    // v51 CPU: aplicarMemoria devuelve solo las cambiadas;
-    // antes se stringificaban las ~4.852 pendientes dos veces.
-    const heredadasLista = aplicarMemoria(fichas, memoria);
-    for (const f of heredadasLista) anotarCambio(f);
-    const heredadas = heredadasLista.length;
+    // v59: la memoria permanente solo se lee/aplica cuando la
+    // base es nueva (borrador invalido). Con borrador valido ya
+    // se aplico al crearlo: re-leer id=3 entera y re-aplicarla
+    // a las 19.650 fichas en cada tanda era costo fijo mortal.
+    // Y solo sobre las pendientes, no todo el catalogo.
+    let memoria: Memoria | null = null;
+    let heredadas = 0;
+    if (!borradorValido) {
+      memoria = await leerMemoria();
+      const heredadasLista = aplicarMemoria(
+        fichas.filter(pendiente), memoria);
+      for (const f of heredadasLista) anotarCambio(f);
+      heredadas = heredadasLista.length;
+    }
 
     // Las que ya están completas se marcan sin gastar TMDb.
     for (const f of fichas) {
@@ -2848,14 +2968,52 @@ Deno.serve(async (req: Request) => {
       (f) => faltaExtras(f) && (Number(f.rev) || 0) >= 1).length;
     const capNormal = extrasEnTanda > TANDA / 2
       ? TANDA_EXTRAS : TANDA;
-    const tanda = primeraTanda.slice(
+    const tanda = soloPromover ? [] : primeraTanda.slice(
       0, tandaEfectiva(capNormal, capTanda));
     let errores = 0;
     let erroresClave = 0;
+    let procesadas = 0;
+    // v59: el presupuesto es para TMDb, no para cargar el
+    // catalogo (antes la carga se lo comia y no procesaba).
+    inicioTanda = Date.now();
+    const cambiadasCheckpoint: Record<string, Ficha> = {
+      ...checkpointPrevias,
+    };
+    let ultimoCheckpointFichas = 0;
+    let ultimoCheckpointMs = Date.now();
+    let checkpointEnCurso = false;
+    const guardarCheckpoint = async (): Promise<void> => {
+      if (checkpointEnCurso) return;
+      checkpointEnCurso = true;
+      ultimoCheckpointFichas = procesadas;
+      ultimoCheckpointMs = Date.now();
+      try {
+        const faltanCk = cola.length -
+          tanda.filter((f) => !pendiente(f)).length;
+        await guardarCatalogo(ID_CHECKPOINT, {
+          tipo: "checkpoint-completar-v59",
+          baseHash: publicado.hash,
+          cantidad: fichas.length,
+          actualizado: new Date().toISOString(),
+          completo: false,
+          hash: publicado.hash,
+          cambiadas: { ...cambiadasCheckpoint },
+        });
+        await guardarEstado({
+          en_curso: new Date().toISOString(),
+          pendiente: true,
+          hechas: fichas.length - faltanCk,
+          faltan: faltanCk,
+          mensaje: "Completando solo, sin el panel: faltan " +
+            faltanCk + " fichas." + marcaTanda(capTanda) +
+            MARCAS_ESTADO,
+        });
+      } catch (_e) { /* el siguiente checkpoint reintenta */ }
+      checkpointEnCurso = false;
+    };
     // v41: hilos continuos (antes grupos de 8: una ficha lenta
     // frenaba a las otras 7 hasta terminar el grupo).
     let siguienteFicha = 0;
-    let procesadas = 0;
     const hiloTmdb = async (): Promise<void> => {
       while (siguienteFicha < tanda.length && !erroresClave &&
           Date.now() - inicioTanda < PRESUPUESTO_TANDA_MS) {
@@ -2868,10 +3026,21 @@ Deno.serve(async (req: Request) => {
             erroresClave++;
           }
         }
+        if (f && f.id != null) {
+          cambiadasCheckpoint[String(f.id)] = f;
+          anotarCambio(f);
+        }
+        if (procesadas - ultimoCheckpointFichas >=
+              CHECKPOINT_CADA_FICHAS ||
+            Date.now() - ultimoCheckpointMs >= CHECKPOINT_CADA_MS) {
+          await guardarCheckpoint();
+        }
       }
     };
+    // v59: en recuperacion (tope reducido) menos hilos: menos
+    // respuestas /images enormes en memoria a la vez.
     await Promise.all(Array.from(
-      { length: Math.min(CONCURRENCIA, tanda.length) },
+      { length: Math.min(capTanda ? 4 : CONCURRENCIA, tanda.length) },
       () => hiloTmdb()));
     // v51: se anota la tanda entera (300) sin stringificarla;
     // el delta/memoria solo llevan cambiadas acumuladas.
@@ -2882,16 +3051,23 @@ Deno.serve(async (req: Request) => {
     const desdePromocion = hechas - (Number(estado.hechas_promovidas) || 0);
     const ultimaPromocion = estado.promovido_en
       ? new Date(estado.promovido_en).getTime() : 0;
-    const promover = (faltan === 0 && seriesQuedan === 0) ||
-      (seriesReclasificadas.length > 0 && seriesQuedan === 0) ||
-      heredadas > 0 ||
+    // v59: heredadas/series ya NO fuerzan promocion inmediata:
+    // promover (firmar+guardar 17 MB+CDN+memoria) en cada tanda
+    // era el trabajo pesado que moria antes de guardar. El
+    // avance vive en el borrador delta y se promueve cada
+    // 2.000 fichas, a las 6 h, o al terminar, en ciclo propio.
+    const promover = soloPromover ||
+      (faltan === 0 && seriesQuedan === 0) ||
       desdePromocion >= PROMOVER_CADA ||
       (desdePromocion > 0 && ahora - ultimaPromocion >= PROMOVER_MS);
 
     catalogo.actualizado = new Date().toISOString();
     catalogo.cantidad = fichas.length;
     catalogo.completo = true;
-    catalogo.hash = firmaCatalogo(fichas);
+    // v59: firmar las 19.650 fichas (~17 MB de texto) solo si
+    // se promueve; en tanda normal el hash no se usa.
+    catalogo.hash = promover && (soloPromover || procesadas === 0)
+      ? firmaCatalogo(fichas) : publicado.hash;
     // v50 error 7: re-verificar la base ANTES de guardar/
     // promover. Si Erick corrigió, borró una lista o publicó
     // mientras esta tanda trabajaba, no se pisa nada: lo
@@ -2899,7 +3075,7 @@ Deno.serve(async (req: Request) => {
     // re-parte del catálogo nuevo.
     const hashAhora = await leerHashPublicado().catch(() => "");
     if (hashAhora && hashAhora !== publicado.hash) {
-      await fusionarYGuardarMemoria([listaParaMemoria()], memoria).catch(() => 0);
+      await fusionarYGuardarMemoria([listaParaMemoria()], memoria || undefined).catch(() => 0);
       await guardarEstado({
         pendiente: true,
         en_curso: null,
@@ -2913,10 +3089,58 @@ Deno.serve(async (req: Request) => {
         tanda: tanda.length, errores, promovido: false,
       });
     }
-    // Avance guardado en el borrador. v51: si se va a promover,
-    // id=1 ya lleva todo y el borrador no se re-escribe entero
-    // (otra serialización completa por tanda de promoción).
-    if (!promover) await guardarCatalogo(2, catalogo);
+    // v59: avance en borrador DELTA (solo cambiadas acumuladas),
+    // no el catalogo entero. Guardar 17 MB por tanda moria.
+    const guardarBorradorDelta = async (): Promise<void> => {
+      await guardarCatalogo(2, {
+        tipo: "borrador-delta-v59",
+        version: 59,
+        baseHash: publicado.hash,
+        cantidad: fichas.length,
+        actualizado: catalogo.actualizado,
+        completo: false,
+        hash: publicado.hash,
+        cambiadas: deltaAcum.cambiadas,
+        delta: {
+          baseHash: deltaAcum.baseHash,
+          baseHashSinRev: deltaAcum.baseHashSinRev || null,
+          incompleto: !!deltaAcum.incompleto,
+        },
+      });
+      await guardarCatalogo(ID_CHECKPOINT, {
+        tipo: "checkpoint-completar-v59",
+        baseHash: publicado.hash,
+        cantidad: fichas.length,
+        actualizado: new Date().toISOString(),
+        completo: false,
+        hash: publicado.hash,
+        cambiadas: {},
+      }).catch(() => {});
+    };
+    if (!promover) await guardarBorradorDelta();
+    // v59: promocion en ciclo propio: si esta tanda proceso
+    // fichas, se guarda el avance y el siguiente cron promueve
+    // sin sumar TMDb. Asi ninguna tanda carga todo junto.
+    if (promover && procesadas > 0 && !soloPromover) {
+      await guardarBorradorDelta();
+      const capSigPromo = procesadas >= tanda.length
+        ? tandaTrasExito(capTanda, capNormal) : capTanda;
+      await guardarEstado({
+        pendiente: true,
+        faltan,
+        hechas,
+        hash_visto: publicado.hash,
+        en_curso: null,
+        mensaje: "Completando solo, sin el panel: faltan " +
+          faltan + " fichas. · promover-siguiente:1" +
+          marcaTanda(capSigPromo) + MARCAS_ESTADO,
+      }).catch(() => {});
+      return json({
+        hechas, faltan, tanda: tanda.length, errores,
+        promovido: false, promoverSiguiente: true,
+        watchdog: { tandaMuerta, capTanda, procesadas },
+      });
+    }
 
     let hashFuncion = estado.hash_funcion || null;
     let promovidoEn = estado.promovido_en || null;
@@ -2931,7 +3155,7 @@ Deno.serve(async (req: Request) => {
         ? await guardarCatalogoSiHash(1, limpio, publicado.hash)
         : (await guardarCatalogo(1, limpio), true);
       if (!promovidoOk) {
-        await fusionarYGuardarMemoria([listaParaMemoria()], memoria).catch(() => 0);
+        await fusionarYGuardarMemoria([listaParaMemoria()], memoria || undefined).catch(() => 0);
         await guardarEstado({
           pendiente: true,
           en_curso: null,
@@ -2964,7 +3188,21 @@ Deno.serve(async (req: Request) => {
           eliminadas: [],
         }).catch(() => {});
       }
-      cdn = await publicarCdn(limpio);
+      // v59: CDN en su propio ciclo (asegurarCdn al inicio del
+      // siguiente cron): gzip+base64+GitHub de 17 MB junto a
+      // promover moria antes de guardar estado.
+      cdn = null;
+      marcaCdnActual = " · cdn-atrasado · cdn-reintentar-despues:" +
+        (Date.now() + 60 * 1000);
+      await guardarCatalogo(ID_CHECKPOINT, {
+        tipo: "checkpoint-completar-v59",
+        baseHash: catalogo.hash,
+        cantidad: fichas.length,
+        actualizado: new Date().toISOString(),
+        completo: false,
+        hash: catalogo.hash,
+        cambiadas: {},
+      }).catch(() => {});
       // v51: no se re-guarda el borrador tras promover: su
       // baseHash viejo ya no calza con lo publicado y la
       // próxima tanda parte de id=1, que lleva todo el avance.
@@ -2977,13 +3215,10 @@ Deno.serve(async (req: Request) => {
     // promoción el avance vive en el borrador y las cambiadas
     // se acumulan en el delta: guardar la memoria entera en
     // cada tanda era el costo CPU que trababa extras v4.
-    let memoriaEntradas = Object.keys(memoria.entradas).length;
-    if (promover) {
-      try {
-        memoriaEntradas = await fusionarYGuardarMemoria(
-          [listaParaMemoria()], memoria);
-      } catch (_e) { /* la próxima promoción lo reintenta */ }
-    }
+    let memoriaEntradas = memoria
+      ? Object.keys(memoria.entradas).length : 0;
+    // v59: la memoria se fusiona en el ciclo siguiente
+    // (marca memoria-siguiente), no junto a promover.
     // v58: tanda entera completada = el tope se recupera;
     // corte por presupuesto = se mantiene el tope actual.
     const capSiguiente = procesadas >= tanda.length
@@ -3008,8 +3243,9 @@ Deno.serve(async (req: Request) => {
               ? " y " + seriesQuedan + " series por reclasificar" : "") + "."
           : "Listo: todo completado y publicado solo, sin el panel.") +
           (cdn && (GITHUB_TOKEN ? cdn.github : cdn.r2)
-            ? "" : marcaCdnActual) + marcaTanda(capSiguiente) +
-          MARCAS_ESTADO,
+            ? "" : marcaCdnActual) +
+          (promover ? " · memoria-siguiente:1" : "") +
+          marcaTanda(capSiguiente) + MARCAS_ESTADO,
     });
     return json({
       hechas, faltan, tanda: tanda.length, errores,
