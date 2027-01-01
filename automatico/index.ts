@@ -215,27 +215,44 @@ function sinPortadaVisible(f: Ficha): boolean {
 // para esos faltantes; manual = decisión de Erick, no falta.
 // v52 error 8: serie falsa = 1 episodio y todos los enlaces
 // /movie/ (769 de 770 en la auditoría). Pasa a película;
-// tipoManual de Erick manda; 2+ episodios no se toca. Barato:
-// un recorrido, sin relecturas (CPU v51 intacto).
+// tipoManual de Erick manda; 2+ episodios no se toca.
+// v53 CPU546: máximo 150 por corrida. Reclasificar 769 de
+// golpe inflaba delta/memoria/CDN y la primera corrida murió
+// por CPU; el resto queda en el borrador para la próxima
+// tanda (sin recorrer episodios de películas ni asignar
+// arrays: solo tipo serie, conteo con corte en 2).
+const TANDA_SERIES = 150;
 function reclasificarSeriesFalsas(fichas: Ficha[]): Ficha[] {
   const cambiadas: Ficha[] = [];
+  let quedan = 0;
   for (const f of fichas || []) {
     if (!f || f.tipo !== "serie" || f._tipoManual || f.tipoManual) continue;
-    const episodios: any[] = [];
+    let episodio: any = null;
+    let total = 0;
     for (const t of f.temporadas || []) {
-      for (const e of t.episodios || []) episodios.push(e);
+      for (const e of t.episodios || []) {
+        total++;
+        if (total > 1) break;
+        episodio = e;
+      }
+      if (total > 1) break;
     }
-    if (episodios.length !== 1) continue;
-    const links = (episodios[0].versiones || [])
-      .map((v: any) => v && v.link).filter(Boolean);
-    if (!links.length || !links.every((l: string) => /\/movie\//.test(l))) {
-      continue;
+    if (total !== 1 || !episodio) continue;
+    let links = 0;
+    let falsa = true;
+    for (const v of episodio.versiones || []) {
+      if (!v || !v.link) continue;
+      links++;
+      if (!/\/movie\//.test(v.link)) { falsa = false; break; }
     }
-    f.versiones = (f.versiones || []).concat(episodios[0].versiones || []);
+    if (!links || !falsa) continue;
+    if (cambiadas.length >= TANDA_SERIES) { quedan++; continue; }
+    f.versiones = (f.versiones || []).concat(episodio.versiones || []);
     f.temporadas = [];
     f.tipo = "pelicula";
     cambiadas.push(f);
   }
+  (cambiadas as any).quedan = quedan;
   return cambiadas;
 }
 function faltaExtras(f: Ficha): boolean {
@@ -2396,7 +2413,9 @@ Deno.serve(async (req: Request) => {
     const anotarCambio = (f: Ficha) => {
       if (f && f.id != null) deltaAcum.cambiadas[String(f.id)] = f;
     };
-    for (const f of reclasificarSeriesFalsas(fichas)) anotarCambio(f);
+    const seriesReclasificadas = reclasificarSeriesFalsas(fichas);
+    for (const f of seriesReclasificadas) anotarCambio(f);
+    const seriesQuedan = Number((seriesReclasificadas as any).quedan) || 0;
     // v51 CPU: a la memoria permanente solo van las cambiadas
     // acumuladas desde la última promoción, no las 14 mil
     // fichas en cada tanda (eso + re-leer la memoria era el
@@ -2450,7 +2469,9 @@ Deno.serve(async (req: Request) => {
     const desdePromocion = hechas - (Number(estado.hechas_promovidas) || 0);
     const ultimaPromocion = estado.promovido_en
       ? new Date(estado.promovido_en).getTime() : 0;
-    const promover = faltan === 0 || heredadas > 0 ||
+    const promover = (faltan === 0 && seriesQuedan === 0) ||
+      (seriesReclasificadas.length > 0 && seriesQuedan === 0) ||
+      heredadas > 0 ||
       desdePromocion >= PROMOVER_CADA ||
       (desdePromocion > 0 && ahora - ultimaPromocion >= PROMOVER_MS);
 
@@ -2551,7 +2572,7 @@ Deno.serve(async (req: Request) => {
       } catch (_e) { /* la próxima promoción lo reintenta */ }
     }
     await guardarEstado({
-      pendiente: faltan > 0,
+      pendiente: faltan > 0 || seriesQuedan > 0,
       faltan,
       hechas,
       hash_visto: publicado.hash,
@@ -2559,13 +2580,17 @@ Deno.serve(async (req: Request) => {
       promovido_en: promovidoEn,
       hechas_promovidas: hechasPromovidas,
       en_curso: null,
-      mensaje: (faltan > 0
-        ? "Completando solo, sin el panel: faltan " + faltan + " fichas."
+      mensaje: (faltan > 0 || seriesQuedan > 0
+        ? "Completando solo, sin el panel: faltan " + faltan +
+          " fichas" + (seriesQuedan
+            ? " y " + seriesQuedan + " series por reclasificar" : "") + "."
         : "Listo: todo completado y publicado solo, sin el panel.") +
         " · búsqueda de extras v4 · series reales v52",
     });
     return json({
       hechas, faltan, tanda: tanda.length, errores,
+      seriesReclasificadas: seriesReclasificadas.length,
+      seriesQuedan,
       promovido: promover, cdn,
       memoria: { entradas: memoriaEntradas, heredadas },
     });
