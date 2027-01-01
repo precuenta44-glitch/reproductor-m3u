@@ -6,7 +6,7 @@
 <title>Razer Max — Panel de mi catálogo</title>
 <meta name="description" content="Panel privado de Razer Max para importar, ordenar y publicar el catálogo.">
 <meta name="theme-color" content="#000000">
-<link rel="stylesheet" href="styles.css?v=51">
+<link rel="stylesheet" href="styles.css?v=52">
 </head>
 <body>
 
@@ -41,10 +41,10 @@
 <header class="cabecera">
   <div class="contenedor">
     <div class="marca">
-      <img class="logo-r" src="logo.png?v=51" alt="" aria-hidden="true">
+      <img class="logo-r" src="logo.png?v=52" alt="" aria-hidden="true">
       <div class="marca-texto">
         <h1>RAZER MAX</h1>
-        <p class="marca-sub">Mi panel · simple y en orden</p>
+        <p class="marca-sub">Mi panel</p>
       </div>
       <span class="avatar-e" aria-hidden="true">E</span>
     </div>
@@ -52,12 +52,12 @@
     <div class="barra-fija">
       <div id="resumen-general" class="resumen-general" aria-live="polite"></div>
       <nav class="pasos" aria-label="Secciones del panel">
-        <button type="button" data-seccion="importar"><span>1</span>Mi lista</button>
-        <button type="button" data-seccion="fichas"><span>2</span>Películas</button>
-        <button type="button" data-seccion="corregir"><span>3</span>Corregir</button>
-        <button type="button" data-seccion="tmdb"><span>4</span>Portadas</button>
-        <button type="button" data-seccion="listas"><span>5</span>Guardado</button>
-        <button type="button" data-seccion="publicar"><span>6</span>Publicar</button>
+        <button type="button" data-seccion="importar"><span>1</span>Mi lista<svg class="icono icono-paso" aria-hidden="true"><use href="#i-subir"/></svg></button>
+        <button type="button" data-seccion="fichas"><span>2</span>Películas<svg class="icono icono-paso" aria-hidden="true"><use href="#i-grilla"/></svg></button>
+        <button type="button" data-seccion="corregir"><span>3</span>Corregir<svg class="icono icono-paso" aria-hidden="true"><use href="#i-editar"/></svg></button>
+        <button type="button" data-seccion="tmdb"><span>4</span>Portadas<svg class="icono icono-paso" aria-hidden="true"><use href="#i-brillo"/></svg></button>
+        <button type="button" data-seccion="listas"><span>5</span>Guardado<svg class="icono icono-paso" aria-hidden="true"><use href="#i-lista"/></svg></button>
+        <button type="button" data-seccion="publicar"><span>6</span>Publicar<svg class="icono icono-paso" aria-hidden="true"><use href="#i-publicar"/></svg></button>
       </nav>
       <div class="tmdb-mini" id="tmdb-mini" hidden>
         <span class="tmdb-mini-texto" id="tmdb-mini-texto"></span>
@@ -76,8 +76,8 @@
     <p class="guia-titulo">¿Qué hago? Solo esto, en orden:</p>
     <ol class="guia-pasos">
       <li><strong>1 · Mi lista</strong><span>Pon tu archivo o tu link.</span></li>
-      <li><strong>2 · Espera</strong><span>Solo se completa lo que falta: portada y logo.</span></li>
-      <li><strong>3 · Listo</strong><span>Se guarda solo en el servidor y en tu app: ábrelo en cualquier dispositivo y se ve igual.</span></li>
+      <li><strong>2 · Espera</strong><span>Se completa solo lo que falta.</span></li>
+      <li><strong>3 · Listo</strong><span>Se guarda solo en el servidor y en tu app.</span></li>
     </ol>
     <p class="guia-nota">Lo demás es opcional. Si no entiendes algo, no lo toques: no hace falta.</p>
   </div>
@@ -88,7 +88,7 @@
       <span class="numero">1</span>
       <div>
         <h2>Pon tu lista</h2>
-        <p class="ayuda">Elige <strong>una sola</strong> forma: tu archivo, un link o el texto pegado. Se suma sin duplicar.</p>
+        <p class="ayuda">Elige <strong>una</strong> forma. Se suma sin duplicar.</p>
       </div>
       <svg class="icono-seccion" aria-hidden="true"><use href="#i-subir"/></svg>
     </div>
@@ -98,8 +98,13 @@
       <input type="text" id="nombre-lista" placeholder="Ejemplo: Lista de enero" autocomplete="off">
     </label>
 
+    <div class="subtabs" role="tablist" aria-label="Formas de poner tu lista">
+      <button type="button" class="subtab activo" data-subtab-grupo="importar" data-subtab="link"><svg class="icono" aria-hidden="true"><use href="#i-link"/></svg>Link</button>
+      <button type="button" class="subtab" data-subtab-grupo="importar" data-subtab="archivo"><svg class="icono" aria-hidden="true"><use href="#i-archivo"/></svg>Archivo</button>
+      <button type="button" class="subtab" data-subtab-grupo="importar" data-subtab="texto"><svg class="icono" aria-hidden="true"><use href="#i-texto"/></svg>Texto</button>
+    </div>
     <div class="opciones-importar">
-      <div class="bloque opcion">
+      <div class="bloque opcion" data-subpanel-grupo="importar" data-subpanel="link">
         <div class="opcion-titulo">
           <svg class="icono" aria-hidden="true"><use href="#i-link"/></svg>
           <h3>Con un link</h3>
@@ -111,7 +116,7 @@
         <button type="button" class="boton principal" id="btn-importar-link">Poner desde link</button>
       </div>
 
-      <div class="bloque opcion">
+      <div class="bloque opcion" data-subpanel-grupo="importar" data-subpanel="archivo" hidden>
         <div class="opcion-titulo">
           <svg class="icono" aria-hidden="true"><use href="#i-archivo"/></svg>
           <h3>Con mi archivo</h3>
@@ -123,7 +128,7 @@
         <button type="button" class="boton principal" id="btn-importar-archivo">Poner mi archivo</button>
       </div>
 
-      <div class="bloque opcion">
+      <div class="bloque opcion" data-subpanel-grupo="importar" data-subpanel="texto" hidden>
         <div class="opcion-titulo">
           <svg class="icono" aria-hidden="true"><use href="#i-texto"/></svg>
           <h3>Pegando el texto</h3>
@@ -149,7 +154,7 @@
       <span class="numero">2</span>
       <div>
         <h2>Películas y series</h2>
-        <p class="ayuda">Aquí ves todo lo que tienes. Solo entra si quieres corregir algo.</p>
+        <p class="ayuda">Toca <strong>Corregir</strong> solo si algo está mal.</p>
       </div>
       <svg class="icono-seccion" aria-hidden="true"><use href="#i-grilla"/></svg>
     </div>
@@ -164,7 +169,7 @@
           <input type="search" id="buscador" placeholder="Buscar por título" autocomplete="off">
         </span>
       </label>
-      <label class="campo">
+      <label class="campo campo-oculto" aria-hidden="true">
         <span>Tipo</span>
         <select id="filtro-tipo">
           <option value="">Todo</option>
@@ -172,7 +177,7 @@
           <option value="serie">Series</option>
         </select>
       </label>
-      <label class="campo">
+      <label class="campo campo-oculto" aria-hidden="true">
         <span>Ver solo</span>
         <select id="filtro-estado">
           <option value="">Todas</option>
@@ -185,6 +190,19 @@
       </label>
     </div>
 
+    <div class="chips" aria-label="Tipo">
+      <button type="button" class="chip activo" data-chip-select="filtro-tipo" data-chip-valor="">Todo</button>
+      <button type="button" class="chip" data-chip-select="filtro-tipo" data-chip-valor="pelicula">Películas</button>
+      <button type="button" class="chip" data-chip-select="filtro-tipo" data-chip-valor="serie">Series</button>
+    </div>
+    <div class="chips" aria-label="Ver solo">
+      <button type="button" class="chip activo" data-chip-select="filtro-estado" data-chip-valor="">Todas</button>
+      <button type="button" class="chip" data-chip-select="filtro-estado" data-chip-valor="sin-portada">Sin portada</button>
+      <button type="button" class="chip" data-chip-select="filtro-estado" data-chip-valor="sin-logo">Sin logo</button>
+      <button type="button" class="chip" data-chip-select="filtro-estado" data-chip-valor="sin-trailer">Sin tráiler</button>
+      <button type="button" class="chip" data-chip-select="filtro-estado" data-chip-valor="sin-coincidencia">Sin coincidencia</button>
+      <button type="button" class="chip" data-chip-select="filtro-estado" data-chip-valor="destacadas">Destacadas</button>
+    </div>
     <p id="conteo-fichas" class="conteo"></p>
     <div id="lista-fichas" class="lista-fichas"></div>
     <button type="button" class="boton boton-ver-mas" id="btn-ver-mas" hidden>Ver más fichas</button>
@@ -196,7 +214,7 @@
       <span class="numero">3</span>
       <div>
         <h2>Corregir una película o serie</h2>
-        <p class="ayuda">Cambia solo lo que esté mal: <strong>se guarda solo y se sube solo a tu app</strong>, sin tocar nada más.</p>
+        <p class="ayuda">Cambia solo lo que esté mal: <strong>se guarda y sube solo</strong>.</p>
       </div>
       <svg class="icono-seccion" aria-hidden="true"><use href="#i-editar"/></svg>
     </div>
@@ -207,7 +225,13 @@
     </div>
 
     <div id="editor-contenido" hidden>
-      <div class="editor">
+      <div class="subtabs" role="tablist" aria-label="Partes de la ficha">
+        <button type="button" class="subtab activo" data-subtab-grupo="corregir" data-subtab="datos">Datos</button>
+        <button type="button" class="subtab" data-subtab-grupo="corregir" data-subtab="imagenes">Imágenes</button>
+        <button type="button" class="subtab" data-subtab-grupo="corregir" data-subtab="buscar">Buscar en TMDb</button>
+        <button type="button" class="subtab" data-subtab-grupo="corregir" data-subtab="versiones">Versiones</button>
+      </div>
+      <div class="editor" data-subpanel-grupo="corregir" data-subpanel="datos">
         <div class="editor-portada">
           <img id="editor-img" alt="Portada de la ficha">
           <p id="editor-sin-portada" class="sin-portada-texto" hidden>Sin portada</p>
@@ -279,9 +303,9 @@
         </div>
       </div>
 
-      <div class="bloque">
+      <div class="bloque" data-subpanel-grupo="corregir" data-subpanel="imagenes" hidden>
         <h3>Imágenes separadas</h3>
-        <p class="ayuda">Escoge cada una por separado. La que toques <strong>se guarda sola y se sube sola a tu app</strong>. El logo con nombre queda encima igual, sin cambiar.</p>
+        <p class="ayuda">Toca una y <strong>se guarda y sube sola</strong>. El logo con nombre no cambia.</p>
         <div class="imagenes-separadas">
           <div class="imagen-separada">
             <img id="img-portada-normal" alt="Portada normal actual">
@@ -306,11 +330,11 @@
         </div>
       </div>
 
-      <div class="bloque">
+      <div class="bloque" data-subpanel-grupo="corregir" data-subpanel="buscar" hidden>
         <div class="bloque-cabecera">
           <div>
             <h3>Buscar la correcta en TMDb</h3>
-            <p class="ayuda">Toca Buscar y elige la que sea igual a esta. Para cambiar solo una imagen, usa <strong>Imágenes separadas</strong> de arriba y escoge entre todas las de TMDb.</p>
+            <p class="ayuda">Toca Buscar y elige la igual a esta.</p>
           </div>
           <div class="fila-botones">
             <button type="button" class="boton" id="btn-portadas-tmdb-ficha" hidden>
@@ -325,7 +349,7 @@
         <div id="galeria-portadas-tmdb" class="galeria-portadas-tmdb" hidden></div>
       </div>
 
-      <div class="bloque">
+      <div class="bloque" data-subpanel-grupo="corregir" data-subpanel="versiones" hidden>
         <h3>Versiones</h3>
         <p class="ayuda">Elimina solo la versión que no sirva.</p>
         <div id="editor-versiones"></div>
@@ -341,17 +365,22 @@
       <span class="numero">4</span>
       <div>
         <h2>Portadas automáticas</h2>
-        <p class="ayuda">Esto se hace <strong>solo</strong>. Tu clave se guarda una sola vez y no se toca más.</p>
+        <p class="ayuda">Esto se hace <strong>solo</strong>.</p>
       </div>
       <svg class="icono-seccion" aria-hidden="true"><use href="#i-brillo"/></svg>
     </div>
 
-    <details class="opcional opcional-grande"><summary>Opcional: elegir yo las destacadas</summary>
+    <div class="subtabs" role="tablist" aria-label="Portadas">
+      <button type="button" class="subtab activo" data-subtab-grupo="tmdb" data-subtab="automatico">Automático</button>
+      <button type="button" class="subtab" data-subtab-grupo="tmdb" data-subtab="destacadas">Destacadas</button>
+      <button type="button" class="subtab" data-subtab-grupo="tmdb" data-subtab="clave">Mi clave</button>
+    </div>
+    <details class="opcional opcional-grande" data-subpanel-grupo="tmdb" data-subpanel="destacadas" open hidden><summary>Opcional: elegir yo las destacadas</summary>
     <div class="bloque bloque-manuales" id="destacadas-manuales">
       <div class="bloque-cabecera">
         <div>
           <h3>Destacadas a mano</h3>
-          <p class="ayuda">Escoge tú las destacadas de la app: hasta <strong>3 películas + 3 series</strong>, solo de <strong class="anio-manual">este año</strong>. Las tuyas van primero; la tendencia completa lo que falte.</p>
+          <p class="ayuda">Hasta <strong>3 películas + 3 series</strong> de <strong class="anio-manual">este año</strong>. Las tuyas van primero.</p>
         </div>
         <svg class="icono icono-manuales" aria-hidden="true"><use href="#i-estrella"/></svg>
       </div>
@@ -382,12 +411,12 @@
           <svg class="icono" aria-hidden="true"><use href="#i-publicar"/></svg>Publicar y verlas en la app
         </button>
       </div>
-      <p class="ayuda">Al publicar, tus elegidas salen primero en la app, en el orden que pongas con Subir y Bajar.</p>
+      <p class="ayuda">Salen primero, en tu orden.</p>
       <div id="aviso-manual" class="aviso" role="status" aria-live="polite"></div>
     </div>
     </details>
 
-    <div class="clave-caja">
+    <div class="clave-caja" data-subpanel-grupo="tmdb" data-subpanel="clave" hidden>
       <label class="campo">
         <span><svg class="icono" aria-hidden="true"><use href="#i-llave"/></svg>Clave API de TMDb</span>
         <input type="password" id="clave-tmdb" placeholder="Pega tu clave o una nueva para cambiarla" autocomplete="off">
@@ -401,12 +430,12 @@
         <input type="checkbox" id="auto-tendencia" checked>
         <span><strong>Automático</strong> (déjalo prendido): se completa solo</span>
       </label>
-      <p class="ayuda">Al abrir el panel, todo lo que ya está se guarda de una vez en tu app. Después completa solo lo que falta (portada y logo) y lo va guardando por tandas, sin tocar lo que ya está. Tú no haces nada.</p>
+      <p class="ayuda">Se completa solo lo que falta, sin tocar lo que ya está.</p>
     </div>
 
-    <div class="bloque bloque-accion">
+    <div class="bloque bloque-accion" data-subpanel-grupo="tmdb" data-subpanel="automatico">
       <h3>Si quieres hacerlo ahora</h3>
-      <p class="ayuda">Normalmente no hace falta tocar estos botones. Solo completan lo que falte, sin repetir lo ya hecho.</p>
+      <p class="ayuda">Solo si quieres hacerlo ahora.</p>
       <label class="campo-check">
         <input type="checkbox" id="tmdb-reintentar">
         <span>Volver a intentar lo que TMDb no tenía</span>
@@ -431,7 +460,7 @@
       <span class="numero">5</span>
       <div>
         <h2>Lo guardado</h2>
-        <p class="ayuda">Se guarda solo <strong>en el servidor</strong>: abre este panel en cualquier celular o computadora y se ve igual, con tus listas ya importadas. Aquí no tienes que hacer nada.</p>
+        <p class="ayuda">Se guarda solo <strong>en el servidor</strong>: se ve igual en cualquier dispositivo.</p>
       </div>
       <svg class="icono-seccion" aria-hidden="true"><use href="#i-lista"/></svg>
     </div>
@@ -452,7 +481,7 @@
     <div class="bloque bloque-peligro">
       <div>
         <h3>Borrar todo</h3>
-        <p class="ayuda">Borra el catálogo de este navegador y del servidor, y lo oculta en tu app. La memoria de portadas y logos nunca se borra: si una película vuelve en otra lista, reaparece con todo.</p>
+        <p class="ayuda">Borra el catálogo y lo oculta en tu app. La memoria de portadas nunca se borra.</p>
       </div>
       <button type="button" class="boton peligro" id="btn-borrar-todo">
         <svg class="icono" aria-hidden="true"><use href="#i-basura"/></svg>Borrar catálogo
@@ -496,7 +525,7 @@
 
       <div class="bloque bloque-automatico">
         <h3>Sin dejar el panel abierto</h3>
-        <p class="ayuda">Supabase completa solo las portadas, fondos sin nombre, logos y tráilers que faltan, y los publica en tu app por tandas. Todo eso queda en una memoria permanente aparte: si cambias de lista, cada película que vuelva hereda su portada, fondo, logo y tráiler sin buscar otra vez; la que no venga se oculta, pero no se borra su memoria. Tu panel también se guarda solo en el servidor: ábrelo en cualquier dispositivo y se ve igual, con todo importado. Puedes cerrar el panel y usar otras aplicaciones. Para que 100, 1000 o más amigos no gasten tu Supabase gratis, la app baja el catálogo de espejos CDN gratis y solo los cambios; Supabase queda de respaldo.</p>
+        <p class="ayuda">Se completa y publica solo, sin dejar el panel abierto.</p>
         <p id="estado-automatico-servidor" class="conteo" aria-live="polite">Revisando el automático…</p>
         <div class="progreso" id="automatico-progreso-caja" hidden>
           <div class="progreso-barra" role="progressbar" aria-label="Avance del automático" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="automatico-progreso-barra"><div class="progreso-relleno" id="automatico-progreso-relleno"></div></div>
@@ -505,7 +534,7 @@
         </div>
         <details class="opcional">
           <summary>Activarlo una sola vez</summary>
-          <p class="ayuda">1. En Supabase, Edge Functions, crea «completar-catalogo» con el archivo del código fuente. 2. En Secrets pon una clave inventada; tu clave TMDb la guardas en la sección 4 y queda oculta en el servidor (o también en Secrets). 3. Corre supabase-automatico.sql en el SQL Editor. Opcional para muchos amigos: en Secrets agrega GITHUB_TOKEN o las claves de tu R2 y la copia del catálogo se publica sola en espejos CDN gratis. Después ya no haces nada: trabaja solo cada 15 minutos y cuida tus 5 GB gratis.</p>
+          <p class="ayuda">Ya está activado. No tienes que hacer nada.</p>
         </details>
       </div>
 
@@ -531,7 +560,7 @@
 
       <div class="bloque bloque-seguridad">
         <h3>Publicar solo tú</h3>
-        <p class="ayuda">Inicia sesión con tu cuenta de Supabase y publicas con tu cuenta. La app sigue leyendo sola. Sin sesión se publica en modo compatible, como antes, salvo que actives la casilla de abajo.</p>
+        <p class="ayuda">Solo tú publicas, con tu sesión.</p>
         <p id="estado-sesion" class="conteo" aria-live="polite"></p>
         <div class="grilla-campos">
           <label class="campo">
@@ -551,7 +580,7 @@
           <input type="checkbox" id="auth-requerida">
           <span>Ya activé publicar solo yo: sin mi sesión no se publica</span>
         </label>
-        <p class="ayuda">Tu contraseña no se guarda. Marca la casilla solo después de correr supabase-seguro.sql en Supabase (pasos en el README): desde ahí, sin tu sesión el panel no publica y la app sigue leyendo sola.</p>
+        <p class="ayuda">Tu contraseña no se guarda.</p>
       </div>
 
       <div id="datos-app" class="datos-app" hidden>
@@ -570,7 +599,7 @@
       <div class="bloque-cabecera">
         <div>
           <h3>Respaldo</h3>
-          <p class="ayuda">Descarga catalogo.json o tendencias.json de la semana, o importa un respaldo.</p>
+          <p class="ayuda">Descarga o importa tu respaldo.</p>
         </div>
         <button type="button" class="boton" id="btn-descargar">
           <svg class="icono" aria-hidden="true"><use href="#i-descargar"/></svg>Descargar
@@ -593,12 +622,12 @@
   </section>
 
   <footer class="pie">
-    <p>Razer Max · Panel privado de Erick · v60</p>
+    <p>Razer Max · Panel privado de Erick · v61</p>
   </footer>
 </main>
 
-<script src="agrupador.js?v=51"></script>
-<script src="config.js?v=51"></script>
-<script src="panel.js?v=51"></script>
+<script src="agrupador.js?v=52"></script>
+<script src="config.js?v=52"></script>
+<script src="panel.js?v=52"></script>
 </body>
 </html>

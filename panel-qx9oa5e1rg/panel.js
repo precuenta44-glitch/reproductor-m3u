@@ -393,6 +393,47 @@
     return nombre;
   }
 
+  /* v61: opciones por pestanas dentro de cada seccion, sin bajar.
+     Solo muestra/oculta bloques que ya existian; nada se borra. */
+  function mostrarSubtab(grupo, nombre) {
+    document.querySelectorAll('[data-subtab-grupo="' + grupo + '"]')
+      .forEach(function (boton) {
+        var activo = boton.getAttribute('data-subtab') === nombre;
+        boton.classList.toggle('activo', activo);
+        boton.setAttribute('aria-selected', activo ? 'true' : 'false');
+      });
+    document.querySelectorAll('[data-subpanel-grupo="' + grupo + '"]')
+      .forEach(function (panel) {
+        panel.hidden = panel.getAttribute('data-subpanel') !== nombre;
+      });
+    return nombre;
+  }
+
+  function conectarSubtabsYChips() {
+    document.querySelectorAll('[data-subtab-grupo]').forEach(function (boton) {
+      boton.addEventListener('click', function () {
+        mostrarSubtab(boton.getAttribute('data-subtab-grupo'),
+          boton.getAttribute('data-subtab'));
+      });
+    });
+    document.querySelectorAll('[data-chip-select]').forEach(function (chip) {
+      chip.addEventListener('click', function () {
+        var id = chip.getAttribute('data-chip-select');
+        var valor = chip.getAttribute('data-chip-valor');
+        document.querySelectorAll('[data-chip-select="' + id + '"]')
+          .forEach(function (c) {
+            c.classList.toggle('activo',
+              c.getAttribute('data-chip-valor') === valor);
+          });
+        var select = $(id);
+        if (select && select.value !== valor) {
+          select.value = valor;
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      });
+    });
+  }
+
   /* ---------------- Resumen y lista de fichas ---------------- */
 
   function renderResumen() {
@@ -1238,6 +1279,7 @@
     pintarImagenesSeparadas(ficha);
     pintarLogoEditor(ficha.logo);
     renderVersionesEditor(ficha);
+    mostrarSubtab('corregir', 'datos');
     mostrarSeccion('corregir');
   }
 
@@ -3451,6 +3493,7 @@
         'después podrás escoger cada imagen por separado.', 'info');
       return;
     }
+    mostrarSubtab('corregir', 'buscar');
     cargarPortadasTmdb({
       tipo: ficha.tipo,
       tmdbId: ficha.tmdb_id,
@@ -5703,6 +5746,7 @@
   }
 
   function conectarEventos() {
+    conectarSubtabsYChips();
     document.querySelectorAll('.pasos button[data-seccion]').forEach(function (boton) {
       boton.addEventListener('click', function () {
         mostrarSeccion(boton.getAttribute('data-seccion'));

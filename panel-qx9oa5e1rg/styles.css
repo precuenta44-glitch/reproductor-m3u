@@ -738,3 +738,82 @@ body{overscroll-behavior-y:none}
 .grilla-fondos-tmdb{grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
 .grilla-fondos-tmdb .portada-tmdb img{aspect-ratio:16/9}
 @media (max-width:640px){.grilla-fondos-tmdb{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}}
+
+/* ===== v61: panel elegante, categorias a la mano, poco texto =====
+   Cabecera compacta, categorias fijas arriba y opciones por
+   pestanas dentro de cada seccion para no bajar buscando. */
+.cabecera{padding:16px 0 4px}
+.marca{gap:12px}
+.logo-r{width:44px;height:44px}
+.cabecera h1{font-size:clamp(1.35rem,4vw,1.9rem);letter-spacing:.06em}
+.marca-sub{margin:2px 0 0;font-size:.9rem}
+.avatar-e{width:40px;height:40px;flex:0 0 40px;font-size:1rem}
+.barra-fija{top:8px;margin-top:14px;padding:8px;border-radius:20px;
+  background:rgba(8,12,8,.94);box-shadow:0 14px 40px rgba(0,0,0,.5)}
+.barra-fija .resumen-general{margin:0 0 8px}
+.barra-fija .dato{padding:7px 11px;border-radius:13px}
+.barra-fija .dato strong{font-size:1.1rem}
+.barra-fija .dato small{font-size:.78rem}
+.pasos{gap:4px}
+.pasos button{min-height:48px;border-radius:14px;font-size:.95rem}
+.pasos .icono-paso{width:18px;height:18px;flex:0 0 18px}
+.estado-guardado{margin:8px 2px 0;font-size:.9rem}
+.guia{margin-top:14px;padding:14px 16px;border-radius:20px}
+.guia-titulo{margin:0 0 10px;font-size:1rem}
+.guia-pasos{gap:8px}
+.guia-pasos li{padding:10px 12px;border-radius:14px}
+.guia-pasos strong{font-size:.95rem}
+.guia-pasos span{font-size:.88rem}
+.guia-nota{margin:10px 0 0;font-size:.9rem}
+.seccion{margin-top:14px;padding:20px;border-radius:22px}
+.seccion-cabecera{margin-bottom:16px;gap:12px}
+.numero{width:40px;height:40px;flex:0 0 40px;font-size:1.05rem}
+.seccion h2{font-size:clamp(1.25rem,3.4vw,1.6rem)}
+.seccion .ayuda{font-size:.95rem}
+.bloque{border-radius:18px;padding:18px}
+.subtabs{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 14px;padding:6px;
+  border:1px solid var(--borde);border-radius:16px;background:rgba(0,0,0,.35)}
+.subtab{flex:1 1 auto;display:inline-flex;align-items:center;justify-content:center;
+  gap:7px;min-height:48px;padding:9px 14px;border:0;border-radius:12px;
+  background:transparent;color:var(--suave);font:inherit;font-weight:800;
+  font-size:.96rem;cursor:pointer;white-space:nowrap;
+  transition:background .22s,color .22s,transform .22s var(--curva)}
+.subtab .icono{width:18px;height:18px}
+.subtab:hover{color:#fff;background:rgba(0,200,83,.14)}
+.subtab.activo{color:#031108;background:linear-gradient(135deg,var(--verde-2),var(--verde))}
+.subtab:focus-visible{outline:3px solid rgba(0,224,101,.55);outline-offset:2px}
+.opciones-importar{grid-template-columns:1fr;margin-top:0}
+.opcion-titulo{margin-bottom:12px}
+.chips{display:flex;gap:7px;flex-wrap:wrap;margin:0 0 10px}
+.chip{min-height:44px;padding:8px 16px;border:1px solid var(--borde);
+  border-radius:999px;background:rgba(255,255,255,.05);color:var(--suave);
+  font:inherit;font-weight:750;font-size:.93rem;cursor:pointer;
+  transition:background .22s,color .22s,border-color .22s}
+.chip:hover{color:#fff;border-color:var(--borde-verde)}
+.chip.activo{color:#031108;background:linear-gradient(135deg,var(--verde-2),var(--verde));border-color:transparent}
+.chip:focus-visible{outline:3px solid rgba(0,224,101,.55);outline-offset:2px}
+.campo-oculto{display:none}
+.filtros{grid-template-columns:1fr}
+.tarjetas-resumen{grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:8px}
+.tarjeta-resumen{padding:11px 12px;border-radius:14px}
+.tarjeta-resumen .cifra{font-size:1.3rem}
+details.opcional[data-subpanel-grupo]{margin:0}
+details.opcional[data-subpanel-grupo]>summary{cursor:pointer}
+.pie{padding:18px 0 8px;text-align:center;color:var(--tenue);font-size:.88rem}
+@media (max-width:680px){
+  .cabecera{padding-top:12px}
+  .logo-r{width:38px;height:38px}
+  .pasos button{font-size:.86rem;gap:5px}
+  .pasos .icono-paso{display:none}
+  .guia-pasos{grid-template-columns:1fr 1fr 1fr}
+  .guia-pasos li{padding:9px 10px}
+  .guia-pasos span{font-size:.8rem}
+  .seccion{padding:16px 14px}
+  .subtab{flex:1 1 40%;min-height:46px;font-size:.92rem;padding:8px 10px}
+  .bloque{padding:15px}
+}
+@media (max-width:420px){
+  .guia-pasos{grid-template-columns:1fr}
+  .guia-nota{display:none}
+}
+[data-subpanel-grupo][hidden]{display:none!important}
