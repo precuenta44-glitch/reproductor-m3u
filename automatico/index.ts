@@ -682,6 +682,7 @@ async function gzipTexto(texto: string): Promise<Uint8Array> {
     .pipeThrough(new CompressionStream("gzip"));
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
+let ultimoErrorCdn = "";
 async function publicarGithub(ruta: string, bytes: Uint8Array): Promise<boolean> {
   if (!GITHUB_TOKEN) return false;
   const api = "https://api.github.com/repos/" + GITHUB_REPO +
@@ -691,20 +692,27 @@ async function publicarGithub(ruta: string, bytes: Uint8Array): Promise<boolean>
     Accept: "application/vnd.github+json",
     "User-Agent": "razer-max-catalogo",
   };
-  let sha: string | undefined;
-  const actual = await fetchConTimeout(api + "?ref=" + GITHUB_BRANCH, { headers: cab }, 30000);
-  if (actual.ok) sha = (await actual.json()).sha;
-  const r = await fetchConTimeout(api, {
-    method: "PUT",
-    headers: { ...cab, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      message: "Catálogo CDN " + ruta,
-      content: base64Bytes(bytes),
-      branch: GITHUB_BRANCH,
-      ...(sha ? { sha } : {}),
-    }),
-  }, 30000);
-  return r.ok;
+  // v56: si otro proceso tocó el archivo entre leer el sha y
+  // subir (409/422), se re-lee el sha y se reintenta una vez.
+  for (let intento = 0; intento < 2; intento++) {
+    let sha: string | undefined;
+    const actual = await fetchConTimeout(api + "?ref=" + GITHUB_BRANCH, { headers: cab }, 30000);
+    if (actual.ok) sha = (await actual.json()).sha;
+    const r = await fetchConTimeout(api, {
+      method: "PUT",
+      headers: { ...cab, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        message: "Catálogo CDN " + ruta,
+        content: base64Bytes(bytes),
+        branch: GITHUB_BRANCH,
+        ...(sha ? { sha } : {}),
+      }),
+    }, 30000);
+    if (r.ok) return true;
+    ultimoErrorCdn = ruta + " HTTP " + r.status;
+    if (r.status !== 409 && r.status !== 422) return false;
+  }
+  return false;
 }
 async function sha256Hex(datos: string | Uint8Array): Promise<string> {
   const buf = typeof datos === "string"
@@ -796,7 +804,10 @@ async function publicarCdn(catalogo: any): Promise<Record<string, boolean>> {
         await publicarR2("catalogo-meta.json", metaBytes,
           "application/json");
     }
-  } catch (_e) { /* respaldo Supabase sigue */ }
+  } catch (e) {
+    ultimoErrorCdn = String((e as Error)?.message || e).slice(0, 120);
+  }
+  if (ultimoErrorCdn) (salida as any).error = ultimoErrorCdn;
   return salida;
 }
 async function metaCdnAlDia(hash: string): Promise<boolean> {
@@ -812,6 +823,56 @@ async function metaCdnAlDia(hash: string): Promise<boolean> {
     } catch (_e) { /* siguiente espejo */ }
   }
   return false;
+}
+
+// v56 paso 1: el espejo rápido (CDN) que bajan los celulares
+// de los miles de amigos se mantiene al día SIEMPRE, también
+// mientras el servidor completa portadas (antes solo sin
+// trabajo pendiente y con espera de 6 h escondida: el espejo
+// quedó en 14.597 fichas con 19.650 publicadas). Si falla, se
+// reintenta en 15 min y queda visible en el panel con la
+// marca cdn-atrasado; nunca bloquea publicar ni completar.
+let marcaCdnActual = "";
+async function asegurarCdn(publicado: any, estado: any,
+    ahora: number): Promise<Record<string, unknown> | null> {
+  marcaCdnActual = "";
+  if (!(GITHUB_TOKEN || R2_ACCESS_KEY_ID) || !publicado?.hash) {
+    return null;
+  }
+  const despues = marcadorEstado(
+    estado?.mensaje, "cdn-reintentar-despues");
+  // Marcas viejas de 6 h (v55) no dejan el espejo atrasado:
+  // el reintento máximo ahora es 15 min.
+  if (despues > ahora && despues <= ahora + 15 * 60 * 1000) {
+    marcaCdnActual = " · cdn-atrasado · cdn-reintentar-despues:" +
+      Math.round(despues);
+    return { atrasado: true, reintentarDespues: despues };
+  }
+  if (await metaCdnAlDia(publicado.hash)) return { ok: true };
+  const filas = await rest("catalogo?id=eq.1&select=datos")
+    .catch(() => null);
+  const actual = filas && filas[0] && filas[0].datos;
+  if (!actual || actual.hash !== publicado.hash) return null;
+  const cdn = await publicarCdn(actual);
+  const ok = GITHUB_TOKEN ? cdn.github : cdn.r2;
+  if (ok) return { ok: true, cdn };
+  const reintento = ahora + 15 * 60 * 1000;
+  marcaCdnActual = " · cdn-atrasado · cdn-reintentar-despues:" +
+    reintento;
+  // Visible en el panel desde ya, sin pisar el avance.
+  await guardarEstado({
+    pendiente: !!estado?.pendiente,
+    faltan: Number(estado?.faltan) || 0,
+    hechas: Number(estado?.hechas) || 0,
+    en_curso: null,
+    mensaje: String(estado?.mensaje || "Listo: todo completado " +
+      "y publicado solo, sin el panel.")
+      .replace(/ · cdn-atrasado · cdn-reintentar-despues:\d+/g, "") +
+      marcaCdnActual +
+      (String(estado?.mensaje || "").includes("extras v4")
+        ? "" : MARCAS_ESTADO),
+  }).catch(() => {});
+  return { atrasado: true, cdn, reintentarDespues: reintento };
 }
 
 async function guardarEstado(estado: Record<string, unknown>): Promise<void> {
@@ -1332,24 +1393,20 @@ async function autorizarPanel(req: Request): Promise<boolean> {
   const token = (req.headers.get("authorization") || "")
     .replace(/^Bearer\s+/i, "").trim();
   if (!token) return false;
-  if (!PUBLICAR_SOLO_EMAIL && ANON_KEY && token === ANON_KEY) {
-    return true; // modo compatible: igual que publicar con anon
-  }
-  if (!PUBLICAR_SOLO_EMAIL && await esAnonLegado(token)) {
-    return true; // anon legada del panel, validada arriba
-  }
-  // Sesión de Erick (o cualquier sesión si no hay correo fijado).
+  // v56 paso 1: cerrado por defecto. Sin PUBLICAR_SOLO_EMAIL
+  // configurado nadie publica desde el panel (antes la clave
+  // anon pública abría la puerta: modo compatible retirado).
+  // La app sigue leyendo el catálogo publicado igual.
+  if (!PUBLICAR_SOLO_EMAIL) return false;
+  // Solo la sesión de Erick.
   try {
     const r = await fetchConTimeout(SUPABASE_URL + "/auth/v1/user", {
       headers: { apikey: ANON_KEY || token, Authorization: "Bearer " + token },
     }, 10000);
     if (!r.ok) return false;
     const usuario = await r.json();
-    if (PUBLICAR_SOLO_EMAIL) {
-      return String(usuario.email || "").toLowerCase() ===
-        PUBLICAR_SOLO_EMAIL;
-    }
-    return !!usuario.id;
+    return String(usuario.email || "").toLowerCase() ===
+      PUBLICAR_SOLO_EMAIL;
   } catch (_e) {
     return false;
   }
@@ -1525,6 +1582,25 @@ async function publicarFinalizar(body: any): Promise<Response> {
   const memoriaGuardada = rMemoria === true;
   const delta = rDelta === true;
   const cdn = rCdn;
+  // v56: si la copia rápida falló al publicar, queda visible
+  // en el panel y el cron la reintenta en 15 min (antes el
+  // fallo quedaba escondido y el espejo atrasado).
+  if ((GITHUB_TOKEN || R2_ACCESS_KEY_ID) &&
+      !(GITHUB_TOKEN ? cdn.github : cdn.r2)) {
+    const faltanCdn = fichas.filter(pendiente).length;
+    await guardarEstado({
+      pendiente: faltanCdn > 0,
+      faltan: faltanCdn,
+      hechas: fichas.length - faltanCdn,
+      en_curso: null,
+      mensaje: (faltanCdn > 0
+        ? "Completando solo, sin el panel: faltan " + faltanCdn +
+          " fichas."
+        : "Listo: todo completado y publicado solo, sin el panel.") +
+        " · cdn-atrasado · cdn-reintentar-despues:" +
+        (Date.now() + 15 * 60 * 1000) + MARCAS_ESTADO,
+    }).catch(() => {});
+  }
   return json({
     ok: true, hash: catalogo.hash,
     cantidad: fichas.length, delta, cdn,
@@ -2522,6 +2598,9 @@ Deno.serve(async (req: Request) => {
     }).catch(() => {});
     return json({ sinCatalogo: true });
   }
+  // v56: espejo CDN al día aunque haya trabajo pendiente.
+  const cdnEstado = await asegurarCdn(publicado, estado, ahora)
+    .catch(() => null);
   // v55: detenido con backoff y mismo catálogo = no reintentar
   // cada 5 min. Si Erick publicó algo nuevo, se trabaja ya.
   const reintentarDespues = marcadorEstado(
@@ -2546,42 +2625,13 @@ Deno.serve(async (req: Request) => {
     pendienteTrabajo = true;
   }
   if (!pendienteTrabajo) {
-    // Cuota: si el CDN quedó atrasado (p. ej. el token se agregó
-    // después), se publica la copia una vez y listo.
-    const cdnDespues = marcadorEstado(
-      estado.mensaje, "cdn-reintentar-despues");
-    if ((GITHUB_TOKEN || R2_ACCESS_KEY_ID) && publicado.hash &&
-        cdnDespues <= ahora &&
-        !(await metaCdnAlDia(publicado.hash))) {
-      const filas = await rest("catalogo?id=eq.1&select=datos");
-      const actual = filas && filas[0] && filas[0].datos;
-      if (actual && actual.hash === publicado.hash) {
-        const cdn = await publicarCdn(actual);
-        const cdnOk = GITHUB_TOKEN ? cdn.github : cdn.r2;
-        if (!cdnOk) {
-          // v55: token vencido/CDN caído no baja el catálogo
-          // entero ni reintenta cada 5 min: espera 6 h.
-          await guardarEstado({
-            pendiente: false,
-            faltan: Number(estado.faltan) || 0,
-            hechas: Number(estado.hechas) || 0,
-            en_curso: null,
-            mensaje: "Listo: todo completado y publicado solo, " +
-              "sin el panel. La copia CDN se reintenta después." +
-              " · cdn-reintentar-despues:" +
-              (ahora + 6 * 60 * 60 * 1000) + MARCAS_ESTADO,
-          }).catch(() => {});
-        }
-        return json({ sinTrabajo: true, cdn });
-      }
-    }
     // v14.8 error 5: sin trabajo de portadas, tanda suave de
     // salud de enlaces (ella misma se limita a cada 25 min).
     const salud = await revisarSaludEnlaces(publicado.hash)
       .catch(() => null);
     const limpieza = await limpiarPartesAbandonadas()
       .catch(() => null);
-    return json({ sinTrabajo: true, salud, limpieza });
+    return json({ sinTrabajo: true, cdn: cdnEstado, salud, limpieza });
   }
 
   if (!(await claveTmdbEfectiva())) {
@@ -2809,7 +2859,8 @@ Deno.serve(async (req: Request) => {
             " fichas" + (seriesQuedan
               ? " y " + seriesQuedan + " series por reclasificar" : "") + "."
           : "Listo: todo completado y publicado solo, sin el panel.") +
-          MARCAS_ESTADO,
+          (cdn && (GITHUB_TOKEN ? cdn.github : cdn.r2)
+            ? "" : marcaCdnActual) + MARCAS_ESTADO,
     });
     return json({
       hechas, faltan, tanda: tanda.length, errores,
