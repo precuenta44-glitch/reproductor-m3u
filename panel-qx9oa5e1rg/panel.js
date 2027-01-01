@@ -5444,6 +5444,8 @@
           .replace(/ · detenido-sin-bloquear · reintentar-despues:\d+/g, '')
           .replace(/ · fallos-seguidos:\d+/g, '')
           .replace(/ · tanda-actual:\d+/g, '')
+          .replace(/ · promover-siguiente:\d+/g, '')
+          .replace(/ · memoria-siguiente:\d+/g, '')
         : '';
       var cdnAtrasado = !!(e && String(e.mensaje || '')
         .includes('cdn-atrasado'));
