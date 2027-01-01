@@ -2162,7 +2162,11 @@ function hostEnlaceSalud(link) {
 }
 function clasificarSalud(status) {
   if (status >= 200 && status < 400) return "vivo";
-  if (status === 404 || status === 410) return "duro";
+  // v57: 456 = cuenta bloqueada/vencida en estos servidores
+  // (muestra real 2027-01-01: un host entero 60/60 en 456 y
+  // 2.631 fichas solo con ese host no reproducian). Es duro:
+  // con confirmaciones separadas se oculta y revive solo.
+  if (status === 404 || status === 410 || status === 456) return "duro";
   if (status === 401 || status === 403 || status === 429) {
     return "neutro";
   }
@@ -2196,7 +2200,7 @@ function registrarResultadoSalud(estado, hash, host, resultado, ahora) {
   }
   return false;
 }
-function registrarLoteHostSalud(estado, host, vivos, blandos, total, ahora) {
+function registrarLoteHostSalud(estado, host, vivos, malos, total, ahora) {
   estado.hosts = estado.hosts || {};
   const h = estado.hosts[host]
     || { lotesMalos: 0, ultimo: 0, muertoDesde: 0 };
@@ -2208,7 +2212,7 @@ function registrarLoteHostSalud(estado, host, vivos, blandos, total, ahora) {
     estado.hosts[host] = h;
     return cambio;
   }
-  if (total >= 5 && blandos >= 5
+  if (total >= 5 && malos >= 5
       && (!h.ultimo || ahora - h.ultimo >= SALUD_SEPARACION_MS)) {
     h.lotesMalos++;
     h.ultimo = ahora;
@@ -2341,6 +2345,16 @@ async function revisarSaludEnlaces(
     if (!mapa.has(hash)) delete estado.sospechosos[hash];
   }
 
+  // v57: muestras por servidor para el chequeo liviano de
+  // hosts mientras se completan portadas (sin parsear de nuevo
+  // el catalogo entero: eso gastaba CPU y la salud nunca corria
+  // con listas nuevas, justo cuando mas falta hacia).
+  const muestras: Record<string, string[]> = {};
+  for (const { link, host } of mapa.values()) {
+    muestras[host] = muestras[host] || [];
+    if (muestras[host].length < 6) muestras[host].push(link);
+  }
+  estado.muestrasHost = muestras;
   const hashes = [...mapa.keys()].sort();
   const elegidos: string[] = [];
   const yaElegido = new Set<string>();
@@ -2384,7 +2398,7 @@ async function revisarSaludEnlaces(
     estado.revisadosCiclo = 0;
   }
 
-  const loteHost = new Map<string, { vivos: number; blandos: number; total: number }>();
+  const loteHost = new Map<string, { vivos: number; malos: number; total: number }>();
   let siguiente = 0;
   let vivos = 0;
   const hilo = async (): Promise<void> => {
@@ -2394,10 +2408,10 @@ async function revisarSaludEnlaces(
       const resultado = await probarEnlaceSalud(link);
       if (resultado === "vivo") vivos++;
       const lote = loteHost.get(host)
-        || { vivos: 0, blandos: 0, total: 0 };
+        || { vivos: 0, malos: 0, total: 0 };
       lote.total++;
       if (resultado === "vivo") lote.vivos++;
-      if (resultado === "blando") lote.blandos++;
+      if (resultado === "blando" || resultado === "duro") lote.malos++;
       loteHost.set(host, lote);
       if (registrarResultadoSalud(estado, hash, host, resultado, ahora)) {
         cambioPublicable = true;
@@ -2409,7 +2423,7 @@ async function revisarSaludEnlaces(
     () => hilo()));
   for (const [host, lote] of loteHost) {
     if (registrarLoteHostSalud(
-      estado, host, lote.vivos, lote.blandos, lote.total, ahora)) {
+      estado, host, lote.vivos, lote.malos, lote.total, ahora)) {
       cambioPublicable = true;
     }
   }
@@ -2419,17 +2433,8 @@ async function revisarSaludEnlaces(
 
   const hostsMuertos = Object.entries<any>(estado.hosts)
     .filter(([_h, v]) => v.muertoDesde).map(([h]) => h);
-  if ((cambioPublicable || !estado.publicadoEn) && GITHUB_TOKEN) {
-    const archivo = {
-      version: 1,
-      actualizado: new Date(ahora).toISOString(),
-      muertos: Object.keys(estado.muertos).sort(),
-      hostsMuertos: hostsMuertos.sort(),
-    };
-    const ok = await publicarGithub(
-      "salud-enlaces.json",
-      new TextEncoder().encode(JSON.stringify(archivo)));
-    if (ok) estado.publicadoEn = ahora;
+  if (cambioPublicable || !estado.publicadoEn) {
+    await publicarSalud(estado, ahora);
   }
   estado.actualizado = new Date().toISOString();
   await guardarCatalogo(ID_SALUD, estado);
@@ -2444,6 +2449,76 @@ async function revisarSaludEnlaces(
   };
 }
 
+
+async function publicarSalud(estado: any, ahora: number): Promise<void> {
+  const hostsMuertos = Object.entries<any>(estado.hosts || {})
+    .filter(([_h, v]) => v.muertoDesde).map(([h]) => h);
+  if (!GITHUB_TOKEN) return;
+  const archivo = {
+    version: 1,
+    actualizado: new Date(ahora).toISOString(),
+    muertos: Object.keys(estado.muertos || {}).sort(),
+    hostsMuertos: hostsMuertos.sort(),
+  };
+  const ok = await publicarGithub(
+    "salud-enlaces.json",
+    new TextEncoder().encode(JSON.stringify(archivo)));
+  if (ok) estado.publicadoEn = ahora;
+}
+
+// v57: mientras el automatico completa portadas (puede tardar
+// horas con una lista nueva), la salud completa no corria y un
+// servidor entero bloqueado seguia saliendo en la app. Este
+// chequeo liviano prueba solo las muestras guardadas por host
+// (6 por servidor, cada 25 min): si un host entero esta caido
+// se oculta con las mismas confirmaciones separadas, y si
+// revive reaparece solo. Sin parsear el catalogo: CPU minima.
+async function revisarSaludHostsGuardados(
+): Promise<Record<string, unknown> | null> {
+  const filas = await rest("catalogo?id=eq." + ID_SALUD + "&select=datos")
+    .catch(() => null);
+  const estado: any = (filas && filas[0] && filas[0].datos) || {};
+  const muestras = estado.muestrasHost || {};
+  const hosts = Object.keys(muestras);
+  if (!hosts.length) return { sinMuestras: true };
+  const ahora = Date.now();
+  if (estado.ultimaHosts &&
+      ahora - estado.ultimaHosts < SALUD_CADA_MS) return null;
+  estado.ultimaHosts = ahora;
+  estado.sospechosos = estado.sospechosos || {};
+  estado.muertos = estado.muertos || {};
+  estado.hosts = estado.hosts || {};
+  await guardarCatalogo(ID_SALUD, estado);
+  let cambio = false;
+  let probados = 0;
+  for (const host of hosts) {
+    const links = (muestras[host] || []).slice(0, 6);
+    let vivos = 0, malos = 0;
+    for (const link of links) {
+      const resultado = await probarEnlaceSalud(link);
+      probados++;
+      if (resultado === "vivo") vivos++;
+      if (resultado === "blando" || resultado === "duro") malos++;
+      if (registrarResultadoSalud(
+        estado, hashEnlaceSalud(link), host, resultado, ahora)) {
+        cambio = true;
+      }
+    }
+    if (registrarLoteHostSalud(
+      estado, host, vivos, malos, links.length, ahora)) {
+      cambio = true;
+    }
+  }
+  if (cambio) await publicarSalud(estado, ahora);
+  estado.actualizado = new Date().toISOString();
+  await guardarCatalogo(ID_SALUD, estado);
+  return {
+    hostsProbados: hosts.length,
+    probados,
+    hostsMuertos: Object.entries<any>(estado.hosts)
+      .filter(([_h, v]) => v.muertoDesde).length,
+  };
+}
 
 // ---------- v53 error 9: limpieza de partes abandonadas ----
 // Publicar por partes y guardar el panel dejan filas temporales
@@ -2601,6 +2676,9 @@ Deno.serve(async (req: Request) => {
   // v56: espejo CDN al día aunque haya trabajo pendiente.
   const cdnEstado = await asegurarCdn(publicado, estado, ahora)
     .catch(() => null);
+  // v57: salud de hosts aunque haya portadas completando.
+  const saludHosts = await revisarSaludHostsGuardados()
+    .catch(() => null);
   // v55: detenido con backoff y mismo catálogo = no reintentar
   // cada 5 min. Si Erick publicó algo nuevo, se trabaja ya.
   const reintentarDespues = marcadorEstado(
@@ -2624,6 +2702,15 @@ Deno.serve(async (req: Request) => {
       publicado.hash !== estado.hash_funcion) {
     pendienteTrabajo = true;
   }
+  if (pendienteTrabajo && saludHosts && saludHosts.sinMuestras) {
+    // Primera vez: tanda completa una sola vez para guardar las
+    // muestras por host; ese ciclo no completa portadas (CPU).
+    const salud = await revisarSaludEnlaces(publicado.hash)
+      .catch(() => null);
+    if (salud && salud.revisados) {
+      return json({ salud, cdn: cdnEstado });
+    }
+  }
   if (!pendienteTrabajo) {
     // v14.8 error 5: sin trabajo de portadas, tanda suave de
     // salud de enlaces (ella misma se limita a cada 25 min).
@@ -2631,7 +2718,7 @@ Deno.serve(async (req: Request) => {
       .catch(() => null);
     const limpieza = await limpiarPartesAbandonadas()
       .catch(() => null);
-    return json({ sinTrabajo: true, cdn: cdnEstado, salud, limpieza });
+    return json({ sinTrabajo: true, cdn: cdnEstado, salud, saludHosts, limpieza });
   }
 
   if (!(await claveTmdbEfectiva())) {
