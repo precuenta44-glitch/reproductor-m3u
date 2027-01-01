@@ -275,6 +275,23 @@ function pendiente(f: Ficha): boolean {
     (!f.fondoSinTexto && !f._fondoManual) ||
     (!f.trailer && !f._trailerManual);
 }
+// v54 atasco faltan 11: una ficha cuyo detalle TMDb siempre
+// falla (id borrado/inválido) nunca recibía rev y el cron la
+// reintentaba en cada tanda sin avanzar ni publicar. Error
+// permanente sella al instante; transitorio (429/5xx/red)
+// reintenta máximo 3 tandas y luego sella revFinal: la ficha
+// queda como está, sin bucle infinito.
+function registrarErrorCompletar(f: Ficha, e: unknown): void {
+  const msg = String(e || "");
+  const permanente = /tmdb-(400|401|403|404|422)/.test(msg);
+  const intentos = (Number(f._erroresCompletar) || 0) + 1;
+  if (permanente || intentos >= 3) {
+    delete f._erroresCompletar;
+    f.rev = revFinal(f);
+  } else {
+    f._erroresCompletar = intentos;
+  }
+}
 function revFinal(f: Ficha): number {
   // Sin portada y aún sin probar búsqueda corregida: rev=3
   // (la pasada de extras rev=4 viene después, una sola vez).
@@ -2571,8 +2588,8 @@ Deno.serve(async (req: Request) => {
     const hiloTmdb = async (): Promise<void> => {
       while (siguienteFicha < tanda.length) {
         const f = tanda[siguienteFicha++];
-        try { await completarFicha(f); }
-        catch (_e) { errores++; /* queda pendiente: próxima tanda */ }
+        try { await completarFicha(f); delete f._erroresCompletar; }
+        catch (e) { errores++; registrarErrorCompletar(f, e); }
       }
     };
     await Promise.all(Array.from(
