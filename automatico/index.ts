@@ -1695,6 +1695,123 @@ async function publicarFinalizar(body: any): Promise<Response> {
   });
 }
 
+
+// v63 correcciones sin esperar: el panel manda SOLO las fichas
+// corregidas y se fusionan sobre lo publicado (id=1) con
+// escritura condicional. Si el automatico promueve en el
+// medio, se re-lee y se re-aplica: nunca se pisa su avance ni
+// la correccion espera a que termine de completar. Los extras
+// ya completados en el servidor se conservan si la ficha del
+// panel viene sin ellos y no fue decision manual de Erick.
+async function correccionAplicar(body: any): Promise<Response> {
+  const entrantes: Ficha[] = Array.isArray(body.fichas)
+    ? body.fichas : [];
+  const eliminadas: string[] = Array.isArray(body.eliminadas)
+    ? body.eliminadas.map(String).slice(0, 500) : [];
+  if ((!entrantes.length && !eliminadas.length) ||
+      entrantes.length > 500 ||
+      entrantes.some((f: any) => !f || f.id == null || !f.titulo)) {
+    return json({ error: "correccion invalida" }, 400);
+  }
+  const extras: Array<[string, string]> = [
+    ["portada", "_portadaManual"], ["fondo", "_fondoManual"],
+    ["fondoSinTexto", "_fondoManual"], ["logo", "_logoManual"],
+    ["trailer", "_trailerManual"], ["sinopsis", "_sinopsisManual"],
+    ["fondoDestacada", "_fondoDestacadaManual"],
+    ["fondoDetalle", "_fondoDetalleManual"],
+  ];
+  for (let intento = 0; intento < 4; intento++) {
+    const filas = await rest("catalogo?id=eq.1&select=datos");
+    const publicado = filas && filas[0] && filas[0].datos;
+    if (!publicado || !Array.isArray(publicado.fichas)) {
+      return json({ error: "sin catalogo publicado" }, 409);
+    }
+    const porId = new Map<string, number>();
+    publicado.fichas.forEach((f: Ficha, i: number) => {
+      if (f && f.id != null) porId.set(String(f.id), i);
+    });
+    for (const nueva of entrantes) {
+      const i = porId.get(String(nueva.id));
+      if (i == null) {
+        porId.set(String(nueva.id), publicado.fichas.length);
+        publicado.fichas.push(nueva);
+        continue;
+      }
+      const vieja = publicado.fichas[i];
+      const fusionada: Ficha = { ...vieja, ...nueva };
+      for (const [campo, manual] of extras) {
+        if (!nueva[campo] && vieja[campo] && !nueva[manual]) {
+          fusionada[campo] = vieja[campo];
+        }
+      }
+      if (!nueva.tmdb_id && vieja.tmdb_id &&
+          nueva.tipo === vieja.tipo) fusionada.tmdb_id = vieja.tmdb_id;
+      if (!nueva.anio && vieja.anio) fusionada.anio = vieja.anio;
+      if ((!Array.isArray(nueva.generos) || !nueva.generos.length) &&
+          Array.isArray(vieja.generos) && vieja.generos.length) {
+        fusionada.generos = vieja.generos;
+      }
+      fusionada.rev = Math.max(Number(vieja.rev) || 0,
+        Number(nueva.rev) || 0) || undefined;
+      publicado.fichas[i] = fusionada;
+      // Portada/fondos manuales tambien a duplicadas mismo
+      // tipo+tmdb_id (v47/v48), aunque el panel no las mande.
+      if (fusionada.tmdb_id) {
+        for (const otra of publicado.fichas) {
+          if (!otra || otra === fusionada ||
+              otra.tipo !== fusionada.tipo ||
+              otra.tmdb_id !== fusionada.tmdb_id) continue;
+          for (const campo of ["portada", "fondoDestacada",
+              "fondoDetalle"]) {
+            const manual = "_" + campo + "Manual";
+            if (nueva[manual]) {
+              otra[campo] = nueva[campo] || "";
+              otra[manual] = true;
+            }
+          }
+        }
+      }
+    }
+    if (eliminadas.length) {
+      const fuera = new Set(eliminadas);
+      publicado.fichas = publicado.fichas.filter(
+        (f: Ficha) => !fuera.has(String(f && f.id)));
+    }
+    publicado.cantidad = publicado.fichas.length;
+    publicado.completo = true;
+    publicado.actualizado = new Date().toISOString();
+    publicado.hash = firmaCatalogo(publicado.fichas);
+    const ok = await guardarCatalogoSiHash(
+      1, publicado, filas[0].datos.hash || "");
+    if (!ok) continue; // base cambio: re-leer y re-aplicar
+    const faltan = publicado.fichas.filter(pendiente).length;
+    const estados = await rest(
+      "completado_estado?id=eq.1&select=*").catch(() => null);
+    const est = (estados && estados[0]) || {};
+    await guardarEstado({
+      pendiente: faltan > 0,
+      faltan,
+      hechas: publicado.fichas.length - faltan,
+      hechas_promovidas: Number(est.hechas_promovidas) || 0,
+      en_curso: est.en_curso || null,
+      mensaje: (faltan > 0
+        ? "Completando solo, sin el panel: faltan " + faltan +
+          " fichas."
+        : "Listo: todo completado y publicado solo, sin el panel.") +
+        " · memoria-publicar:1 · cdn-atrasado" +
+        " · cdn-reintentar-despues:" + Date.now() +
+        marcaTanda(marcadorEstado(est.mensaje, "tanda-actual")) +
+        MARCAS_ESTADO,
+    }).catch(() => {});
+    await rest("catalogo?id=eq.4", { method: "DELETE" })
+      .catch(() => {});
+    return json({ ok: true, hash: publicado.hash,
+      cantidad: publicado.cantidad,
+      aplicadas: entrantes.length, eliminadas: eliminadas.length });
+  }
+  return json({ error: "base cambio", codigo: "base-cambio" }, 409);
+}
+
 // ---------- v38: panel guardado en el servidor ----------
 // El estado completo del panel (fichas con sus marcas, listas
 // y ajustes seguros) vive aparte del catálogo publicado, en la
@@ -2703,14 +2820,16 @@ Deno.serve(async (req: Request) => {
       cuerpo.accion === "tmdb-clave-estado" ||
       cuerpo.accion === "tmdb-clave-guardar" ||
       cuerpo.accion === "tmdb-clave-borrar" ||
-      cuerpo.accion === "tmdb-pedir")) {
+      cuerpo.accion === "tmdb-pedir" ||
+      cuerpo.accion === "correccion-aplicar")) {
     if (!(await autorizarPanel(req))) {
       return json({ error: PUBLICAR_SOLO_EMAIL ? "solo-erick" : "no autorizado" }, 401);
     }
     try {
       if (cuerpo.accion === "publicar-estado") {
         return json({
-          ok: true, version: 41, publicarPorPartes: true,
+          ok: true, version: 63, publicarPorPartes: true,
+          correccionesSinEsperar: true,
           memoriaMetadatos: true, panelServidor: true,
           claveTmdbServidor: true, borradoListaServidor: true,
           subidaParalela: true, tanda: TANDA,
@@ -2742,6 +2861,9 @@ Deno.serve(async (req: Request) => {
       }
       if (cuerpo.accion === "panel-estado-finalizar") {
         return await panelEstadoFinalizar(cuerpo);
+      }
+      if (cuerpo.accion === "correccion-aplicar") {
+        return await correccionAplicar(cuerpo);
       }
       return cuerpo.accion === "publicar-parte"
         ? await publicarParte(cuerpo)
