@@ -1502,10 +1502,28 @@ async function publicarFinalizar(body: any): Promise<Response> {
   }
   const ids = Array.from({ length: totalPartes },
     (_v, i) => idPartePublicacion(sesion, i));
-  const [filas, viejas] = await Promise.all([
-    rest("catalogo?id=in.(" + ids.join(",") + ")&select=id,datos"),
-    rest("catalogo?id=eq.1&select=datos"),
-  ]);
+  // v61: finalizador idempotente y ligero. Con 19.649 fichas
+  // (17,6 MB) la escritura atómica sí llegaba, pero la función
+  // moría antes de responder y el panel quedaba en 94%
+  // reintentando el trabajo pesado entero. Si lo publicado ya
+  // es este catálogo, se confirma al instante sin leer partes.
+  // Y lo viejo se lee ligero (hash/cantidad), no los 17 MB.
+  const ligero = await rest("catalogo?id=eq.1&select=" +
+    encodeURIComponent(
+      "hash:datos->>hash,cantidad:datos->cantidad"))
+    .catch(() => null);
+  const viejoLigero = (ligero && ligero[0]) || null;
+  if (viejoLigero && viejoLigero.hash === meta.hash &&
+      Number(viejoLigero.cantidad) === Number(meta.cantidad)) {
+    return json({
+      ok: true, hash: meta.hash, cantidad: Number(meta.cantidad),
+      delta: false, yaPublicado: true,
+      cdn: { github: false, r2: false, pendiente: true },
+      memoria: false,
+    });
+  }
+  const filas = await rest(
+    "catalogo?id=in.(" + ids.join(",") + ")&select=id,datos");
   const porParte = new Map<number, any>();
   for (const fila of filas || []) {
     const d = fila && fila.datos;
@@ -1531,9 +1549,10 @@ async function publicarFinalizar(body: any): Promise<Response> {
     }
     fichas.push(...d.fichas);
   }
+  const firma = firmaCatalogo(fichas);
   if (fichas.length !== Number(meta.cantidad) ||
-      firmaCatalogo(fichas) !== meta.hash) {
-    return json({ error: "catalogo no calza", codigo: "catalogo-no-calza", cantidad: fichas.length, firma: firmaCatalogo(fichas) }, 409);
+      firma !== meta.hash) {
+    return json({ error: "catalogo no calza", codigo: "catalogo-no-calza", cantidad: fichas.length, firma }, 409);
   }
   const catalogo = {
     version: 1,
@@ -1544,9 +1563,10 @@ async function publicarFinalizar(body: any): Promise<Response> {
     fichas,
   };
   // Lo publicado manda: no pisar el grande con uno mucho menor.
-  const viejo = viejas && viejas[0] && viejas[0].datos;
-  const cantidadVieja = viejo && Array.isArray(viejo.fichas)
-    ? viejo.fichas.length : 0;
+  const viejo = viejoLigero && viejoLigero.hash
+    ? { hash: viejoLigero.hash } : null;
+  const cantidadVieja = viejoLigero
+    ? Number(viejoLigero.cantidad) || 0 : 0;
   if (meta.borradoConfirmado !== true && cantidadVieja >= 100 &&
       fichas.length < cantidadVieja * 0.5) {
     return json({ error: "catalogo menor que el publicado", codigo: "menor-que-publicado", cantidadVieja }, 409);
@@ -2200,9 +2220,17 @@ function registrarLoteHostSalud(estado, host, vivos, malos, total, ahora) {
   const h = estado.hosts[host]
     || { lotesMalos: 0, ultimo: 0, muertoDesde: 0 };
   if (vivos > 0) {
-    const cambio = !!h.muertoDesde;
+    // v61: host inestable (muestra real 2027-01-01: dos hosts
+    // desconectaban 12/40 y 25/40 pero otros enlaces si
+    // reproducian). No se oculta nada: se marca inestable y la
+    // app pone esas versiones de ultimas, tras las de un host
+    // bueno. Si una tanda sale limpia, la marca se quita sola.
+    const inestable = total >= 5 && malos * 2 >= total;
+    const cambio = !!h.muertoDesde ||
+      (!!h.inestableDesde !== inestable);
     h.lotesMalos = 0;
     h.muertoDesde = 0;
+    h.inestableDesde = inestable ? (h.inestableDesde || ahora) : 0;
     h.ultimo = ahora;
     estado.hosts[host] = h;
     return cambio;
@@ -2449,11 +2477,15 @@ async function publicarSalud(estado: any, ahora: number): Promise<void> {
   const hostsMuertos = Object.entries<any>(estado.hosts || {})
     .filter(([_h, v]) => v.muertoDesde).map(([h]) => h);
   if (!GITHUB_TOKEN) return;
+  const hostsInestables = Object.entries<any>(estado.hosts || {})
+    .filter(([_h, v]) => v.inestableDesde && !v.muertoDesde)
+    .map(([h]) => h);
   const archivo = {
     version: 1,
     actualizado: new Date(ahora).toISOString(),
     muertos: Object.keys(estado.muertos || {}).sort(),
     hostsMuertos: hostsMuertos.sort(),
+    hostsInestables: hostsInestables.sort(),
   };
   const ok = await publicarGithub(
     "salud-enlaces.json",
