@@ -36,7 +36,7 @@
     listo: false, revision: 0, hash: '', hashBase: '',
     partes: [], actualizado: '', conflicto: null,
     sincronizando: false, pendiente: false, sucio: false,
-    temporizador: null,
+    temporizador: null, fallosSync: 0, hashFallido: '',
     aplicando: false, ultimoError: ''
   };
   // v39: clave TMDb en el servidor, oculta. Aquí solo se sabe
@@ -1063,6 +1063,7 @@
   var correccionPendientePublicar = false;
   var correccionPublicando = false;
   var correccionReintento = null;
+  var correccionIntentos = 0;
   function publicarCorreccionAutomatica() {
     correccionPendientePublicar = true;
     if (correccionPublicando) return Promise.resolve(false);
@@ -1072,6 +1073,7 @@
       automatico: true, soloSiCambio: true
     }).then(function (ok) {
       correccionPublicando = false;
+      if (ok) correccionIntentos = 0;
       if (ok && !correccionPendientePublicar) {
         aviso('aviso-editor',
           'Guardado y publicado en tu app. Se ve al abrirla ' +
@@ -1082,6 +1084,20 @@
       // falló) o entró otra corrección mientras subía: queda
       // pendiente y se reintenta sola.
       correccionPendientePublicar = true;
+      // v52 anti-atasco: si el servidor completa, esperar es lo
+      // correcto (él ya no se atasca). Si falla por otra cosa,
+      // backoff 20 s → 5 min y tope de 12 intentos: queda
+      // guardado y se publica al tocar Publicar o al terminar
+      // el servidor, sin bucle cada 20 s para siempre.
+      var esperandoServidor = servidorCompletandoSolo();
+      if (!esperandoServidor) correccionIntentos++;
+      if (!esperandoServidor && correccionIntentos > 12) {
+        aviso('aviso-editor',
+          'Guardado en tu panel. No se pudo subir solo tras ' +
+          'varios intentos: toca Publicar en la sección 6.',
+          'error');
+        return false;
+      }
       aviso('aviso-editor',
         'Guardado. Subiendo a tu app solo… si Supabase está ' +
         'completando, se publica apenas termine, sin tocar nada.',
@@ -1091,7 +1107,9 @@
         if (correccionPendientePublicar) {
           publicarCorreccionAutomatica();
         }
-      }, 20000);
+      }, esperandoServidor ? 20000
+        : Math.min(20000 * Math.pow(2, correccionIntentos - 1),
+            300000));
       if (correccionReintento && correccionReintento.unref) {
         correccionReintento.unref();
       }
@@ -2747,7 +2765,10 @@
           return null;
         }
         if (error.codigo === 'detenido') return null;
-        if (error.codigo === 'http' && error.estado === 404) {
+        if (error.codigo === 'http' &&
+            [400, 403, 404, 422].indexOf(error.estado) !== -1) {
+          // v52: rechazo permanente de ESA ficha se sella igual
+          // que el 404; antes volvía en cada apertura del panel.
           // Esa ficha ya no está en TMDb: queda con su portada
           // m3u y no bloquea al resto reintentando para siempre.
           if (trabajo.modo === 'logo-trailer') {
@@ -5126,6 +5147,8 @@
         throw crearErrorServicio('verificacion', 'Supabase');
       }
       adoptarMetaPanelServidor(r.estado);
+      panelServidor.fallosSync = 0;
+      panelServidor.hashFallido = '';
       panelServidor.conflicto = null;
       panelServidor.ultimoError = '';
       var hora = new Date().toLocaleTimeString('es-PE',
@@ -5161,7 +5184,23 @@
               'en el servidor todavía: reintento solo.');
       if (error.codigo !== 'funcion-vieja' &&
           error.codigo !== 'sin-sesion') {
-        programarSincronizacionPanelServidor(30000);
+        // v52 anti-atasco: mismo estado fallando = backoff
+        // 30 s → 10 min, tope 12; un cambio nuevo reintenta ya.
+        if (panelServidor.hashFallido !== foto.hash) {
+          panelServidor.hashFallido = foto.hash;
+          panelServidor.fallosSync = 0;
+        }
+        panelServidor.fallosSync++;
+        if (panelServidor.fallosSync <= 12) {
+          programarSincronizacionPanelServidor(Math.min(
+            30000 * Math.pow(2, panelServidor.fallosSync - 1),
+            600000));
+        } else {
+          pintarEstadoPanelServidor(
+            'Guardado en este navegador. No se pudo guardar en ' +
+            'el servidor tras varios intentos: revisa tu sesión ' +
+            'en la sección 6 y toca Guardado otra vez.');
+        }
       }
       return false;
     }).then(function (ok) {

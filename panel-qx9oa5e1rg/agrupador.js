@@ -1585,10 +1585,16 @@
   // quedó viejo (>45 min sin actualizar), no bloquea para siempre.
   function automaticoServidorTrabajando(estadoServidor, ahoraMs) {
     if (!estadoServidor) return false;
+    // v52 anti-atasco: automático detenido (clave mala, fallo
+    // global con backoff) NUNCA bloquea publicar.
+    if (String(estadoServidor.mensaje || '')
+        .indexOf('detenido-sin-bloquear') !== -1) return false;
     var ahora = Number(ahoraMs) || Date.now();
     var enCurso = estadoServidor.en_curso
       ? new Date(estadoServidor.en_curso).getTime() : NaN;
-    if (isFinite(enCurso) && ahora - enCurso < 10 * 60 * 1000) {
+    // Fecha futura lejana (reloj corrido) no bloquea para siempre.
+    if (isFinite(enCurso) && enCurso <= ahora + 2 * 60 * 1000 &&
+        ahora - enCurso < 10 * 60 * 1000) {
       return true;
     }
     if (!estadoServidor.pendiente) return false;
@@ -1596,6 +1602,7 @@
     var actualizado = estadoServidor.actualizado
       ? new Date(estadoServidor.actualizado).getTime() : NaN;
     if (!isFinite(actualizado)) return true;
+    if (actualizado > ahora + 5 * 60 * 1000) return false;
     return ahora - actualizado < 20 * 60 * 1000;
   }
 
@@ -1672,11 +1679,15 @@
     if (terminado) porcentaje = 100;
     var actualizado = estadoServidor.actualizado
       ? new Date(estadoServidor.actualizado).getTime() : NaN;
-    var base = isFinite(actualizado) ? actualizado : ahora;
+    var base = isFinite(actualizado)
+      ? Math.min(actualizado, ahora) : ahora;
     var enCurso = estadoServidor.en_curso
       ? new Date(estadoServidor.en_curso).getTime() : NaN;
     var tandaEnCurso = isFinite(enCurso) &&
-      ahora - enCurso < 10 * 60 * 1000;
+      enCurso <= ahora + 2 * 60 * 1000 &&
+      ahora - enCurso < 10 * 60 * 1000 &&
+      String(estadoServidor.mensaje || '')
+        .indexOf('detenido-sin-bloquear') === -1;
     var tamTanda = String(estadoServidor.mensaje || '')
       .includes('extras v4') ? 150 : 300;
     var tandasRestantes = Math.ceil(faltan / tamTanda);
