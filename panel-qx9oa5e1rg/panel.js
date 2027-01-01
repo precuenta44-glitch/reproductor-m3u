@@ -2899,6 +2899,22 @@
       avisoAutomatico(mensajeServidorCompletando(), 'info');
       return false;
     }
+    // v57: el servidor ya termino y tiene igual o mas fichas
+    // que este panel (ej. 19.650 contra 19.649 locales): no se
+    // publica encima ni se reintenta con error 500; se trae lo
+    // del servidor y el panel queda al dia sin subir nada.
+    var estSrv = estadoAutomaticoServidor;
+    if (estSrv && !estSrv.pendiente && !Number(estSrv.faltan || 0)
+        && Number(estSrv.hechas || 0) >= estado.fichas.length
+        && estado.fichas.length) {
+      ultimoMotivoAutoNoArranca = 'servidor';
+      limpiarErrorAuto();
+      avisoAutomatico(
+        'Todo completado y publicado en tu app. No tienes que hacer nada.',
+        'ok');
+      sincronizarCompletadoServidor();
+      return false;
+    }
     var pendientes = tieneClaveTmdb() && estado.fichas.length
       ? colaPendienteTmdb('portadas', false).length +
         colaPendienteTmdb('logo-trailer', false).length
@@ -5446,6 +5462,7 @@
           .replace(/ · tanda-actual:\d+/g, '')
           .replace(/ · promover-siguiente:\d+/g, '')
           .replace(/ · memoria-siguiente:\d+/g, '')
+          .replace(/ · memoria-publicar:\d+/g, '')
         : '';
       var cdnAtrasado = !!(e && String(e.mensaje || '')
         .includes('cdn-atrasado'));
