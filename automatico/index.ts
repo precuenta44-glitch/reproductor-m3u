@@ -1564,91 +1564,38 @@ async function publicarFinalizar(body: any): Promise<Response> {
     }, 409);
   }
   if (!(viejo && viejo.hash)) await guardarCatalogo(1, catalogo);
-  // v41: tras la escritura atómica, memoria/delta/CDN/estado/
-  // limpieza van EN PARALELO (antes uno tras otro alargaban la
-  // espera del panel aunque el catálogo ya estaba publicado).
-  const tareaMemoria = async (): Promise<boolean> => {
-    await fusionarYGuardarMemoria([
-      (viejo && Array.isArray(viejo.fichas)) ? viejo.fichas : [],
-      fichas,
-    ]);
-    return true;
-  };
-  const tareaDelta = async (): Promise<boolean> => {
-    if (!(viejo && viejo.hash && viejo.hash !== catalogo.hash &&
-        Array.isArray(viejo.fichas))) return false;
-    const antes = new Map(viejo.fichas.map(
-      (f: any) => [String(f.id), JSON.stringify(f)]));
-    const cambiadas = fichas.filter(
-      (f) => antes.get(String(f.id)) !== JSON.stringify(f));
-    const vistos = new Set(fichas.map((f) => String(f.id)));
-    const eliminadas = [...antes.keys()].filter((id) => !vistos.has(id));
-    if (cambiadas.length > MAX_FICHAS_DELTA) {
-      await rest("catalogo?id=eq.4", { method: "DELETE" }).catch(() => {});
-      return false;
-    }
-    await guardarCatalogo(4, {
-      version: 1,
-      tipo: "delta",
-      baseHash: viejo.hash,
-      baseHashSinRev: firmaCatalogo(viejo.fichas, true),
-      hash: catalogo.hash,
-      hashSinRev: firmaCatalogo(fichas, true),
-      cantidad: fichas.length,
-      actualizado: catalogo.actualizado,
-      completo: true,
-      cambiadas,
-      eliminadas,
-    });
-    return true;
-  };
-  const tareaEstado = async (): Promise<void> => {
-    const faltan = fichas.filter(pendiente).length;
-    await guardarEstado({
-      pendiente: faltan > 0,
-      faltan,
-      hechas: fichas.length - faltan,
-      hash_visto: faltan > 0 ? (viejo && viejo.hash) || null
-        : catalogo.hash,
-      hash_funcion: faltan > 0 ? null : catalogo.hash,
-      hechas_promovidas: faltan > 0 ? 0 : fichas.length - faltan,
-      en_curso: null,
-      mensaje: (faltan > 0
-        ? "Completando solo, sin el panel: faltan " + faltan + " fichas."
-        : "Listo: todo completado y publicado solo, sin el panel.") +
-        marcaTanda(capTanda) + MARCAS_ESTADO,
-    });
-  };
-  const [rMemoria, rDelta, rCdn] = await Promise.all([
-    tareaMemoria().catch(() => false),
-    tareaDelta().catch(() => false),
-    publicarCdn(catalogo).catch(() => ({ github: false, r2: false })),
-    tareaEstado().catch(() => {}),
+  // v60: tras la escritura atomica NO se hace memoria+delta+
+  // CDN en paralelo: con 19.650 fichas eso mataba la funcion
+  // (error 500 en el panel aunque el catalogo ya estaba
+  // publicado). Cada trabajo pesado va en su propio ciclo del
+  // cron: CDN por asegurarCdn (marca cdn-atrasado) y memoria
+  // por memoria-publicar. El delta viejo se borra (la app baja
+  // el completo del CDN si no calza, sin romperse).
+  const faltan = fichas.filter(pendiente).length;
+  await guardarEstado({
+    pendiente: faltan > 0,
+    faltan,
+    hechas: fichas.length - faltan,
+    hash_visto: faltan > 0 ? (viejo && viejo.hash) || null
+      : catalogo.hash,
+    hash_funcion: faltan > 0 ? null : catalogo.hash,
+    hechas_promovidas: faltan > 0 ? 0 : fichas.length - faltan,
+    en_curso: null,
+    mensaje: (faltan > 0
+      ? "Completando solo, sin el panel: faltan " + faltan + " fichas."
+      : "Listo: todo completado y publicado solo, sin el panel.") +
+      " · memoria-publicar:1 · cdn-atrasado" +
+      " · cdn-reintentar-despues:" + Date.now() +
+      marcaTanda(capTanda) + MARCAS_ESTADO,
+  }).catch(() => {});
+  await Promise.all([
     rest("catalogo?id=in.(" + ids.join(",") + ")",
       { method: "DELETE" }).catch(() => {}),
+    rest("catalogo?id=eq.4", { method: "DELETE" }).catch(() => {}),
   ]);
-  const memoriaGuardada = rMemoria === true;
-  const delta = rDelta === true;
-  const cdn = rCdn;
-  // v56: si la copia rápida falló al publicar, queda visible
-  // en el panel y el cron la reintenta en 15 min (antes el
-  // fallo quedaba escondido y el espejo atrasado).
-  if ((GITHUB_TOKEN || R2_ACCESS_KEY_ID) &&
-      !(GITHUB_TOKEN ? cdn.github : cdn.r2)) {
-    const faltanCdn = fichas.filter(pendiente).length;
-    await guardarEstado({
-      pendiente: faltanCdn > 0,
-      faltan: faltanCdn,
-      hechas: fichas.length - faltanCdn,
-      en_curso: null,
-      mensaje: (faltanCdn > 0
-        ? "Completando solo, sin el panel: faltan " + faltanCdn +
-          " fichas."
-        : "Listo: todo completado y publicado solo, sin el panel.") +
-        " · cdn-atrasado · cdn-reintentar-despues:" +
-        (Date.now() + 15 * 60 * 1000) + MARCAS_ESTADO,
-    }).catch(() => {});
-  }
+  const memoriaGuardada = false;
+  const delta = false;
+  const cdn = { github: false, r2: false, pendiente: true };
   return json({
     ok: true, hash: catalogo.hash,
     cantidad: fichas.length, delta, cdn,
@@ -2784,6 +2731,30 @@ Deno.serve(async (req: Request) => {
   // (leer+guardar la fila id=3 entera junto a promover era
   // parte del costo que mataba la tanda). Solo lee el borrador
   // delta chico id=2, no el catalogo.
+  // v60: memoria de una publicacion del panel, en su propio
+  // ciclo (antes iba en el finalizar y daba error 500).
+  if (marcadorEstado(estado.mensaje, "memoria-publicar") > 0) {
+    const filasP = await rest("catalogo?id=eq.1&select=datos")
+      .catch(() => null);
+    const pub = filasP && filasP[0] && filasP[0].datos;
+    let entradasPub = 0;
+    if (pub && Array.isArray(pub.fichas)) {
+      entradasPub = await fusionarYGuardarMemoria([pub.fichas])
+        .catch(() => 0);
+    }
+    await guardarEstado({
+      pendiente: !!estado.pendiente,
+      faltan: Number(estado.faltan || 0),
+      hechas: Number(estado.hechas || 0),
+      hash_visto: estado.hash_visto || null,
+      hash_funcion: estado.hash_funcion || null,
+      hechas_promovidas: Number(estado.hechas_promovidas || 0),
+      en_curso: null,
+      mensaje: String(estado.mensaje || "")
+        .replace(/ \u00b7 memoria-publicar:\d+/g, ""),
+    }).catch(() => {});
+    return json({ memoriaPublicar: entradasPub, cdn: cdnEstado });
+  }
   if (marcadorEstado(estado.mensaje, "memoria-siguiente") > 0) {
     const filasB = await rest("catalogo?id=eq.2&select=datos")
       .catch(() => null);
