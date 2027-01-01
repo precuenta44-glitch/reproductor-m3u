@@ -84,7 +84,8 @@
     authRequerida: 'panel-m3u.auth-requerida',
     tiempoPublicacion: 'panel-m3u.tiempo-publicacion',
     panelServidor: 'panel-m3u.panel-servidor',
-    borradoPendiente: 'panel-m3u.borrado-pendiente'
+    borradoPendiente: 'panel-m3u.borrado-pendiente',
+    correccionesPendientes: 'panel-m3u.correcciones-pendientes'
   };
 
   // Dos pestañas abiertas no se pisan: cada guardado avisa a las
@@ -1060,6 +1061,74 @@
   // se veía en la app. La publicación se junta en una sola cola:
   // si ya está subiendo, si Supabase completa solo o si hay otro
   // trabajo, queda pendiente y se reintenta sola sin chocar.
+  // v63: ids corregidos a mano. Si Supabase completa solo, se
+  // mandan SOLO estas fichas y el servidor las fusiona sobre
+  // lo publicado: la correccion sube ya, sin esperar horas ni
+  // pisar los extras que el automatico ya completo.
+  var correccionesIds = {};
+  var correccionesEliminadas = {};
+  try {
+    var guardadas63 = JSON.parse(localStorage.getItem(
+      CLAVES.correccionesPendientes) || '{}');
+    correccionesIds = guardadas63.ids || {};
+    correccionesEliminadas = guardadas63.eliminadas || {};
+  } catch (e63) { /* sin guardar */ }
+  function guardarCorreccionesIds() {
+    try {
+      localStorage.setItem(CLAVES.correccionesPendientes,
+        JSON.stringify({ ids: correccionesIds,
+          eliminadas: correccionesEliminadas }));
+    } catch (e) { /* sin guardar */ }
+  }
+  function marcarCorreccion(id, eliminada) {
+    if (id == null) return;
+    if (eliminada) {
+      correccionesEliminadas[String(id)] = true;
+      delete correccionesIds[String(id)];
+    } else {
+      correccionesIds[String(id)] = true;
+      delete correccionesEliminadas[String(id)];
+      // Duplicadas mismo tipo+tmdb y destacadas manuales van
+      // juntas: su orden/portada/fondos se sincronizan.
+      var f = buscarFicha(id);
+      estado.fichas.forEach(function (otra) {
+        if (otra && ((f && f.tmdb_id && otra.tipo === f.tipo &&
+              otra.tmdb_id === f.tmdb_id) || otra._destacadaManual)) {
+          correccionesIds[String(otra.id)] = true;
+        }
+      });
+    }
+    guardarCorreccionesIds();
+  }
+  function aplicarCorreccionSinEsperar() {
+    var ids = Object.keys(correccionesIds);
+    var eliminadas = Object.keys(correccionesEliminadas);
+    if (!ids.length && !eliminadas.length) {
+      return Promise.resolve(false);
+    }
+    var datos = datosSupabase();
+    var valida = A.validarConexionSupabase(datos.url, datos.anon);
+    if (!valida.ok) return Promise.resolve(false);
+    datos.url = valida.url;
+    var fichas = estado.fichas.filter(function (f) {
+      return correccionesIds[String(f.id)];
+    });
+    var publicas = A.crearCatalogo(fichas).fichas;
+    return tokenPublicacion(datos).then(function (token) {
+      return pedirFuncionPublicar(datos, token, JSON.stringify({
+        accion: 'correccion-aplicar',
+        fichas: publicas, eliminadas: eliminadas
+      }));
+    }).then(function (r) {
+      if (!r || !r.ok) return false;
+      ids.forEach(function (id) { delete correccionesIds[id]; });
+      eliminadas.forEach(function (id) {
+        delete correccionesEliminadas[id];
+      });
+      guardarCorreccionesIds();
+      return true;
+    }).catch(function () { return false; });
+  }
   var correccionPendientePublicar = false;
   var correccionPublicando = false;
   var correccionReintento = null;
@@ -1069,9 +1138,16 @@
     if (correccionPublicando) return Promise.resolve(false);
     correccionPublicando = true;
     correccionPendientePublicar = false;
-    return publicarSupabase({
+    var intento = servidorCompletandoSolo()
+      ? aplicarCorreccionSinEsperar().then(function (okRapido) {
+          return okRapido || publicarSupabase({
+            automatico: true, soloSiCambio: true
+          });
+        })
+      : publicarSupabase({
       automatico: true, soloSiCambio: true
-    }).then(function (ok) {
+    });
+    return intento.then(function (ok) {
       correccionPublicando = false;
       if (ok) correccionIntentos = 0;
       if (ok && !correccionPendientePublicar) {
@@ -1100,14 +1176,14 @@
       }
       aviso('aviso-editor',
         'Guardado. Subiendo a tu app solo… si Supabase está ' +
-        'completando, se publica apenas termine, sin tocar nada.',
+        'completando, se reintenta sola en segundos, sin tocar nada.',
         'info');
       clearTimeout(correccionReintento);
       correccionReintento = setTimeout(function () {
         if (correccionPendientePublicar) {
           publicarCorreccionAutomatica();
         }
-      }, esperandoServidor ? 20000
+      }, esperandoServidor ? 8000
         : Math.min(20000 * Math.pow(2, correccionIntentos - 1),
             300000));
       if (correccionReintento && correccionReintento.unref) {
@@ -1499,6 +1575,7 @@
         renderTodo();
         return false;
       }
+      marcarCorreccion(ficha.id);
       renderTodo();
       pintarPortadaEditor(ficha.portada);
       pintarImagenesSeparadas(ficha);
@@ -1534,6 +1611,7 @@
       A.etiquetarVersiones(ficha.versiones);
     }
     marcarCambioCatalogo();
+    marcarCorreccion(ficha.id);
     renderTodo();
     renderVersionesEditor(ficha);
     aviso('aviso-editor',
@@ -1548,6 +1626,7 @@
     if (!ficha) return;
     if (!window.confirm('¿Eliminar la ficha «' + ficha.titulo + '» con todas sus versiones?')) return;
     estado.fichas = estado.fichas.filter(function (f) { return f.id !== id; });
+    marcarCorreccion(id, true);
     marcarCambioCatalogo();
     indiceFichas.delete(id);
     if (editorId === id) cerrarEditor();
@@ -3509,6 +3588,7 @@
       pintarLogoEditor(ficha.logo);
       $('btn-portadas-tmdb-ficha').hidden = !ficha.tmdb_id;
       marcarCambioCatalogo();
+      marcarCorreccion(ficha.id);
       renderTodo();
       aviso('aviso-editor',
         'Datos de TMDb aplicados: ' +
@@ -4752,6 +4832,8 @@
           'sin gastar tu Supabase gratis.';
       }
       cambiosSinPublicar = false;
+      correccionesIds = {}; correccionesEliminadas = {};
+      guardarCorreccionesIds();
       pintarProgresoAutomaticoServidor();
       terminarProgresoPublicar(true,
         'Listo: publicado completo y verificado.');
