@@ -817,3 +817,143 @@ details.opcional[data-subpanel-grupo]>summary{cursor:pointer}
   .guia-nota{display:none}
 }
 [data-subpanel-grupo][hidden]{display:none!important}
+
+/* Panel v62: interfaz profesional. Solo presentación; funciones intactas. */
+:root{
+  --fondo:#070908;--superficie:#101312;--superficie-2:#151917;--campo:#0b0e0c;
+  --borde:rgba(255,255,255,.09);--borde-verde:rgba(0,224,101,.38);
+  --suave:#a7b0a8;--tenue:#778178;--radio:18px;
+  --sombra:0 18px 50px rgba(0,0,0,.34);
+}
+body{
+  background:
+    radial-gradient(760px 420px at 82% -10%,rgba(0,200,83,.11),transparent 62%),
+    linear-gradient(180deg,#0a0d0b 0,#070908 360px);
+  font-size:16px;
+}
+.contenedor{width:min(1080px,100%);padding:0 28px 48px}
+.cabecera{padding:22px 0 0;animation:none}
+.marca{gap:12px}
+.logo-r{width:44px;height:44px;object-fit:contain;filter:none}
+.cabecera h1{font-size:1.28rem;letter-spacing:.14em;font-weight:850}
+.marca-sub{margin-top:2px;color:var(--suave);font-size:.86rem;font-weight:650;letter-spacing:.04em}
+.avatar-e{width:42px;height:42px;border-radius:12px;font-size:1.05rem;box-shadow:none}
+.barra-fija{
+  position:sticky;top:12px;z-index:50;margin-top:18px;padding:10px;
+  background:rgba(13,16,14,.92);border:1px solid var(--borde);border-radius:20px;
+  box-shadow:0 16px 42px rgba(0,0,0,.34);backdrop-filter:blur(18px) saturate(1.15);
+}
+.resumen-general{grid-template-columns:repeat(4,1fr);gap:8px;margin:0 0 10px}
+.dato{min-height:72px;padding:12px 14px;gap:6px;border-radius:14px;background:rgba(255,255,255,.035);backdrop-filter:none;animation:none}
+.dato:hover{transform:none;border-color:var(--borde-verde)}
+.dato .icono{width:19px;height:19px}
+.dato strong{font-size:1.45rem}
+.dato small{font-size:.78rem}
+.pasos{position:static;display:grid;grid-template-columns:repeat(6,1fr);gap:6px;overflow:visible;padding:0;background:transparent;border:0;border-radius:0;box-shadow:none;backdrop-filter:none}
+.pasos button{
+  min-width:0;min-height:52px;padding:8px 10px;display:flex;align-items:center;justify-content:center;gap:8px;
+  border:1px solid transparent;border-radius:14px;background:transparent;color:var(--suave);
+  font-weight:750;font-size:.94rem;cursor:pointer;transition:background .2s,color .2s,border-color .2s;
+}
+.pasos button span{order:3;width:auto;height:auto;display:block;border-radius:0;background:transparent;color:var(--tenue);font-size:.72rem;font-weight:800}
+.pasos .icono-paso{order:1;width:20px;height:20px}
+.pasos button:hover,.pasos button:focus-visible{color:#fff;background:rgba(255,255,255,.055);outline:none}
+.pasos button.activo{color:#eafff1;background:rgba(0,200,83,.14);border-color:rgba(0,224,101,.28)}
+.pasos button.activo .icono-paso{color:var(--verde-2)}
+.pasos button.activo span{color:var(--verde-2)}
+.estado-guardado{margin:10px 4px 0;font-size:.86rem}
+main.contenedor{padding-top:18px}
+.guia{margin:0 0 14px;padding:12px 14px;border:1px solid var(--borde);border-radius:16px;background:rgba(255,255,255,.028)}
+.guia-titulo,.guia-nota{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.guia-pasos{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:0;padding:0;list-style:none}
+.guia-pasos li{padding:10px 12px;border-radius:12px;background:rgba(0,0,0,.22)}
+.guia-pasos strong{display:block;font-size:.92rem}
+.guia-pasos span{display:block;margin-top:2px;color:var(--suave);font-size:.84rem}
+.seccion{margin-top:0;padding:26px;border-radius:22px;background:linear-gradient(165deg,rgba(255,255,255,.045),rgba(255,255,255,.018));box-shadow:var(--sombra);backdrop-filter:none;animation:aparecer .38s var(--curva) both}
+.seccion-cabecera{gap:13px;margin-bottom:20px}
+.numero{width:42px;height:42px;flex-basis:42px;border-radius:13px;font-size:1.1rem;box-shadow:none}
+.seccion h2{font-size:1.55rem;font-weight:850}
+.seccion h3{font-size:1.05rem}
+.ayuda{font-size:.92rem}
+.icono-seccion{width:26px;height:26px;color:rgba(255,255,255,.22)}
+.bloque{padding:20px;border-radius:18px;background:rgba(0,0,0,.2)}
+.bloque:hover{border-color:rgba(255,255,255,.14)}
+.subtabs{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 14px;padding:6px;border:1px solid var(--borde);border-radius:16px;background:rgba(0,0,0,.24)}
+.subtab{min-height:46px;padding:9px 16px;display:inline-flex;align-items:center;justify-content:center;gap:8px;border:0;border-radius:12px;background:transparent;color:var(--suave);font-weight:750;cursor:pointer;transition:background .2s,color .2s}
+.subtab:hover{color:#fff;background:rgba(255,255,255,.055)}
+.subtab.activo{color:#031108;background:linear-gradient(135deg,var(--verde-2),var(--verde))}
+.campo{margin-bottom:14px}
+.campo>span{font-size:.9rem}
+.campo input,.campo select,.campo textarea,.buscar-caja{min-height:52px;border-radius:14px;background:rgba(0,0,0,.34)}
+.buscar-caja{border-radius:14px}
+.boton{min-height:50px;padding:11px 19px;border-radius:14px;font-weight:780}
+.boton:hover{transform:translateY(-1px)}
+.boton.principal{box-shadow:0 10px 26px rgba(0,200,83,.18)}
+.chip{min-height:42px;padding:8px 15px;font-size:.9rem}
+.tarjeta-resumen{border-radius:14px;background:rgba(0,0,0,.2)}
+.ficha{border-radius:18px;background:rgba(0,0,0,.22)}
+.ficha:hover{transform:translateY(-2px);box-shadow:0 16px 38px rgba(0,0,0,.3)}
+details.opcional{border-radius:16px}
+.pie{padding:20px 0 4px;font-size:.84rem}
+
+@media (min-width:980px){
+  body{padding-left:272px}
+  .cabecera{
+    position:fixed;inset:0 auto 0 0;z-index:60;width:272px;padding:24px 0;
+    overflow-y:auto;background:rgba(10,13,11,.96);border-right:1px solid var(--borde);
+    scrollbar-width:thin;
+  }
+  .cabecera .contenedor{width:100%;padding:0 18px 28px}
+  .marca{padding:2px 4px 18px;border-bottom:1px solid var(--borde)}
+  .avatar-e{display:none}
+  .barra-fija{position:static;margin-top:18px;padding:0;background:transparent;border:0;border-radius:0;box-shadow:none;backdrop-filter:none}
+  .resumen-general{grid-template-columns:1fr 1fr;gap:8px;margin-bottom:18px}
+  .dato{min-height:82px}
+  .pasos{grid-template-columns:1fr;gap:5px}
+  .pasos button{justify-content:flex-start;min-height:50px;padding:9px 13px;font-size:.96rem}
+  .pasos button span{margin-left:auto}
+  .estado-guardado{margin-top:16px}
+  main.contenedor{padding-top:28px}
+}
+@media (max-width:979px){
+  .contenedor{padding-left:18px;padding-right:18px}
+  .barra-fija{top:8px}
+}
+@media (max-width:680px){
+  body{font-size:15.5px}
+  .contenedor{padding-left:12px;padding-right:12px}
+  .cabecera{padding-top:14px}
+  .logo-r{width:38px;height:38px}
+  .cabecera h1{font-size:1.08rem}
+  .marca-sub{font-size:.8rem}
+  .avatar-e{width:38px;height:38px}
+  .barra-fija{top:6px;margin-top:14px;padding:8px;border-radius:17px}
+  .resumen-general{gap:6px;margin-bottom:8px}
+  .dato{min-height:60px;padding:9px 10px}
+  .dato .icono{display:none}
+  .dato strong{font-size:1.16rem}
+  .dato small{font-size:.68rem;line-height:1.15}
+  .pasos{grid-template-columns:repeat(3,1fr);gap:5px}
+  .pasos button{min-height:48px;padding:7px 6px;gap:6px;font-size:.86rem}
+  .pasos .icono-paso{display:block;width:18px;height:18px}
+  .pasos button span{display:none}
+  main.contenedor{padding-top:12px}
+  .guia{padding:9px}
+  .guia-pasos{grid-template-columns:repeat(3,1fr);gap:6px}
+  .guia-pasos li{padding:8px}
+  .guia-pasos strong{font-size:.82rem}
+  .guia-pasos span{font-size:.74rem}
+  .seccion{padding:18px 14px;border-radius:19px}
+  .seccion h2{font-size:1.32rem}
+  .bloque{padding:16px 14px}
+  .subtab{flex:1 1 30%;min-height:45px;padding:8px;font-size:.9rem}
+}
+@media (max-width:420px){
+  .guia-pasos{grid-template-columns:repeat(3,1fr)}
+  .guia-pasos span{display:none}
+  .pasos button{font-size:.82rem}
+}
+.barra-fija .dato{flex-direction:column;align-items:flex-start;justify-content:center}
+.barra-fija .dato strong{display:block;margin:0}
+.barra-fija .dato small{display:block}
+.guia-pasos strong{color:#fff}
