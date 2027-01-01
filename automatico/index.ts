@@ -287,12 +287,23 @@ function faltaExtras(f: Ficha): boolean {
     (!f.trailer && !f._trailerManual) ||
     (!f.fondoSinTexto && !f._fondoManual);
 }
+// v62 datos finos: una pasada rev=5 para lo que la rev=4 no
+// miraba (año/género faltantes con logo/tráiler/fondo ya
+// completos nunca entraban) y para reintentar logo/tráiler/
+// fondo con búsqueda más fina. Solo TMDb, sin inventar:
+// manual sigue siendo decisión de Erick, no falta.
+function faltaDatos(f: Ficha): boolean {
+  return faltaExtras(f) ||
+    (!f.anio && !f._anioManual) ||
+    ((!Array.isArray(f.generos) || !f.generos.length) &&
+      !f._generosManual);
+}
 // Igual que pendienteCompletarServidor de agrupador.js.
 function pendiente(f: Ficha): boolean {
   if (!f) return false;
   const rev = Number(f.rev) || 0;
   if (sinPortadaVisible(f) && rev < 3) return true;
-  if (faltaExtras(f) && rev < 4) return true;
+  if (faltaDatos(f) && rev < 5) return true;
   if (f.rev) return false;
   return !f.tmdb_id ||
     (!esTmdb(f.portada) && !f._portadaManual) ||
@@ -318,9 +329,9 @@ function registrarErrorCompletar(f: Ficha, e: unknown): string {
   const intentos = (Number(f._erroresCompletar) || 0) + 1;
   if (permanente || intentos >= 3) {
     delete f._erroresCompletar;
-    // v55: sella rev=4 DIRECTO. Con rev=3 la ficha sin portada
-    // volvía a la pasada de extras y faltan no bajaba de una vez.
-    f.rev = 4;
+    // v55: sella directo. v62: rev=5 (datos finos) para que
+    // un error permanente no vuelva en cada tanda.
+    f.rev = 5;
     return "sellada";
   }
   f._erroresCompletar = intentos;
@@ -330,7 +341,7 @@ function registrarErrorCompletar(f: Ficha, e: unknown): string {
 // (sin SQL nuevo). detenido-sin-bloquear = el panel puede
 // publicar igual; reintentar-despues = backoff del cron para no
 // reintentar cada 5 min un fallo que no se arregla solo.
-const MARCAS_ESTADO = " · búsqueda de extras v4 · series reales v52";
+const MARCAS_ESTADO = " · búsqueda de extras v4 · datos finos v5 · series reales v52";
 function marcadorEstado(mensaje: unknown, nombre: string): number {
   const m = String(mensaje || "").match(
     new RegExp(nombre + ":(\\d+)"));
@@ -366,9 +377,9 @@ function mensajeDetenido(texto: string, reintentarEnMs: number,
     Math.round(reintentarEnMs) + extra + MARCAS_ESTADO;
 }
 function revFinal(f: Ficha): number {
-  // Sin portada y aún sin probar búsqueda corregida: rev=3
-  // (la pasada de extras rev=4 viene después, una sola vez).
-  return sinPortadaVisible(f) && (Number(f.rev) || 0) < 3 ? 3 : 4;
+  // v62: la búsqueda fina ya incluye portada/extras/año/género;
+  // al terminar sella rev=5, haya o no coincidencia (sin bucle).
+  return 5;
 }
 
 function sinAcentos(t: string): string {
@@ -419,7 +430,9 @@ function consultas(titulo: string, anio: number | null) {
   // v12.1: prefijo de idioma/calidad («ES - …») = cero resultados.
   const limpio = tituloLimpio(titulo, anio)
     .replace(/^(es|lat|cast|sub|hd|4k)\s*[-|:]\s*/i, "")
-    .replace(/\\+$/, "").trim();
+    .replace(/\[[^\]]*(hd|4k|1080p|720p|latino|castellano|subtitulado|dual)[^\]]*\]/gi, " ")
+    .replace(/\b(p|pt|parte|part)\s*\d+\s*$/i, "")
+    .replace(/[\s\-–—\\(]+$/, "").trim();
   const lista: { query: string; anio: number | null; idioma: string; minSim: number }[] = [];
   const vistas = new Set<string>();
   const agregar = (query: string, a: number | null, idioma = "es-ES", minSim = 70) => {
@@ -441,6 +454,34 @@ function consultas(titulo: string, anio: number | null) {
     agregar(corte, null, "es-ES", 90);
   }
   agregar(limpio, null, "en-US");
+  // v62 consultas finas (solo si las de arriba no encontraron):
+  // secuela numerada («Avengers 3 - Infinity War» -> «Avengers
+  // Infinity War»), lado derecho del guion («Crepusculo 2 -
+  // Luna Nueva» -> «Luna Nueva»), año incrustado con resto
+  // («Los Hermanos Marx 1940 Los Hermanos Marx en el Oeste» ->
+  // «Los Hermanos Marx») y título bilingüe pegado («The
+  // equalizer El protector»): prefijo/sufijo sin 1-2 palabras.
+  // Todo con parecido alto (90/95) y año de la ficha cuando hay:
+  // no se inventa coincidencia.
+  const secuela = limpio.match(/^(.+?)\s+\d+\s*[-–—:]\s*(.+)$/);
+  if (secuela) agregar(secuela[1] + " " + secuela[2], null, "es-ES", 90);
+  const lados = limpio.split(/\s*[-–—]\s+/);
+  if (lados.length > 1) {
+    const derecho = lados.slice(1).join(" ")
+      .replace(/^\d+\s+/, "").trim();
+    if (derecho.length >= 4) agregar(derecho, null, "es-ES", 90);
+  }
+  const anioIncrustado = limpio.match(/^(.+?)\s+(?:19|20)\d{2}\s+.+$/);
+  if (anioIncrustado && anioIncrustado[1].trim().length >= 4) {
+    agregar(anioIncrustado[1], null, "es-ES", 90);
+  }
+  const palabras = limpio.split(" ").filter(Boolean);
+  if (palabras.length >= 4) {
+    for (const corteN of [1, 2]) {
+      agregar(palabras.slice(0, -corteN).join(" "), null, "es-ES", 95);
+      agregar(palabras.slice(corteN).join(" "), null, "es-ES", 95);
+    }
+  }
   return lista;
 }
 
@@ -550,7 +591,8 @@ function elegirTrailer(videos: any): string {
     if (!v || v.site !== "YouTube" || !v.key) continue;
     if (v.type !== "Trailer" && v.type !== "Teaser") continue;
     const puntaje = (v.type === "Trailer" ? 100 : 50) + (v.official ? 20 : 0) +
-      (v.iso_639_1 === "es" ? 15 : v.iso_639_1 === "en" ? 10 : 0);
+      (v.iso_639_1 === "es" ? 15 : v.iso_639_1 === "en" ? 10 :
+        !v.iso_639_1 ? 5 : 2) + Math.min(v.size || 0, 2160) / 10000;
     if (puntaje > mejorPuntaje) { mejorPuntaje = puntaje; mejor = v; }
   }
   return mejor ? "https://www.youtube.com/watch?v=" + mejor.key : "";
@@ -624,7 +666,7 @@ async function completarFicha(f: Ficha): Promise<void> {
     if (!f.trailer && !f._trailerManual) {
       try {
         const vids = await tmdb(rutaTipo + "/" + tmdbId + "/videos",
-          { include_video_language: "es,en,null" });
+          { include_video_language: IDIOMAS });
         const trailer = elegirTrailer(vids);
         if (trailer) f.trailer = trailer;
       } catch (_e) { /* rev=4: no repetir en bucle */ }
@@ -634,9 +676,9 @@ async function completarFicha(f: Ficha): Promise<void> {
   }
   const detalle = await tmdb(rutaTipo + "/" + tmdbId, {
     language: "es-ES",
-    append_to_response: "videos,images",
+    append_to_response: tipo === "serie" ? "videos,images" : "videos,images,release_dates",
     include_image_language: IDIOMAS,
-    include_video_language: "es,en,null",
+    include_video_language: IDIOMAS,
   });
   f.tmdb_id = tmdbId;
   // v12.1: sin poster_path pero con pósters en images, se usa
@@ -677,7 +719,7 @@ async function completarFicha(f: Ficha): Promise<void> {
   if (!f.trailer && !f._trailerManual) {
     try {
       const vids = await tmdb(rutaTipo + "/" + tmdbId + "/videos",
-        { include_video_language: "es,en,null" });
+        { include_video_language: IDIOMAS });
       if (vids && vids.results && vids.results.length) {
         detalle.videos = vids;
       }
@@ -696,10 +738,31 @@ async function completarFicha(f: Ficha): Promise<void> {
   const trailer = elegirTrailer(detalle.videos);
   if (trailer && !f.trailer && !f._trailerManual) f.trailer = trailer;
   if (!f.sinopsis && detalle.overview) f.sinopsis = detalle.overview;
-  if ((!f.generos || !f.generos.length) && Array.isArray(detalle.genres)) {
-    f.generos = detalle.genres.map((g: any) => g && (g.name || GENEROS[g.id])).filter(Boolean);
+  if ((!f.generos || !f.generos.length) && !f._generosManual) {
+    const desdeDetalle = Array.isArray(detalle.genres)
+      ? detalle.genres.map((g: any) => g && (g.name || GENEROS[g.id])).filter(Boolean)
+      : [];
+    const desdeIds = Array.isArray(detalle.genre_ids)
+      ? detalle.genre_ids.map((id: number) => GENEROS[id]).filter(Boolean)
+      : [];
+    const generos = desdeDetalle.length ? desdeDetalle : desdeIds;
+    if (generos.length) f.generos = generos;
   }
-  if (!f.anio) f.anio = anioDe(detalle) || f.anio || null;
+  if (!f.anio && !f._anioManual) {
+    // v62: sin release_date principal, el año sale de la fecha
+    // de estreno más antigua que TMDb tenga (release_dates).
+    let anioEstreno = anioDe(detalle);
+    if (!anioEstreno && detalle.release_dates &&
+        Array.isArray(detalle.release_dates.results)) {
+      for (const pais of detalle.release_dates.results) {
+        for (const rd of (pais && pais.release_dates) || []) {
+          const a = parseInt(String((rd && rd.release_date) || "").slice(0, 4), 10);
+          if (a > 0 && (!anioEstreno || a < anioEstreno)) anioEstreno = a;
+        }
+      }
+    }
+    if (anioEstreno) f.anio = anioEstreno;
+  }
   // Compacto: fuera vacíos, igual que el panel.
   for (const k of Object.keys(f)) {
     const v = f[k];
@@ -1031,9 +1094,11 @@ function entradaMemoria(f: Ficha, claveYa?: string): Ficha | null {
   }
   if (f.logo) e.logo = f.logo;
   if (f.trailer) e.trailer = f.trailer;
+  if (Array.isArray(f.generos) && f.generos.length) e.generos = f.generos;
   for (const k of MANUALES_MEMORIA) if (f[k]) e[k] = true;
   for (const k of MARCAS_MEMORIA) if (f[k]) e[k] = true;
-  if (Number(f.rev) >= 4) e.rev = 4;
+  if (Number(f.rev) >= 5) e.rev = 5;
+  else if (Number(f.rev) >= 4) e.rev = 4;
   else if (Number(f.rev) >= 3) e.rev = 3;
   else if (Number(f.rev) >= 2) e.rev = 2;
   else if (f.rev || f._busquedaCompletaV27 ||
@@ -1058,19 +1123,23 @@ function fusionarEntradaMemoria(vieja: Ficha | undefined,
     for (const k of ["tmdb_id", "portada", "_portadaM3u", "fondo",
         "_fondoM3u", "fondoSinTexto", "fondoDestacada",
         "_fondoDestacadaSinTexto", "fondoDetalle",
-        "_fondoDetalleSinTexto", "logo", "trailer"]) {
+        "_fondoDetalleSinTexto", "logo", "trailer", "generos"]) {
       if (nueva[k]) limpia[k] = nueva[k];
     }
     for (const k of [...MANUALES_MEMORIA, ...MARCAS_MEMORIA]) {
       if (nueva[k]) limpia[k] = true;
     }
-    if (nueva.rev) limpia.rev = Number(nueva.rev) >= 4 ? 4 : (Number(nueva.rev) >= 3 ? 3 : (Number(nueva.rev) >= 2 ? 2 : 1));
+    if (nueva.rev) limpia.rev = Number(nueva.rev) >= 5 ? 5 : (Number(nueva.rev) >= 4 ? 4 : (Number(nueva.rev) >= 3 ? 3 : (Number(nueva.rev) >= 2 ? 2 : 1)));
     return limpia;
   }
   const salida: Ficha = { ...vieja };
   salida.tipo = nueva.tipo || salida.tipo;
   salida.titulo = nueva.titulo || salida.titulo;
   if (!salida.anio && nueva.anio) salida.anio = nueva.anio;
+  if ((!Array.isArray(salida.generos) || !salida.generos.length) &&
+      Array.isArray(nueva.generos) && nueva.generos.length) {
+    salida.generos = nueva.generos;
+  }
   if (!salida.tmdb_id && nueva.tmdb_id) salida.tmdb_id = nueva.tmdb_id;
   for (const campo of ["portada", "fondo"]) {
     const manual = "_" + campo + "Manual";
@@ -1136,7 +1205,7 @@ function fusionarEntradaMemoria(vieja: Ficha | undefined,
   for (const k of [...MANUALES_MEMORIA, ...MARCAS_MEMORIA]) {
     if (nueva[k]) salida[k] = true;
   }
-  if (nueva.rev) salida.rev = Math.max(Number(salida.rev) || 0, Number(nueva.rev) >= 4 ? 4 : (Number(nueva.rev) >= 3 ? 3 : (Number(nueva.rev) >= 2 ? 2 : 1)));
+  if (nueva.rev) salida.rev = Math.max(Number(salida.rev) || 0, Number(nueva.rev) >= 5 ? 5 : (Number(nueva.rev) >= 4 ? 4 : (Number(nueva.rev) >= 3 ? 3 : (Number(nueva.rev) >= 2 ? 2 : 1))));
   return salida;
 }
 // Suma fichas a la memoria. NUNCA borra títulos que no vienen.
@@ -1204,6 +1273,9 @@ function aplicarMemoria(fichas: Ficha[], memoria: Memoria): Ficha[] {
       f.logo, f.trailer, f.rev];
     if (!f.tmdb_id && e.tmdb_id) f.tmdb_id = e.tmdb_id;
     if (!f.anio && e.anio) f.anio = e.anio;
+    if ((!Array.isArray(f.generos) || !f.generos.length) &&
+        Array.isArray(e.generos) && e.generos.length &&
+        !f._generosManual) f.generos = e.generos;
     for (const campo of ["portada", "fondo"]) {
       const manual = "_" + campo + "Manual";
       const respaldo = "_" + campo + "M3u";
@@ -1268,7 +1340,7 @@ function aplicarMemoria(fichas: Ficha[], memoria: Memoria): Ficha[] {
       f.trailer = e.trailer;
     }
     for (const k of MARCAS_MEMORIA) if (e[k] && !f[k]) f[k] = true;
-    if (e.rev) f.rev = Math.max(Number(f.rev) || 0, Number(e.rev) >= 4 ? 4 : (Number(e.rev) >= 3 ? 3 : (Number(e.rev) >= 2 ? 2 : 1)));
+    if (e.rev) f.rev = Math.max(Number(f.rev) || 0, Number(e.rev) >= 5 ? 5 : (Number(e.rev) >= 4 ? 4 : (Number(e.rev) >= 3 ? 3 : (Number(e.rev) >= 2 ? 2 : 1))));
     if (antes[0] !== f.tmdb_id || antes[1] !== f.anio ||
         antes[2] !== f.portada || antes[3] !== f.fondo ||
         antes[4] !== f.fondoDestacada ||
@@ -2968,7 +3040,7 @@ Deno.serve(async (req: Request) => {
     const cola = fichas.filter(pendiente);
     const primeraTanda = cola.slice(0, TANDA);
     const extrasEnTanda = primeraTanda.filter(
-      (f) => faltaExtras(f) && (Number(f.rev) || 0) >= 1).length;
+      (f) => faltaDatos(f) && (Number(f.rev) || 0) >= 1).length;
     const capNormal = extrasEnTanda > TANDA / 2
       ? TANDA_EXTRAS : TANDA;
     const tanda = soloPromover ? [] : primeraTanda.slice(
