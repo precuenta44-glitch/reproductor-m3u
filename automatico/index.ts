@@ -281,16 +281,41 @@ function pendiente(f: Ficha): boolean {
 // permanente sella al instante; transitorio (429/5xx/red)
 // reintenta máximo 3 tandas y luego sella revFinal: la ficha
 // queda como está, sin bucle infinito.
-function registrarErrorCompletar(f: Ficha, e: unknown): void {
+function registrarErrorCompletar(f: Ficha, e: unknown): string {
   const msg = String(e || "");
-  const permanente = /tmdb-(400|401|403|404|422)/.test(msg);
+  // v55: clave rechazada/ausente NO es culpa de la ficha: no se
+  // sella ni se cuenta; la tanda se detiene y el estado queda
+  // detenido-sin-bloquear (publicar nunca queda trabado).
+  if (/tmdb-(401|403)/.test(msg) || msg.includes("tmdb-sin-clave")) {
+    return "clave";
+  }
+  const permanente = /tmdb-(400|404|422)/.test(msg);
   const intentos = (Number(f._erroresCompletar) || 0) + 1;
   if (permanente || intentos >= 3) {
     delete f._erroresCompletar;
-    f.rev = revFinal(f);
-  } else {
-    f._erroresCompletar = intentos;
+    // v55: sella rev=4 DIRECTO. Con rev=3 la ficha sin portada
+    // volvía a la pasada de extras y faltan no bajaba de una vez.
+    f.rev = 4;
+    return "sellada";
   }
+  f._erroresCompletar = intentos;
+  return "reintentar";
+}
+// v55 anti-atasco permanente: marcadores en el mensaje de estado
+// (sin SQL nuevo). detenido-sin-bloquear = el panel puede
+// publicar igual; reintentar-despues = backoff del cron para no
+// reintentar cada 5 min un fallo que no se arregla solo.
+const MARCAS_ESTADO = " · búsqueda de extras v4 · series reales v52";
+function marcadorEstado(mensaje: unknown, nombre: string): number {
+  const m = String(mensaje || "").match(
+    new RegExp(nombre + ":(\\d+)"));
+  return m ? Number(m[1]) : 0;
+}
+function mensajeDetenido(texto: string, reintentarEnMs: number,
+    extra = ""): string {
+  return texto + " Puedes publicar igual: no bloquea tu panel." +
+    " · detenido-sin-bloquear · reintentar-despues:" +
+    Math.round(reintentarEnMs) + extra + MARCAS_ESTADO;
 }
 function revFinal(f: Ficha): number {
   // Sin portada y aún sin probar búsqueda corregida: rev=3
@@ -1913,6 +1938,13 @@ async function tmdbClaveGuardar(body: any): Promise<Response> {
     actualizado,
   });
   claveTmdbCache = Promise.resolve(clave);
+  // v55: clave nueva guardada = el automático detenido por clave
+  // vuelve en la próxima tanda, sin esperar el backoff.
+  await guardarEstado({
+    pendiente: true, en_curso: null,
+    mensaje: "Clave TMDb guardada: el automático sigue solo." +
+      MARCAS_ESTADO,
+  }).catch(() => {});
   return respuestaEstadoClaveTmdb({
     guardada: true, borrada: false, origen: "panel", actualizado,
   });
@@ -1926,6 +1958,12 @@ async function tmdbClaveBorrar(): Promise<Response> {
     actualizado,
   });
   claveTmdbCache = Promise.resolve("");
+  await guardarEstado({
+    pendiente: true, en_curso: null,
+    mensaje: mensajeDetenido(
+      "Automático detenido: falta tu clave TMDb en la sección 4.",
+      Date.now() + 60 * 60 * 1000),
+  }).catch(() => {});
   return respuestaEstadoClaveTmdb({
     guardada: false, borrada: true, origen: "", actualizado,
   });
@@ -2477,7 +2515,22 @@ Deno.serve(async (req: Request) => {
     "catalogo?id=eq.1&select=" +
     encodeURIComponent("hash:datos->>hash,cantidad:datos->cantidad"));
   const publicado = (ligero && ligero[0]) || null;
-  if (!publicado) return json({ sinCatalogo: true });
+  if (!publicado) {
+    await guardarEstado({
+      pendiente: false, faltan: 0, en_curso: null,
+      mensaje: "Todavía no hay catálogo publicado." + MARCAS_ESTADO,
+    }).catch(() => {});
+    return json({ sinCatalogo: true });
+  }
+  // v55: detenido con backoff y mismo catálogo = no reintentar
+  // cada 5 min. Si Erick publicó algo nuevo, se trabaja ya.
+  const reintentarDespues = marcadorEstado(
+    estado.mensaje, "reintentar-despues");
+  if (String(estado.mensaje || "").includes("detenido-sin-bloquear") &&
+      reintentarDespues > ahora &&
+      publicado.hash === estado.hash_visto) {
+    return json({ detenido: true, reintentarDespues });
+  }
 
   // ¿El panel publicó algo nuevo desde la última vez? Entonces
   // hay trabajo. Si el hash es el que promovió esta función, no.
@@ -2495,12 +2548,30 @@ Deno.serve(async (req: Request) => {
   if (!pendienteTrabajo) {
     // Cuota: si el CDN quedó atrasado (p. ej. el token se agregó
     // después), se publica la copia una vez y listo.
+    const cdnDespues = marcadorEstado(
+      estado.mensaje, "cdn-reintentar-despues");
     if ((GITHUB_TOKEN || R2_ACCESS_KEY_ID) && publicado.hash &&
+        cdnDespues <= ahora &&
         !(await metaCdnAlDia(publicado.hash))) {
       const filas = await rest("catalogo?id=eq.1&select=datos");
       const actual = filas && filas[0] && filas[0].datos;
       if (actual && actual.hash === publicado.hash) {
         const cdn = await publicarCdn(actual);
+        const cdnOk = GITHUB_TOKEN ? cdn.github : cdn.r2;
+        if (!cdnOk) {
+          // v55: token vencido/CDN caído no baja el catálogo
+          // entero ni reintenta cada 5 min: espera 6 h.
+          await guardarEstado({
+            pendiente: false,
+            faltan: Number(estado.faltan) || 0,
+            hechas: Number(estado.hechas) || 0,
+            en_curso: null,
+            mensaje: "Listo: todo completado y publicado solo, " +
+              "sin el panel. La copia CDN se reintenta después." +
+              " · cdn-reintentar-despues:" +
+              (ahora + 6 * 60 * 60 * 1000) + MARCAS_ESTADO,
+          }).catch(() => {});
+        }
         return json({ sinTrabajo: true, cdn });
       }
     }
@@ -2514,7 +2585,14 @@ Deno.serve(async (req: Request) => {
   }
 
   if (!(await claveTmdbEfectiva())) {
-    return json({ sinClave: true });
+    await guardarEstado({
+      pendiente: true, en_curso: null,
+      hash_visto: publicado.hash,
+      mensaje: mensajeDetenido(
+        "Automático detenido: falta tu clave TMDb en la sección 4.",
+        ahora + 60 * 60 * 1000),
+    }).catch(() => {});
+    return json({ sinClave: true, detenido: true });
   }
   const limpieza = await limpiarPartesAbandonadas()
     .catch(() => null);
@@ -2582,14 +2660,20 @@ Deno.serve(async (req: Request) => {
     const tanda = extrasEnTanda > TANDA / 2
       ? primeraTanda.slice(0, TANDA_EXTRAS) : primeraTanda;
     let errores = 0;
+    let erroresClave = 0;
     // v41: hilos continuos (antes grupos de 8: una ficha lenta
     // frenaba a las otras 7 hasta terminar el grupo).
     let siguienteFicha = 0;
     const hiloTmdb = async (): Promise<void> => {
-      while (siguienteFicha < tanda.length) {
+      while (siguienteFicha < tanda.length && !erroresClave) {
         const f = tanda[siguienteFicha++];
         try { await completarFicha(f); delete f._erroresCompletar; }
-        catch (e) { errores++; registrarErrorCompletar(f, e); }
+        catch (e) {
+          errores++;
+          if (registrarErrorCompletar(f, e) === "clave") {
+            erroresClave++;
+          }
+        }
       }
     };
     await Promise.all(Array.from(
@@ -2715,26 +2799,41 @@ Deno.serve(async (req: Request) => {
       promovido_en: promovidoEn,
       hechas_promovidas: hechasPromovidas,
       en_curso: null,
-      mensaje: (faltan > 0 || seriesQuedan > 0
-        ? "Completando solo, sin el panel: faltan " + faltan +
-          " fichas" + (seriesQuedan
-            ? " y " + seriesQuedan + " series por reclasificar" : "") + "."
-        : "Listo: todo completado y publicado solo, sin el panel.") +
-        " · búsqueda de extras v4 · series reales v52",
+      mensaje: erroresClave
+        ? mensajeDetenido(
+            "Automático detenido: TMDb rechazó la clave. " +
+            "Revísala en la sección 4 del panel.",
+            Date.now() + 60 * 60 * 1000)
+        : (faltan > 0 || seriesQuedan > 0
+          ? "Completando solo, sin el panel: faltan " + faltan +
+            " fichas" + (seriesQuedan
+              ? " y " + seriesQuedan + " series por reclasificar" : "") + "."
+          : "Listo: todo completado y publicado solo, sin el panel.") +
+          MARCAS_ESTADO,
     });
     return json({
       hechas, faltan, tanda: tanda.length, errores,
       seriesReclasificadas: seriesReclasificadas.length,
       seriesQuedan,
       promovido: promover, cdn, limpieza,
+      detenidoClave: erroresClave > 0,
       memoria: { entradas: memoriaEntradas, heredadas },
     });
   } catch (e) {
+    // v55: fallo global repetido no bloquea publicar ni reintenta
+    // cada 5 min para siempre: backoff 5 min → 6 h con contador.
+    const fallos = marcadorEstado(estado.mensaje, "fallos-seguidos") + 1;
+    const espera = Math.min(
+      5 * 60 * 1000 * Math.pow(2, fallos - 1), 6 * 60 * 60 * 1000);
     await guardarEstado({
       en_curso: null,
       pendiente: true,
-      mensaje: "El automático falló y reintentará solo: " + String(e).slice(0, 160),
+      hash_visto: publicado.hash,
+      mensaje: mensajeDetenido(
+        "El automático falló (" + fallos + " vez seguida) y " +
+        "reintentará solo: " + String(e).slice(0, 120),
+        Date.now() + espera, " · fallos-seguidos:" + fallos),
     }).catch(() => {});
-    return json({ error: String(e).slice(0, 200) }, 500);
+    return json({ error: String(e).slice(0, 200), fallos }, 500);
   }
 });
