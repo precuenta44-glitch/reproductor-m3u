@@ -5443,6 +5443,7 @@
           .replace(/ · cdn-atrasado · cdn-reintentar-despues:\d+/g, '')
           .replace(/ · detenido-sin-bloquear · reintentar-despues:\d+/g, '')
           .replace(/ · fallos-seguidos:\d+/g, '')
+          .replace(/ · tanda-actual:\d+/g, '')
         : '';
       var cdnAtrasado = !!(e && String(e.mensaje || '')
         .includes('cdn-atrasado'));
