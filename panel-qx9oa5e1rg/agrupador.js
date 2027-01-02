@@ -1312,6 +1312,15 @@
           destino[sinTexto] = !!nueva[sinTexto];
         }
       });
+      // v65: Portada TV al fusionar duplicadas, manual manda.
+      if (nueva._portadaTvManual && nueva.portadaTv) {
+        destino.portadaTv = nueva.portadaTv;
+        destino._portadaTvManual = true;
+      } else if (!destino.portadaTv && nueva.portadaTv &&
+          !destino._portadaTvManual) {
+        destino.portadaTv = nueva.portadaTv;
+        if (nueva._portadaTvManual) destino._portadaTvManual = true;
+      }
       if (nueva._fondoSinTextoTmdb) destino._fondoSinTextoTmdb = true;
       if (nueva._sinFondoSinTextoTmdb) destino._sinFondoSinTextoTmdb = true;
       if (esImagenTMDb(nueva.logo) && !destino._logoManual) {
@@ -1569,18 +1578,21 @@
     // faltantes y reintenta extras con búsqueda más fina.
     var faltaExtras = (!ficha.logo && !ficha._logoManual) ||
       (!ficha.trailer && !ficha._trailerManual) ||
+      (!ficha.portadaTv && !ficha._portadaTvManual &&
+       !ficha.portadaTvManual) ||
       (!ficha.fondoSinTexto && !ficha._fondoSinTextoTmdb &&
        !ficha._fondoManual) ||
       (!ficha.anio && !ficha._anioManual) ||
       ((!Array.isArray(ficha.generos) || !ficha.generos.length) &&
        !ficha._generosManual);
-    if (faltaExtras && rev < 5) return true;
+    if (faltaExtras && rev < 6) return true;
     if (ficha.rev) return false;
     return !ficha.tmdb_id ||
       (!esImagenTMDb(ficha.portada) && !ficha._portadaManual) ||
       (!ficha.logo && !ficha._logoManual) ||
       (!ficha.fondoSinTexto && !ficha._fondoManual) ||
-      (!ficha.trailer && !ficha._trailerManual);
+      (!ficha.trailer && !ficha._trailerManual) ||
+      (!ficha.portadaTv && !ficha._portadaTvManual);
   }
 
   // v32: mientras Supabase completa solo, el panel NO publica ni
@@ -1752,7 +1764,8 @@
       if (!s) return;
       var antes = JSON.stringify([f.tmdb_id, f.portada, f.fondo,
         f.fondoDestacada, f.fondoDetalle,
-        f.logo, f.trailer, f.sinopsis, f._fondoSinTextoTmdb]);
+        f.logo, f.trailer, f.sinopsis, f._fondoSinTextoTmdb,
+        f.portadaTv]);
       if (!f.tmdb_id && s.tmdb_id) f.tmdb_id = s.tmdb_id;
       if (esImagenTMDb(s.portada) && !esImagenTMDb(f.portada) &&
           !f._portadaManual) guardarRespaldoM3u(f, 'portada', '_portadaM3u', s.portada);
@@ -1774,6 +1787,11 @@
           f[sinTexto] = !!(s[campo + 'SinTexto'] || s[sinTexto]);
         }
       });
+      if (s.portadaTv && !f._portadaTvManual &&
+          (s.portadaTvManual || !f.portadaTv)) {
+        f.portadaTv = s.portadaTv;
+        if (s.portadaTvManual) f._portadaTvManual = true;
+      }
       if (!f.logo && s.logo && !f._logoManual) f.logo = s.logo;
       if (!f.trailer && s.trailer) f.trailer = s.trailer;
       if (!f.sinopsis && s.sinopsis) f.sinopsis = s.sinopsis;
@@ -1782,7 +1800,7 @@
         f.generos = s.generos.slice();
       }
       if (s.rev) {
-        f.rev = Math.max(Number(f.rev) || 0, Number(s.rev) >= 5 ? 5 : (Number(s.rev) >= 4 ? 4 : (Number(s.rev) >= 3 ? 3 : (Number(s.rev) >= 2 ? 2 : 1))));
+        f.rev = Math.max(Number(f.rev) || 0, Number(s.rev) >= 6 ? 6 : (Number(s.rev) >= 5 ? 5 : (Number(s.rev) >= 4 ? 4 : (Number(s.rev) >= 3 ? 3 : (Number(s.rev) >= 2 ? 2 : 1)))));
         f._tmdbRevisado = true;
         f._tmdbCompletoRevisado = true;
         f._busquedaCompletaV27 = true;
@@ -1792,7 +1810,8 @@
       }
       if (JSON.stringify([f.tmdb_id, f.portada, f.fondo,
           f.fondoDestacada, f.fondoDetalle, f.logo,
-          f.trailer, f.sinopsis, f._fondoSinTextoTmdb]) !== antes) {
+          f.trailer, f.sinopsis, f._fondoSinTextoTmdb,
+          f.portadaTv]) !== antes) {
         cambiadas++;
       }
     });
@@ -1854,7 +1873,7 @@
     '_tmdbCompletoRevisado'];
   var MANUALES_MEMORIA = ['_portadaManual', '_fondoManual',
     '_fondoDestacadaManual', '_fondoDetalleManual',
-    '_logoManual', '_trailerManual'];
+    '_logoManual', '_trailerManual', '_portadaTvManual'];
 
   // Entrada de memoria desde una ficha (del panel o publicada).
   // Solo metadatos: nada de versiones/links, eso es del catálogo.
@@ -1883,6 +1902,7 @@
         entrada['_' + campo + 'SinTexto'] = true;
       }
     });
+    if (ficha.portadaTv) entrada.portadaTv = ficha.portadaTv;
     if (ficha.logo) entrada.logo = ficha.logo;
     if (ficha.trailer) entrada.trailer = ficha.trailer;
     if (Array.isArray(ficha.generos) && ficha.generos.length) entrada.generos = ficha.generos.slice();
@@ -1894,9 +1914,9 @@
     });
     if (ficha.rev || ficha._busquedaCompletaV27 ||
         (ficha._tmdbCompletoRevisado && ficha._busquedaAmpliaLogo &&
-         ficha._busquedaAmpliaFondo)) entrada.rev = Number(ficha.rev) >= 5 ? 5 : (Number(ficha.rev) >= 4 ? 4 : (Number(ficha.rev) >= 3 ? 3 : (Number(ficha.rev) >= 2 ? 2 : 1)));
+         ficha._busquedaAmpliaFondo)) entrada.rev = Number(ficha.rev) >= 6 ? 6 : (Number(ficha.rev) >= 5 ? 5 : (Number(ficha.rev) >= 4 ? 4 : (Number(ficha.rev) >= 3 ? 3 : (Number(ficha.rev) >= 2 ? 2 : 1))));
     var vale = entrada.tmdb_id || entrada.portada || entrada.fondo ||
-      entrada.fondoDestacada || entrada.fondoDetalle ||
+      entrada.fondoDestacada || entrada.fondoDetalle || entrada.portadaTv ||
       entrada.logo || entrada.trailer || entrada.rev ||
       MANUALES_MEMORIA.some(function (k) { return entrada[k]; });
     return vale ? entrada : null;
@@ -1935,14 +1955,14 @@
       };
       ['tmdb_id', 'portada', '_portadaM3u', 'fondo', '_fondoM3u',
        'fondoSinTexto', 'fondoDestacada', '_fondoDestacadaSinTexto',
-       'fondoDetalle', '_fondoDetalleSinTexto',
+       'fondoDetalle', '_fondoDetalleSinTexto', 'portadaTv',
        'logo', 'trailer', 'generos'].forEach(function (k) {
         if (nueva[k]) limpia[k] = nueva[k];
       });
       MANUALES_MEMORIA.concat(MARCAS_MEMORIA).forEach(function (k) {
         if (nueva[k]) limpia[k] = true;
       });
-      if (nueva.rev) limpia.rev = Number(nueva.rev) >= 5 ? 5 : (Number(nueva.rev) >= 4 ? 4 : (Number(nueva.rev) >= 3 ? 3 : (Number(nueva.rev) >= 2 ? 2 : 1)));
+      if (nueva.rev) limpia.rev = Number(nueva.rev) >= 6 ? 6 : (Number(nueva.rev) >= 5 ? 5 : (Number(nueva.rev) >= 4 ? 4 : (Number(nueva.rev) >= 3 ? 3 : (Number(nueva.rev) >= 2 ? 2 : 1))));
       return limpia;
     }
     var salida = {};
@@ -2000,6 +2020,15 @@
         salida[sinTexto] = !!nueva[sinTexto];
       }
     });
+    if (nueva._portadaTvManual && !nueva.portadaTv) {
+      delete salida.portadaTv;
+      salida._portadaTvManual = true;
+    } else if (nueva._portadaTvManual && nueva.portadaTv) {
+      salida.portadaTv = nueva.portadaTv;
+      salida._portadaTvManual = true;
+    } else if (!salida.portadaTv && nueva.portadaTv) {
+      salida.portadaTv = nueva.portadaTv;
+    }
     if (nueva._logoManual && !nueva.logo) {
       delete salida.logo;
       salida._logoManual = true;
@@ -2021,7 +2050,7 @@
     MANUALES_MEMORIA.concat(MARCAS_MEMORIA).forEach(function (k) {
       if (nueva[k]) salida[k] = true;
     });
-    if (nueva.rev) salida.rev = Math.max(Number(salida.rev) || 0, Number(nueva.rev) >= 5 ? 5 : (Number(nueva.rev) >= 4 ? 4 : (Number(nueva.rev) >= 3 ? 3 : (Number(nueva.rev) >= 2 ? 2 : 1))));
+    if (nueva.rev) salida.rev = Math.max(Number(salida.rev) || 0, Number(nueva.rev) >= 6 ? 6 : (Number(nueva.rev) >= 5 ? 5 : (Number(nueva.rev) >= 4 ? 4 : (Number(nueva.rev) >= 3 ? 3 : (Number(nueva.rev) >= 2 ? 2 : 1)))));
     return salida;
   }
 
@@ -2135,7 +2164,7 @@
         ficha.portada, ficha._portadaM3u, ficha.fondo,
         ficha.fondoDestacada, ficha.fondoDetalle,
         ficha._fondoM3u, ficha._fondoSinTextoTmdb, ficha.logo,
-        ficha.trailer, ficha.rev]);
+        ficha.trailer, ficha.rev, ficha.portadaTv]);
       if (!ficha.tmdb_id && e.tmdb_id) ficha.tmdb_id = e.tmdb_id;
       if (!ficha.anio && e.anio) ficha.anio = e.anio;
       if ((!Array.isArray(ficha.generos) || !ficha.generos.length) && Array.isArray(e.generos) && e.generos.length && !ficha._generosManual) ficha.generos = e.generos.slice();
@@ -2194,6 +2223,15 @@
         ficha._fondoSinTextoTmdb = true;
         ficha._sinFondoSinTextoTmdb = false;
       }
+      if (e._portadaTvManual && !e.portadaTv && !ficha._portadaTvManual) {
+        delete ficha.portadaTv;
+        ficha._portadaTvManual = true;
+      } else if (e._portadaTvManual && e.portadaTv && !ficha._portadaTvManual) {
+        ficha.portadaTv = e.portadaTv;
+        ficha._portadaTvManual = true;
+      } else if (!ficha.portadaTv && e.portadaTv && !ficha._portadaTvManual) {
+        ficha.portadaTv = e.portadaTv;
+      }
       if (e._logoManual && !e.logo && !ficha._logoManual) {
         delete ficha.logo;
         ficha._logoManual = true;
@@ -2218,7 +2256,7 @@
         if (e[k] && !ficha[k]) ficha[k] = true;
       });
       if (e.rev) {
-        ficha.rev = Math.max(Number(ficha.rev) || 0, Number(e.rev) >= 5 ? 5 : (Number(e.rev) >= 4 ? 4 : (Number(e.rev) >= 3 ? 3 : (Number(e.rev) >= 2 ? 2 : 1))));
+        ficha.rev = Math.max(Number(ficha.rev) || 0, Number(e.rev) >= 6 ? 6 : (Number(e.rev) >= 5 ? 5 : (Number(e.rev) >= 4 ? 4 : (Number(e.rev) >= 3 ? 3 : (Number(e.rev) >= 2 ? 2 : 1)))));
         ficha._tmdbRevisado = true;
         ficha._tmdbCompletoRevisado = true;
         ficha._busquedaCompletaV27 = true;
@@ -2229,7 +2267,7 @@
       if (JSON.stringify([ficha.tmdb_id, ficha.anio, ficha.portada,
           ficha._portadaM3u, ficha.fondo, ficha.fondoDestacada,
           ficha.fondoDetalle, ficha._fondoM3u,
-          ficha._fondoSinTextoTmdb, ficha.logo, ficha.trailer,
+          ficha._fondoSinTextoTmdb, ficha.logo, ficha.trailer, ficha.portadaTv,
           ficha.rev]) !== antes) cambiadas++;
     });
     return cambiadas;
@@ -2346,6 +2384,7 @@
       // El logo con nombre no se toca: va encima igual.
       // Portada TV: solo la usa la app de televisor.
       portadaTv: f.portadaTv || '',
+      portadaTvManual: !!f._portadaTvManual,
       fondoDestacada: f._fondoDestacadaManual
         ? (f.fondoDestacada || '') : '',
       fondoDestacadaManual: !!f._fondoDestacadaManual &&
@@ -2361,10 +2400,10 @@
       // v31: marca compacta de búsqueda TMDb completa. El
       // automático de Supabase la usa para no repetir fichas
       // ya revisadas (aunque TMDb no tenga logo/tráiler).
-      rev: Number(f.rev) >= 5 ? 5 : (Number(f.rev) >= 4 ? 4 : (Number(f.rev) >= 3 ? 3 : (Number(f.rev) >= 2 ? 2 :
+      rev: Number(f.rev) >= 6 ? 6 : (Number(f.rev) >= 5 ? 5 : (Number(f.rev) >= 4 ? 4 : (Number(f.rev) >= 3 ? 3 : (Number(f.rev) >= 2 ? 2 :
         ((f.rev || f._busquedaCompletaV27 ||
         (f._tmdbCompletaRevisado && f._busquedaAmpliaLogo &&
-         f._busquedaAmpliaFondo)) ? 1 : null)))),
+         f._busquedaAmpliaFondo)) ? 1 : null))))),
       versiones: (f.versiones || []).map(versionPublicable),
       temporadas: (f.temporadas || []).map(function (t) {
         return {
@@ -4197,6 +4236,7 @@
       // Portada solo para TV: campo aparte, no se cruza
       // con la portada del celular.
       portadaTv: sanitizarUrl(f.portadaTv || f.portada_tv),
+      _portadaTvManual: !!(f._portadaTvManual || f.portadaTvManual),
       fondoDestacada: sanitizarUrl(f.fondoDestacada),
       _fondoDestacadaManual: !!(f._fondoDestacadaManual ||
         f.fondoDestacadaManual),
@@ -4789,11 +4829,15 @@
            '_portadaManual', '_fondoManual', '_fondoDestacadaManual',
            '_fondoDestacadaSinTexto', '_fondoDetalleManual',
            '_fondoDetalleSinTexto', '_logoManual',
-           '_trailerManual', '_fondoSinTextoTmdb'].forEach(function (k) {
+           '_trailerManual', '_fondoSinTextoTmdb',
+           '_portadaTvManual'].forEach(function (k) {
             if (limpia[k]) variante[k] = limpia[k];
           });
           if (limpia.sinopsis && !variante.sinopsis) {
             variante.sinopsis = limpia.sinopsis;
+          }
+          if (limpia.portadaTv && !variante.portadaTv) {
+            variante.portadaTv = limpia.portadaTv;
           }
           ['fondoDestacada', 'fondoDetalle'].forEach(function (campo) {
             if (limpia[campo] && !variante[campo]) {

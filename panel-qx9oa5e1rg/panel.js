@@ -1552,11 +1552,15 @@
     // No toca ficha.portada: celular y TV no se cruzan.
     if (portadaTvNueva !== (ficha.portadaTv || '')) {
       ficha.portadaTv = portadaTvNueva;
+      // v65: puesta o quitada a mano manda; el automático
+      // TMDb no la pisa ni la resucita.
+      ficha._portadaTvManual = true;
       if (ficha.tmdb_id) {
         estado.fichas.forEach(function (otra) {
           if (otra !== ficha && otra.tipo === ficha.tipo &&
               otra.tmdb_id === ficha.tmdb_id) {
             otra.portadaTv = portadaTvNueva;
+            otra._portadaTvManual = true;
           }
         });
       }
