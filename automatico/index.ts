@@ -1012,18 +1012,65 @@ async function guardarCatalogoSiHash(id: number, catalogo: any,
     });
   return Array.isArray(filas) && filas.length > 0;
 }
-async function leerHashPublicado(): Promise<string> {
-  const ligero = await rest(
-    "catalogo?id=eq.1&select=" +
-    encodeURIComponent("hash:datos->>hash"));
-  return (ligero && ligero[0] && ligero[0].hash) || "";
-}
 async function guardarCatalogo(id: number, catalogo: any): Promise<void> {
   await rest("catalogo?on_conflict=id", {
     method: "POST",
     headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
     body: JSON.stringify({ id, datos: catalogo, actualizado: catalogo.actualizado }),
   });
+}
+// v64: meta chica de lo publicado en fila oculta id=9.
+// Extraer hash/cantidad del JSON gigante id=1
+// (datos->>hash) corta por statement timeout 57014 con el
+// catálogo real (~17 MB): el panel quedaba detenido en 2%
+// antes de subir nada. La meta se siembra una sola vez desde
+// id=1 (service_role, timeout amplio) y luego se mantiene en
+// cada publicación/corrección/promoción. La lectura pública
+// sigue solo id=1 e id=4; id=9 solo sale por esta función ya
+// autorizada (sesión de Erick).
+const ID_META_PUBLICADO = 9;
+async function guardarMetaPublicado(catalogo: any): Promise<void> {
+  if (!catalogo || !catalogo.hash) return;
+  await guardarCatalogo(ID_META_PUBLICADO, {
+    tipo: "meta-publicado",
+    version: 1,
+    hash: String(catalogo.hash),
+    cantidad: Number(catalogo.cantidad) ||
+      (Array.isArray(catalogo.fichas) ? catalogo.fichas.length : 0),
+    actualizado: String(catalogo.actualizado || ""),
+    completo: true,
+  }).catch(() => {});
+}
+async function leerMetaPublicado(): Promise<any> {
+  const filas = await rest(
+    "catalogo?id=eq." + ID_META_PUBLICADO + "&select=datos")
+    .catch(() => null);
+  const meta = filas && filas[0] && filas[0].datos;
+  if (meta && meta.tipo === "meta-publicado" && meta.hash) {
+    return {
+      hash: String(meta.hash),
+      cantidad: Number(meta.cantidad) || 0,
+      actualizado: String(meta.actualizado || ""),
+    };
+  }
+  // Siembra única (catálogo publicado antes de v64).
+  const ligero = await rest(
+    "catalogo?id=eq.1&select=" + encodeURIComponent(
+      "hash:datos->>hash,cantidad:datos->cantidad," +
+      "actualizado:datos->>actualizado")).catch(() => null);
+  const fila = (ligero && ligero[0]) || null;
+  if (!fila || !fila.hash) return null;
+  const sembrada = {
+    hash: String(fila.hash),
+    cantidad: Number(fila.cantidad) || 0,
+    actualizado: String(fila.actualizado || ""),
+  };
+  await guardarMetaPublicado(sembrada);
+  return sembrada;
+}
+async function leerHashPublicado(): Promise<string> {
+  const meta = await leerMetaPublicado().catch(() => null);
+  return (meta && meta.hash) || "";
 }
 
 // ---------- v37: memoria permanente de metadatos ----------
@@ -1580,11 +1627,7 @@ async function publicarFinalizar(body: any): Promise<Response> {
   // reintentando el trabajo pesado entero. Si lo publicado ya
   // es este catálogo, se confirma al instante sin leer partes.
   // Y lo viejo se lee ligero (hash/cantidad), no los 17 MB.
-  const ligero = await rest("catalogo?id=eq.1&select=" +
-    encodeURIComponent(
-      "hash:datos->>hash,cantidad:datos->cantidad"))
-    .catch(() => null);
-  const viejoLigero = (ligero && ligero[0]) || null;
+  const viejoLigero = await leerMetaPublicado().catch(() => null);
   if (viejoLigero && viejoLigero.hash === meta.hash &&
       Number(viejoLigero.cantidad) === Number(meta.cantidad)) {
     return json({
@@ -1656,6 +1699,7 @@ async function publicarFinalizar(body: any): Promise<Response> {
     }, 409);
   }
   if (!(viejo && viejo.hash)) await guardarCatalogo(1, catalogo);
+  await guardarMetaPublicado(catalogo);
   // v60: tras la escritura atomica NO se hace memoria+delta+
   // CDN en paralelo: con 19.650 fichas eso mataba la funcion
   // (error 500 en el panel aunque el catalogo ya estaba
@@ -1784,6 +1828,7 @@ async function correccionAplicar(body: any): Promise<Response> {
     const ok = await guardarCatalogoSiHash(
       1, publicado, filas[0].datos.hash || "");
     if (!ok) continue; // base cambio: re-leer y re-aplicar
+    await guardarMetaPublicado(publicado);
     const faltan = publicado.fichas.filter(pendiente).length;
     const estados = await rest(
       "completado_estado?id=eq.1&select=*").catch(() => null);
@@ -1873,17 +1918,7 @@ async function leerPanelServidor(): Promise<any> {
 }
 async function panelEstadoObtener(): Promise<Response> {
   const estado = await leerPanelServidor();
-  const ligero = await rest(
-    "catalogo?id=eq.1&select=" + encodeURIComponent(
-      "hash:datos->>hash,cantidad:datos->cantidad," +
-      "actualizado:datos->>actualizado"));
-  const publicado = (ligero && ligero[0] && ligero[0].hash)
-    ? {
-      hash: ligero[0].hash,
-      cantidad: Number(ligero[0].cantidad) || 0,
-      actualizado: ligero[0].actualizado || "",
-    }
-    : null;
+  const publicado = await leerMetaPublicado().catch(() => null);
   return json({
     ok: true, version: 41, panelServidor: true, claveTmdbServidor: true,
     memoriaMetadatos: true, estado, publicado,
@@ -2828,11 +2863,12 @@ Deno.serve(async (req: Request) => {
     try {
       if (cuerpo.accion === "publicar-estado") {
         return json({
-          ok: true, version: 63, publicarPorPartes: true,
+          ok: true, version: 64, publicarPorPartes: true,
           correccionesSinEsperar: true,
           memoriaMetadatos: true, panelServidor: true,
           claveTmdbServidor: true, borradoListaServidor: true,
           subidaParalela: true, tanda: TANDA,
+          publicado: await leerMetaPublicado().catch(() => null),
         });
       }
       if (cuerpo.accion === "tmdb-clave-estado") {
@@ -2894,10 +2930,7 @@ Deno.serve(async (req: Request) => {
   const tandaMuerta = isFinite(enCursoMs);
   let capTanda = marcadorEstado(estado.mensaje, "tanda-actual");
   if (tandaMuerta) capTanda = tandaTrasMuerte(capTanda);
-  const ligero = await rest(
-    "catalogo?id=eq.1&select=" +
-    encodeURIComponent("hash:datos->>hash,cantidad:datos->cantidad"));
-  const publicado = (ligero && ligero[0]) || null;
+  const publicado = await leerMetaPublicado().catch(() => null);
   if (!publicado) {
     await guardarEstado({
       pendiente: false, faltan: 0, en_curso: null,
@@ -3366,6 +3399,7 @@ Deno.serve(async (req: Request) => {
           tanda: tanda.length, errores, promovido: false,
         });
       }
+      await guardarMetaPublicado(limpio);
       // Delta para las apps que ya tienen la base: solo cambios.
       const cambiadas = Object.values(deltaAcum.cambiadas || {});
       if (!deltaAcum.incompleto && deltaAcum.baseHash &&
