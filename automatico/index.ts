@@ -893,12 +893,15 @@ async function publicarCdn(catalogo: any): Promise<Record<string, boolean>> {
       completo: true,
       hash: catalogo.hash,
       cantidad: (catalogo.fichas || []).length,
+      // v65: el vacio confirmado viaja marcado hasta la app.
+      borradoConfirmado: (catalogo.fichas || []).length === 0,
       fichas: sinRevFichas(catalogo.fichas || []),
     };
     const meta = {
       hash: catalogo.hash,
       cantidad: copia.cantidad,
       actualizado: copia.actualizado,
+      borradoConfirmado: copia.cantidad === 0,
       archivo: "catalogo.json.gz",
     };
     const gz = await gzipTexto(JSON.stringify(copia));
@@ -1675,6 +1678,8 @@ async function publicarFinalizar(body: any): Promise<Response> {
     completo: true,
     hash: meta.hash,
     cantidad: fichas.length,
+    borradoConfirmado: fichas.length === 0 &&
+      meta.borradoConfirmado === true,
     fichas,
   };
   // Lo publicado manda: no pisar el grande con uno mucho menor.
@@ -2863,7 +2868,7 @@ Deno.serve(async (req: Request) => {
     try {
       if (cuerpo.accion === "publicar-estado") {
         return json({
-          ok: true, version: 64, publicarPorPartes: true,
+          ok: true, version: 65, publicarPorPartes: true,
           correccionesSinEsperar: true,
           memoriaMetadatos: true, panelServidor: true,
           claveTmdbServidor: true, borradoListaServidor: true,
