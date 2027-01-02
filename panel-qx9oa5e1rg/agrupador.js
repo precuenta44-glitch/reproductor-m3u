@@ -2344,6 +2344,8 @@
       // v48: fondos separados escogidos a mano. Solo salen si
       // Erick los escogió; si no, la app usa el fondo de siempre.
       // El logo con nombre no se toca: va encima igual.
+      // Portada TV: solo la usa la app de televisor.
+      portadaTv: f.portadaTv || '',
       fondoDestacada: f._fondoDestacadaManual
         ? (f.fondoDestacada || '') : '',
       fondoDestacadaManual: !!f._fondoDestacadaManual &&
@@ -4192,6 +4194,9 @@
       _tipoExplicito: !!f._tipoExplicito,
       _portadaManual: !!(f._portadaManual || f.portadaManual),
       _fondoManual: !!f._fondoManual,
+      // Portada solo para TV: campo aparte, no se cruza
+      // con la portada del celular.
+      portadaTv: sanitizarUrl(f.portadaTv || f.portada_tv),
       fondoDestacada: sanitizarUrl(f.fondoDestacada),
       _fondoDestacadaManual: !!(f._fondoDestacadaManual ||
         f.fondoDestacadaManual),

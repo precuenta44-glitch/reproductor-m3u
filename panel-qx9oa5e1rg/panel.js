@@ -1260,6 +1260,9 @@
     $('editor-tipo').value = ficha.tipo;
     $('editor-categoria').value = ficha.categoria || '';
     $('editor-portada').value = ficha.portada || '';
+    // Portada TV aparte: solo la lee la app de televisor;
+    // la portada del celular no se cruza con esta.
+    $('editor-portada-tv').value = ficha.portadaTv || '';
     $('editor-fondo-destacada').value =
       ficha._fondoDestacadaManual ? (ficha.fondoDestacada || '') : '';
     $('editor-fondo-detalle').value =
@@ -1439,12 +1442,14 @@
     }
     var tipoNuevo = $('editor-tipo').value;
     var portadaNueva = $('editor-portada').value.trim();
+    var portadaTvNueva = $('editor-portada-tv').value.trim();
     var fondoDestacadaNuevo =
       $('editor-fondo-destacada').value.trim();
     var fondoDetalleNuevo = $('editor-fondo-detalle').value.trim();
     var logoNuevo = $('editor-logo').value.trim();
     var camposUrl = [
       [portadaNueva, 'portada'],
+      [portadaTvNueva, 'portada TV'],
       [fondoDestacadaNuevo, 'fondo de la destacada'],
       [fondoDetalleNuevo, 'fondo de Más información'],
       [logoNuevo, 'logo']
@@ -1538,6 +1543,20 @@
               otra.tmdb_id === ficha.tmdb_id) {
             otra.portada = portadaNueva;
             otra._portadaManual = true;
+          }
+        });
+      }
+    }
+    // Portada TV: se guarda aparte y se sincroniza a las
+    // duplicadas (mismo tipo+tmdb_id), igual que la portada.
+    // No toca ficha.portada: celular y TV no se cruzan.
+    if (portadaTvNueva !== (ficha.portadaTv || '')) {
+      ficha.portadaTv = portadaTvNueva;
+      if (ficha.tmdb_id) {
+        estado.fichas.forEach(function (otra) {
+          if (otra !== ficha && otra.tipo === ficha.tipo &&
+              otra.tmdb_id === ficha.tmdb_id) {
+            otra.portadaTv = portadaTvNueva;
           }
         });
       }
