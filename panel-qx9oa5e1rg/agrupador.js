@@ -3308,7 +3308,11 @@
     var yaPublicado = Math.max(
       Number(o.cantidadUltimoPublicado) || 0,
       Number(o.cantidadPublicadaActual) || 0);
-    if (!o.borradoConfirmado && yaPublicado >= 100 &&
+    // v66 anti-resurrección: si lo publicado es el catálogo
+    // viejo de un dispositivo y este panel ya trajo el actual
+    // del servidor, republicar el actual (menor) restaura.
+    if (!o.borradoConfirmado && !o.restaurarActual &&
+        yaPublicado >= 100 &&
         o.cantidadPublicar < yaPublicado * 0.5) {
       return { puede: false, motivo: 'menor-que-publicado',
                yaPublicado: yaPublicado };

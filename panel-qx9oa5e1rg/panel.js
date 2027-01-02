@@ -4502,6 +4502,19 @@
     opciones = (opciones && typeof opciones === 'object' && !opciones.type)
       ? opciones : {};
     if (publicando) return Promise.resolve(false);
+    // v66 anti-resurrección: con conflicto entre dispositivos
+    // no se publica nada hasta elegir en 5 · Guardado. Así un
+    // dispositivo con el estado viejo no resucita su catálogo.
+    if (panelServidor.conflicto && opciones.automatico &&
+        estado.fichas.length >
+          (Number(panelServidor.conflicto.cantidad) || 0) * 1.5 &&
+        estado.fichas.length -
+          (Number(panelServidor.conflicto.cantidad) || 0) > 500) {
+      aviso('aviso-publicar',
+        'Hay cambios en dos dispositivos: elige cuál queda ' +
+        'en 5 · Guardado antes de publicar.', 'error');
+      return Promise.resolve(false);
+    }
     return leerEstadoAutomaticoServidor(true).then(function () {
       if (servidorCompletandoSolo()) {
         ultimaPublicacionOmitidaServidor = true;
@@ -4867,6 +4880,13 @@
           cantidadPublicar: catalogo.fichas.length,
           cantidadPublicadaActual: cantidadViva,
           borradoConfirmado: !!opciones.borradoConfirmado,
+          // v66: este panel ya trajo el actual del servidor
+          // (listo, sin conflicto) y lo publicado es muchísimo
+          // más grande = catálogo viejo resucitado: restaurar.
+          restaurarActual: panelServidor.listo &&
+            !panelServidor.conflicto &&
+            cantidadViva > catalogo.fichas.length * 1.5 &&
+            cantidadViva - catalogo.fichas.length > 500,
           catalogoCambio: cambioMientrasPublica()
         });
         if (!decisionViva.puede) {
