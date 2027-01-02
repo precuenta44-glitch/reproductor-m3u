@@ -6213,6 +6213,116 @@
     }
   });
 
+
+  /* v67: "Usando ahora" en tiempo real, SOLO en este panel.
+   * Se une al mismo canal de presencia que la app celular,
+   * pero NO se registra (no track): el panel no se cuenta.
+   * La app manda solo un id aleatorio, sin cuentas ni datos. */
+  var presenciaPanelWs = null;
+  var presenciaPanelRef = 0;
+  var presenciaPanelLatido = null;
+  var presenciaPanelReintento = null;
+  var presenciaPanelEspera = 5000;
+  var presenciaPanelClaves = {};
+  var presenciaPanelRefUnion = '';
+  function pintarPresenciaPanel() {
+    var el = $('presencia-panel');
+    if (!el) return;
+    var n = Object.keys(presenciaPanelClaves).length;
+    el.textContent = 'Usando ahora: ' + n
+      + (n === 1 ? ' persona' : ' personas');
+  }
+  function enviarPresenciaPanel(topic, event, payload, ref) {
+    try {
+      if (presenciaPanelWs && presenciaPanelWs.readyState === 1) {
+        presenciaPanelWs.send(JSON.stringify(
+          { topic: topic, event: event, payload: payload || {},
+            ref: ref || null }));
+      }
+    } catch (e) { /* se reintenta solo */ }
+  }
+  function conectarPresenciaPanel() {
+    if (presenciaPanelWs || document.hidden) return;
+    var datos = datosSupabase();
+    var valida = A.validarConexionSupabase(datos.url, datos.anon);
+    if (!valida.ok) return;
+    try {
+      var base = valida.url.replace(/^https:/, 'wss:')
+        .replace(/\/+$/, '');
+      var ws = new WebSocket(base
+        + '/realtime/v1/websocket?apikey='
+        + encodeURIComponent(datos.anon) + '&vsn=1.0.0');
+      presenciaPanelWs = ws;
+      ws.onopen = function () {
+        presenciaPanelEspera = 5000;
+        enviarPresenciaPanel('realtime:razer-max-usando-ahora',
+          'phx_join', {
+            config: { broadcast: { self: false },
+              presence: { key: 'panel-observador' },
+              private: false },
+            access_token: datos.anon
+          }, presenciaPanelRefUnion = String(++presenciaPanelRef));
+        if (presenciaPanelLatido) {
+          clearInterval(presenciaPanelLatido);
+        }
+        presenciaPanelLatido = setInterval(function () {
+          enviarPresenciaPanel('phoenix', 'heartbeat', {},
+            String(++presenciaPanelRef));
+        }, 30000);
+        if (presenciaPanelLatido.unref) {
+          presenciaPanelLatido.unref();
+        }
+      };
+      ws.onmessage = function (ev) {
+        try {
+          var m = JSON.parse(ev.data);
+          if (m.event === 'phx_reply'
+              && m.ref === presenciaPanelRefUnion) {
+            pintarPresenciaPanel();
+          } else if (m.event === 'presence_state') {
+            presenciaPanelClaves = {};
+            Object.keys(m.payload || {}).forEach(function (k) {
+              presenciaPanelClaves[k] = true;
+            });
+            pintarPresenciaPanel();
+          } else if (m.event === 'presence_diff') {
+            var joins = (m.payload && m.payload.joins) || {};
+            var leaves = (m.payload && m.payload.leaves) || {};
+            Object.keys(joins).forEach(function (k) {
+              presenciaPanelClaves[k] = true;
+            });
+            Object.keys(leaves).forEach(function (k) {
+              delete presenciaPanelClaves[k];
+            });
+            pintarPresenciaPanel();
+          }
+        } catch (e) { /* mensaje ajeno: se ignora */ }
+      };
+      ws.onerror = function () {
+        try { ws.close(); } catch (e) { /* nada */ }
+      };
+      ws.onclose = function () {
+        if (presenciaPanelWs === ws) presenciaPanelWs = null;
+        if (presenciaPanelLatido) {
+          clearInterval(presenciaPanelLatido);
+        }
+        presenciaPanelLatido = null;
+        if (document.hidden) return;
+        var espera = presenciaPanelEspera + Math.random() * 3000;
+        presenciaPanelEspera = Math.min(
+          presenciaPanelEspera * 2, 60000);
+        presenciaPanelReintento = setTimeout(
+          conectarPresenciaPanel, espera);
+        if (presenciaPanelReintento.unref) {
+          presenciaPanelReintento.unref();
+        }
+      };
+    } catch (e) { presenciaPanelWs = null; }
+  }
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) conectarPresenciaPanel();
+  });
+
   /* ---------------- Inicio ---------------- */
 
   function iniciar() {
@@ -6232,6 +6342,7 @@
     $('supabase-anon').value = localStorage.getItem(CLAVES.supabaseAnon)
       || configPanel.supabaseAnonKey || '';
     pintarEstadoClave();
+    conectarPresenciaPanel();
     revisarClaveTmdbServidor();
     pintarInterruptorAuto();
     var vigilanciaServidor = setInterval(function () {

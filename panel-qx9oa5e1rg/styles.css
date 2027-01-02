@@ -957,3 +957,7 @@ details.opcional{border-radius:16px}
 .barra-fija .dato strong{display:block;margin:0}
 .barra-fija .dato small{display:block}
 .guia-pasos strong{color:#fff}
+
+/* v67: contador en tiempo real, solo panel privado */
+.presencia-panel{margin:12px 2px 0;font-weight:800;color:var(--verde-2)}
+.presencia-panel::before{content:'';display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--verde-2);margin-right:8px;box-shadow:0 0 0 4px rgba(0,255,120,.14)}
