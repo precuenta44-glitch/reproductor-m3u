@@ -1050,11 +1050,40 @@ async function leerMetaPublicado(): Promise<any> {
     .catch(() => null);
   const meta = filas && filas[0] && filas[0].datos;
   if (meta && meta.tipo === "meta-publicado" && meta.hash) {
-    return {
+    const metaOk = {
       hash: String(meta.hash),
       cantidad: Number(meta.cantidad) || 0,
       actualizado: String(meta.actualizado || ""),
     };
+    // v66 (Erick subio LISTA OFICIAL 1, panel publicado 100%
+    // y la app seguia vacia): si id=1 se escribio pero la meta
+    // id=9/estado quedaron en el vacio anterior, el automatico
+    // creia que seguia el vacio y la copia CDN nunca subia la
+    // lista nueva. La fila id=1 trae su fecha en columna
+    // (barata, sin leer el JSON): si es mas nueva que la meta,
+    // se lee lo publicado una vez y la meta se cura sola.
+    try {
+      const filaId1 = await rest(
+        "catalogo?id=eq.1&select=actualizado").catch(() => null);
+      const tId1 = Date.parse(
+        (filaId1 && filaId1[0] && filaId1[0].actualizado) || "") || 0;
+      const tMeta = Date.parse(metaOk.actualizado || "") || 0;
+      if (tId1 > tMeta + 60000) {
+        const completo = await rest(
+          "catalogo?id=eq.1&select=datos").catch(() => null);
+        const datos = completo && completo[0] && completo[0].datos;
+        if (datos && datos.hash && datos.hash !== metaOk.hash) {
+          await guardarMetaPublicado(datos);
+          return {
+            hash: String(datos.hash),
+            cantidad: Number(datos.cantidad) ||
+              (Array.isArray(datos.fichas) ? datos.fichas.length : 0),
+            actualizado: String(datos.actualizado || ""),
+          };
+        }
+      }
+    } catch (_e) { /* meta de siempre */ }
+    return metaOk;
   }
   // Siembra única (catálogo publicado antes de v64).
   const ligero = await rest(
@@ -1633,6 +1662,17 @@ async function publicarFinalizar(body: any): Promise<Response> {
   const viejoLigero = await leerMetaPublicado().catch(() => null);
   if (viejoLigero && viejoLigero.hash === meta.hash &&
       Number(viejoLigero.cantidad) === Number(meta.cantidad)) {
+    // v66: ya publicado no significa CDN/estado al dia; si el
+    // finalizar anterior murio tras escribir id=1, este
+    // reintento deja la marca para que el cron suba la copia.
+    await guardarEstado({
+      pendiente: true,
+      en_curso: null,
+      mensaje: "Listo: todo completado y publicado solo, sin " +
+        "el panel. · memoria-publicar:1 · cdn-atrasado" +
+        " · cdn-reintentar-despues:" + Date.now() +
+        MARCAS_ESTADO,
+    }).catch(() => {});
     return json({
       ok: true, hash: meta.hash, cantidad: Number(meta.cantidad),
       delta: false, yaPublicado: true,
@@ -2868,7 +2908,7 @@ Deno.serve(async (req: Request) => {
     try {
       if (cuerpo.accion === "publicar-estado") {
         return json({
-          ok: true, version: 65, publicarPorPartes: true,
+          ok: true, version: 66, publicarPorPartes: true,
           correccionesSinEsperar: true,
           memoriaMetadatos: true, panelServidor: true,
           claveTmdbServidor: true, borradoListaServidor: true,
