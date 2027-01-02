@@ -1753,6 +1753,14 @@ async function publicarFinalizar(body: any): Promise<Response> {
   // por memoria-publicar. El delta viejo se borra (la app baja
   // el completo del CDN si no calza, sin romperse).
   const faltan = fichas.filter(pendiente).length;
+  // v67 error 3: capTanda solo existe en el cron; aqui se
+  // conserva la marca tanda-actual del estado guardado (igual
+  // que correccionAplicar). Antes esto saltaba ReferenceError
+  // despues de escribir id=1 y publicar terminaba en 500 sin
+  // guardar las marcas ni borrar partes/delta.
+  const estadosPrev = await rest(
+    "completado_estado?id=eq.1&select=*").catch(() => null);
+  const estPrev = (estadosPrev && estadosPrev[0]) || {};
   await guardarEstado({
     pendiente: faltan > 0,
     faltan,
@@ -1767,7 +1775,8 @@ async function publicarFinalizar(body: any): Promise<Response> {
       : "Listo: todo completado y publicado solo, sin el panel.") +
       " · memoria-publicar:1 · cdn-atrasado" +
       " · cdn-reintentar-despues:" + Date.now() +
-      marcaTanda(capTanda) + MARCAS_ESTADO,
+      marcaTanda(marcadorEstado(estPrev.mensaje, "tanda-actual")) +
+      MARCAS_ESTADO,
   }).catch(() => {});
   await Promise.all([
     rest("catalogo?id=in.(" + ids.join(",") + ")",
@@ -2908,7 +2917,7 @@ Deno.serve(async (req: Request) => {
     try {
       if (cuerpo.accion === "publicar-estado") {
         return json({
-          ok: true, version: 66, publicarPorPartes: true,
+          ok: true, version: 67, publicarPorPartes: true,
           correccionesSinEsperar: true,
           memoriaMetadatos: true, panelServidor: true,
           claveTmdbServidor: true, borradoListaServidor: true,
