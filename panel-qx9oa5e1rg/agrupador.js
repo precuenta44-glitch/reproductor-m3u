@@ -4964,7 +4964,19 @@
     }
     var revisionServidor = Number(servidor.revision) || 0;
     var revisionLocal = Number(local.revision) || 0;
-    if (!cantidadLocal) return { accion: 'descargar', motivo: 'dispositivo-nuevo' };
+    if (!cantidadLocal) {
+      // v63: vacío NO siempre es dispositivo nuevo. Si Erick
+      // borró listas/catálogo y el guardado/publicación falló
+      // (p. ej. Supabase cortó la conexión), este vacío manda:
+      // se sube, nunca se descarga lo viejo encima (eso hacía
+      // reaparecer las 4 listas tras borrar todo).
+      var borradoLocal = !!local.borradoPendiente || !!local.sucio ||
+        (revisionLocal > 0 && local.hash && local.hashBase &&
+         local.hash !== local.hashBase);
+      return borradoLocal
+        ? { accion: 'subir', motivo: 'borrado-pendiente' }
+        : { accion: 'descargar', motivo: 'dispositivo-nuevo' };
+    }
     if (local.hash && servidor.hash && local.hash === servidor.hash) {
       return { accion: 'igual', motivo: 'mismo-estado' };
     }

@@ -3658,23 +3658,76 @@
   // portadas/logos/tráilers NUNCA se borra: si el título
   // vuelve en cualquier lista, reaparece heredando todo.
   var borradoPendienteEn = 0;
+  // v63: el borrado pendiente guarda la FOTO esperada (cuántas
+  // fichas/listas quedaron tras borrar). Antes era solo «1»:
+  // si la sincronización resucitaba el catálogo viejo, el
+  // reintento publicaba ese catálogo completo como si fuera el
+  // borrado. Ahora, si lo local ya no calza con la foto, no se
+  // publica nada como borrado.
+  function fotoBorradoActual() {
+    return {
+      cantidad: estado.fichas.length,
+      listas: estado.listas.map(function (l) { return l.id; })
+    };
+  }
+  function borradoPendienteFoto() {
+    try {
+      var crudo = localStorage.getItem(CLAVES.borradoPendiente);
+      if (!crudo) return null;
+      if (crudo === '1') return { legado: true };
+      var foto = JSON.parse(crudo);
+      return foto && Array.isArray(foto.listas) ? foto : null;
+    } catch (e) { return null; }
+  }
   function borradoPendiente() {
-    try { return localStorage.getItem(CLAVES.borradoPendiente) === '1'; }
-    catch (e) { return false; }
+    return !!borradoPendienteFoto();
+  }
+  function borradoPendienteVigente() {
+    var foto = borradoPendienteFoto();
+    if (!foto) return false;
+    if (foto.legado) {
+      // Marca vieja sin foto: solo vale si de verdad quedó
+      // vacío. Si el catálogo volvió, es una marca vencida y
+      // se limpia sin publicar el catálogo viejo.
+      if (!estado.fichas.length && !estado.listas.length) return true;
+      marcarBorradoPendiente(false);
+      return false;
+    }
+    var actual = fotoBorradoActual();
+    return actual.cantidad === foto.cantidad &&
+      actual.listas.length === foto.listas.length &&
+      actual.listas.every(function (id, i) {
+        return id === foto.listas[i];
+      });
   }
   function marcarBorradoPendiente(pendiente) {
     try {
-      if (pendiente) localStorage.setItem(CLAVES.borradoPendiente, '1');
-      else localStorage.removeItem(CLAVES.borradoPendiente);
+      if (pendiente) {
+        localStorage.setItem(CLAVES.borradoPendiente,
+          JSON.stringify(fotoBorradoActual()));
+      } else localStorage.removeItem(CLAVES.borradoPendiente);
     } catch (e) { /* sigue en memoria de la sesión */ }
   }
   function publicarBorradoLista(mensaje) {
-    marcarBorradoPendiente(true);
+    if (!borradoPendienteVigente()) marcarBorradoPendiente(true);
     borradoPendienteEn = Date.now();
     aviso('aviso-listas', mensaje +
       ' Guardando en el servidor y ocultando en tu app…', 'info');
     return guardarEstado().then(function () {
+      // Primero el estado del panel en el servidor (listas ya
+      // borradas): si esto falla, la marca queda y la
+      // sincronización sube este vacío, no baja lo viejo.
+      return sincronizarPanelServidor(false);
+    }).then(function () {
+      if (!borradoPendienteVigente()) return false;
       return publicarSupabase({ borradoConfirmado: true });
+    }).then(function (publicado) {
+      if (!publicado) return false;
+      return sincronizarPanelServidor(false).then(function (syncOk) {
+        // Solo se limpia la marca si el servidor quedó con el
+        // estado borrado Y la app ya publicó el borrado.
+        return !!syncOk && borradoPendienteVigente();
+      });
     }).then(function (ok) {
       if (ok) marcarBorradoPendiente(false);
       aviso('aviso-listas', ok
@@ -4544,33 +4597,25 @@
     function errorCambio() {
       return crearErrorServicio('cambio', 'Supabase');
     }
-    // Lee SOLO hash/cantidad/fecha de lo publicado (cuota: antes
-    // bajaba el catálogo completo antes de subir y otra vez para
-    // verificar: ~20 MB de bajada por publicación).
-    function leerPublicadoLigero() {
-      var select = encodeURIComponent(
-        'actualizado,hash:datos->>hash,cantidad:datos->cantidad,' +
-        'datosActualizado:datos->>actualizado');
-      return fetchConTimeout(
-        datos.url + '/rest/v1/catalogo?id=eq.1&select=' + select,
-        { headers: {
-            'apikey': datos.anon,
-            'Authorization': 'Bearer ' + datos.anon
-        } }, 30000, 'Supabase'
-      ).then(function (respuesta) {
-        if (!respuesta.ok) {
-          throw crearErrorServicio(
-            respuesta.status >= 500 ? 'servidor'
-              : (respuesta.status === 401 || respuesta.status === 403)
-                ? 'sin-permiso' : 'lectura',
-            'Supabase', respuesta.status);
+    // v63: hash/cantidad/fecha vienen de la meta chica que la
+    // función guarda aparte (id=9). Antes se extraían del JSON
+    // gigante id=1 y Supabase cortaba por
+    // statement timeout (500) antes de subir: publicar quedaba
+    // detenido en 2% aunque la conexión estuviera bien.
+    function leerPublicadoLigero(token) {
+      return pedirFuncionPublicar(datos, token, JSON.stringify({
+        accion: 'publicar-estado'
+      })).then(function (estadoFn) {
+        if (!estadoFn || !estadoFn.publicarPorPartes ||
+            (opciones.borradoConfirmado &&
+             !estadoFn.borradoListaServidor)) {
+          throw crearErrorServicio('funcion-vieja', 'Supabase');
         }
-        return respuesta.json().catch(function () {
-          throw crearErrorServicio(
-            'respuesta-invalida', 'Supabase', respuesta.status);
-        });
-      }).then(function (filas) {
-        return (filas && filas[0]) || null;
+        // Backend anterior sin meta: no se extrae del JSON
+        // gigante; se usa lo último publicado local y la
+        // respuesta del finalizador (hash ya comprobado).
+        return estadoFn.publicado === undefined
+          ? { sinMeta: true } : estadoFn.publicado;
       });
     }
 
@@ -4687,7 +4732,7 @@
         // listo, sin esperar la respuesta perdida.
         var yaConfirmado = false;
         var vigilante = setInterval(function () {
-          verificar().then(function () { yaConfirmado = true; })
+          verificar(token).then(function () { yaConfirmado = true; })
             .catch(function () { /* aun no: seguir esperando */ });
         }, 8000);
         function pararVigilante() { clearInterval(vigilante); }
@@ -4719,7 +4764,7 @@
           pararVigilante();
           // Si la respuesta se perdió pero sí publicó, la
           // verificación ligera lo confirma sin republicar.
-          return verificar().then(function () {
+          return verificar(token).then(function () {
             return { ok: true, hash: catalogo.hash, delta: false };
           }).catch(function () {
             // v36: 409 al armar se cura solo: se vuelven a subir
@@ -4754,37 +4799,22 @@
           });
         });
       }
-      // Primero confirmar que la función ya es v37: si es la
-      // vieja, no se intenta la subida grande que daba 500.
-      return pedirFuncionPublicar(datos, token, JSON.stringify({
-        accion: 'publicar-estado'
-      })).catch(function (error) {
-        if (error.codigo === 'sin-permiso' &&
-            (sesionSupabase() ||
-             String(error.detalle || '').indexOf('solo-erick') !== -1)) {
-          throw error;
-        }
-        throw crearErrorServicio('funcion-vieja', 'Supabase',
-          error.estado);
-      }).then(function (estadoFn) {
-        if (!estadoFn || !estadoFn.publicarPorPartes ||
-            (opciones.borradoConfirmado &&
-             !estadoFn.borradoListaServidor)) {
-          throw crearErrorServicio('funcion-vieja', 'Supabase');
-        }
-        return subirPartesEnParalelo(
-          partesPublicar.map(function (_parte, i) { return i; }));
-      }).then(function () {
+      // La función ya se confirmó en leerPublicadoLigero
+      // (publicar-estado con meta chica) antes de subir.
+      return subirPartesEnParalelo(
+        partesPublicar.map(function (_parte, i) { return i; })
+      ).then(function () {
         if (cambioMientrasPublica()) throw errorCambio();
         return finalizar(0);
       });
     }
 
-    function verificar() {
+    function verificar(token) {
       // Verificación ligera: hash + cantidad + fecha guardados.
       // El hash se calcula sobre todas las fichas, así que si
       // coincide, el catálogo quedó completo sin bajarlo entero.
-      return leerPublicadoLigero().then(function (fila) {
+      return leerPublicadoLigero(token).then(function (fila) {
+        if (fila && fila.sinMeta) return true;
         var cantidadLeida = fila ? Number(fila.cantidad) : NaN;
         if (!fila || fila.hash !== catalogo.hash ||
             cantidadLeida !== catalogo.fichas.length ||
@@ -4802,23 +4832,10 @@
       tokenPublicado = token;
       // Antes de subir: lo publicado en vivo manda. Si este
       // catálogo es mucho más chico, no se pisa el grande.
-      return leerPublicadoLigero().then(function (fila) {
+      return leerPublicadoLigero(token).then(function (fila) {
         hashVivo = (fila && fila.hash) || '';
-        if (fila && fila.cantidad == null) {
-          // Catálogo viejo sin cantidad arriba: una sola lectura
-          // completa para no pisar el grande con uno chico. La
-          // publicación de ahora ya deja la cantidad puesta.
-          return fetchConTimeout(datos.url +
-            '/rest/v1/catalogo?id=eq.1&select=' +
-            encodeURIComponent('fichas:datos->fichas'),
-            { headers: { 'apikey': datos.anon,
-                'Authorization': 'Bearer ' + datos.anon } },
-            60000, 'Supabase').then(function (r) {
-              return r.ok ? r.json() : [];
-            }).then(function (filas) {
-              var f = filas && filas[0] && filas[0].fichas;
-              return Array.isArray(f) ? f.length : 0;
-            }).catch(function () { return 0; });
+        if (fila && fila.sinMeta) {
+          return ultimo ? (Number(ultimo.cantidad) || 0) : 0;
         }
         return fila ? (Number(fila.cantidad) || 0) : 0;
       }).then(function (cantidadViva) {
@@ -4849,7 +4866,7 @@
       // repite ese trabajo ni se clonan las 14.599 fichas a
       // IndexedDB otra vez (eso daba lag al terminar).
       if (resultado && resultado.delta) return true;
-      return verificar().then(function () {
+      return verificar(tokenPublicado).then(function () {
         return publicarDeltaCatalogo(
           datos, tokenPublicado, catalogo, hashVivo);
       });
@@ -5430,7 +5447,9 @@
             hashBase: panelServidor.hashBase,
             hashPublicadoBase: ultimo && ultimo.hash || '',
             listasGenericas:
-              A.listasGenericasServidor(estado.listas)
+              A.listasGenericasServidor(estado.listas),
+            borradoPendiente: borradoPendienteVigente(),
+            sucio: panelServidor.sucio
           }, servidor, r.publicado || null);
           if (decision.accion === 'descargar' && servidor) {
             pintarEstadoPanelServidor(
@@ -5692,16 +5711,13 @@
     if (!valida.ok) return Promise.resolve(false);
     var ultimo = ultimoPublicado();
     var cambiosLocales = hayCambiosSinPublicar();
-    var select = encodeURIComponent(
-      'hash:datos->>hash,cantidad:datos->cantidad');
-    return fetchConTimeout(valida.url +
-      '/rest/v1/catalogo?id=eq.1&select=' + select,
-      { headers: cabecerasSupabase(datos) }, 30000, 'Supabase'
-    ).then(function (r) {
-      if (!r.ok) throw new Error('lectura');
-      return r.json();
-    }).then(function (filas) {
-      var fila = filas && filas[0];
+    datos.url = valida.url;
+    // v63: meta chica vía función (extraer el hash del JSON
+    // gigante id=1 daba statement timeout 500).
+    return tokenPanelServidor(datos).then(function (token) {
+      return obtenerMetaPanelServidor(datos, token);
+    }).then(function (r) {
+      var fila = r && r.publicado;
       // Sin cambio de hash no se baja nada (cuota).
       if (!fila || !fila.hash || (ultimo && ultimo.hash === fila.hash)) {
         return false;
@@ -6092,7 +6108,7 @@
     $('btn-importar-catalogo').addEventListener('click', importarCatalogo);
     $('btn-guardar-supabase').addEventListener('click', guardarDatosSupabase);
     $('btn-publicar').addEventListener('click', function () {
-      publicarSupabase(borradoPendiente()
+      publicarSupabase(borradoPendienteVigente()
         ? { borradoConfirmado: true } : {});
     });
     $('btn-copiar-datos').addEventListener('click', function () {
@@ -6180,7 +6196,7 @@
       leerEstadoAutomaticoServidor(true).then(function () {
         if (!servidorCompletandoSolo() &&
             !secuenciaEnCurso && !trabajoTmdb && !publicando &&
-            !importando && borradoPendiente() &&
+            !importando && borradoPendienteVigente() &&
             Date.now() - borradoPendienteEn > 60000) {
           borradoPendienteEn = Date.now();
           publicarBorradoLista('Borrado pendiente.');
