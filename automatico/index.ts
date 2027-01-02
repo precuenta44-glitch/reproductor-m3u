@@ -1131,6 +1131,27 @@ async function leerHashPublicado(): Promise<string> {
   const meta = await leerMetaPublicado().catch(() => null);
   return (meta && meta.hash) || "";
 }
+// v69 anti-resurrección (2027-01-02): un dispositivo con el
+// estado viejo republicó el catálogo anterior (19.639) sobre
+// el actual (4.580, LISTA OFICIAL 1) y el automático empezó a
+// completar/promover el viejo (faltan 19.639, pasada rev=6).
+// El panel guardado en servidor (id=5) manda: si lo publicado
+// es muchísimo más grande que el panel actual, es un catálogo
+// resucitado de un dispositivo viejo y NO se completa, no se
+// promueve y no se sube al CDN. Se alinea el estado y se
+// espera que Erick republice el actual desde el panel (esa
+// republicación menor sí se permite: restaura el actual).
+function esCatalogoResucitado(cantidadPublicada: number,
+    panel: any): boolean {
+  const cantPanel = panel ? Number(panel.cantidad) || 0 : 0;
+  return cantPanel > 0 && cantidadPublicada > cantPanel * 1.5 &&
+    cantidadPublicada - cantPanel > 500;
+}
+function calzaConPanelActual(cantidad: number, panel: any): boolean {
+  const cantPanel = panel ? Number(panel.cantidad) || 0 : 0;
+  return cantPanel > 0 && cantidad >= cantPanel * 0.5 &&
+    cantidad <= cantPanel * 1.5;
+}
 
 // ---------- v37: memoria permanente de metadatos ----------
 // Portada/fondo/logo/tráiler/tmdb_id ya completados viven
@@ -1775,7 +1796,23 @@ async function publicarFinalizar(body: any): Promise<Response> {
     ? { hash: viejoLigero.hash } : null;
   const cantidadVieja = viejoLigero
     ? Number(viejoLigero.cantidad) || 0 : 0;
-  if (meta.borradoConfirmado !== true && cantidadVieja >= 100 &&
+  // v69: el panel guardado en servidor manda. Un dispositivo
+  // viejo no puede resucitar un catálogo muchísimo más grande
+  // que el panel actual; y republicar el actual (menor) sí se
+  // permite cuando lo publicado es el resucitado.
+  const panelActual = await leerPanelServidor().catch(() => null);
+  if (esCatalogoResucitado(fichas.length, panelActual) &&
+      !calzaConPanelActual(fichas.length, panelActual)) {
+    return json({
+      error: "catalogo viejo de otro dispositivo",
+      codigo: "catalogo-viejo-dispositivo",
+      cantidadPanel: Number(panelActual.cantidad) || 0,
+    }, 409);
+  }
+  const restauraActual = esCatalogoResucitado(cantidadVieja,
+      panelActual) && calzaConPanelActual(fichas.length, panelActual);
+  if (meta.borradoConfirmado !== true && !restauraActual &&
+      cantidadVieja >= 100 &&
       fichas.length < cantidadVieja * 0.5) {
     return json({ error: "catalogo menor que el publicado", codigo: "menor-que-publicado", cantidadVieja }, 409);
   }
@@ -2967,7 +3004,7 @@ Deno.serve(async (req: Request) => {
     try {
       if (cuerpo.accion === "publicar-estado") {
         return json({
-          ok: true, version: 68, publicarPorPartes: true,
+          ok: true, version: 69, publicarPorPartes: true,
           correccionesSinEsperar: true,
           memoriaMetadatos: true, panelServidor: true,
           claveTmdbServidor: true, borradoListaServidor: true,
@@ -3041,6 +3078,51 @@ Deno.serve(async (req: Request) => {
       mensaje: "Todavía no hay catálogo publicado." + MARCAS_ESTADO,
     }).catch(() => {});
     return json({ sinCatalogo: true });
+  }
+  // v69 anti-resurrección: si lo publicado es el catálogo
+  // viejo de un dispositivo (muchísimo más grande que el
+  // panel actual guardado), no se completa, no se promueve y
+  // no se sube al CDN. Se alinea el estado a lo actual, se
+  // limpia el borrador/checkpoint del viejo y se espera la
+  // republicación del actual desde el panel. Listas y
+  // memoria permanente no se tocan.
+  const panelActualCron = await leerPanelServidor().catch(() => null);
+  if (esCatalogoResucitado(Number(publicado.cantidad) || 0,
+      panelActualCron)) {
+    const cantPanel = Number(panelActualCron.cantidad) || 0;
+    for (const idBorrador of [2, ID_CHECKPOINT]) {
+      const filasB = await rest(
+        "catalogo?id=eq." + idBorrador + "&select=datos")
+        .catch(() => null);
+      const borrB = filasB && filasB[0] && filasB[0].datos;
+      if (borrB && borrB.baseHash === publicado.hash) {
+        await rest("catalogo?id=eq." + idBorrador,
+          { method: "DELETE" }).catch(() => {});
+      }
+    }
+    await guardarEstado({
+      // pendiente false: el panel debe poder republicar el
+      // actual ya; si quedara pendiente, el panel no publica
+      // encima y la restauración nunca sale.
+      pendiente: false,
+      faltan: cantPanel,
+      hechas: 0,
+      hechas_promovidas: 0,
+      hash_visto: null,
+      hash_funcion: null,
+      en_curso: null,
+      mensaje: "Un dispositivo viejo republicó el catálogo " +
+        "anterior (" + (Number(publicado.cantidad) || 0) +
+        " fichas): no lo completo ni lo promuevo. Tu catálogo " +
+        "actual es de " + cantPanel + " fichas: republica " +
+        "desde el panel (6 · Publicar) y sigo con ese." +
+        MARCAS_ESTADO,
+    }).catch(() => {});
+    return json({
+      resucitado: true,
+      cantidadPublicada: Number(publicado.cantidad) || 0,
+      cantidadPanel: cantPanel,
+    });
   }
   // v56: espejo CDN al día aunque haya trabajo pendiente.
   const cdnEstado = tandaMuerta ? null
