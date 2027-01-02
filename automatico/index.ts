@@ -282,10 +282,16 @@ function reclasificarSeriesFalsas(fichas: Ficha[]): Ficha[] {
   (cambiadas as any).quedan = quedan;
   return cambiadas;
 }
+function faltaPortadaTv(f: Ficha): boolean {
+  // v68: Portada TV horizontal sin letras, campo aparte del
+  // celular. Manual (puesta o quitada por Erick) no es falta.
+  return !f.portadaTv && !f._portadaTvManual && !f.portadaTvManual;
+}
 function faltaExtras(f: Ficha): boolean {
   return (!f.logo && !f._logoManual) ||
     (!f.trailer && !f._trailerManual) ||
-    (!f.fondoSinTexto && !f._fondoManual);
+    (!f.fondoSinTexto && !f._fondoManual) ||
+    faltaPortadaTv(f);
 }
 // v62 datos finos: una pasada rev=5 para lo que la rev=4 no
 // miraba (año/género faltantes con logo/tráiler/fondo ya
@@ -303,13 +309,14 @@ function pendiente(f: Ficha): boolean {
   if (!f) return false;
   const rev = Number(f.rev) || 0;
   if (sinPortadaVisible(f) && rev < 3) return true;
-  if (faltaDatos(f) && rev < 5) return true;
+  if (faltaDatos(f) && rev < 6) return true;
   if (f.rev) return false;
   return !f.tmdb_id ||
     (!esTmdb(f.portada) && !f._portadaManual) ||
     (!f.logo && !f._logoManual) ||
     (!f.fondoSinTexto && !f._fondoManual) ||
-    (!f.trailer && !f._trailerManual);
+    (!f.trailer && !f._trailerManual) ||
+    faltaPortadaTv(f);
 }
 // v54 atasco faltan 11: una ficha cuyo detalle TMDb siempre
 // falla (id borrado/inválido) nunca recibía rev y el cron la
@@ -331,7 +338,7 @@ function registrarErrorCompletar(f: Ficha, e: unknown): string {
     delete f._erroresCompletar;
     // v55: sella directo. v62: rev=5 (datos finos) para que
     // un error permanente no vuelva en cada tanda.
-    f.rev = 5;
+    f.rev = 6;
     return "sellada";
   }
   f._erroresCompletar = intentos;
@@ -341,7 +348,7 @@ function registrarErrorCompletar(f: Ficha, e: unknown): string {
 // (sin SQL nuevo). detenido-sin-bloquear = el panel puede
 // publicar igual; reintentar-despues = backoff del cron para no
 // reintentar cada 5 min un fallo que no se arregla solo.
-const MARCAS_ESTADO = " · búsqueda de extras v4 · datos finos v5 · series reales v52";
+const MARCAS_ESTADO = " · búsqueda de extras v4 · datos finos v5 · portada TV v6 · series reales v52";
 function marcadorEstado(mensaje: unknown, nombre: string): number {
   const m = String(mensaje || "").match(
     new RegExp(nombre + ":(\\d+)"));
@@ -377,9 +384,13 @@ function mensajeDetenido(texto: string, reintentarEnMs: number,
     Math.round(reintentarEnMs) + extra + MARCAS_ESTADO;
 }
 function revFinal(f: Ficha): number {
-  // v62: la búsqueda fina ya incluye portada/extras/año/género;
-  // al terminar sella rev=5, haya o no coincidencia (sin bucle).
-  return 5;
+  // v68: la pasada rev=6 incluye Portada TV sin letras;
+  // al terminar sella rev=6, haya o no coincidencia (sin bucle).
+  return 6;
+}
+function revCap(rev: unknown): number {
+  const r = Number(rev) || 0;
+  return r >= 6 ? 6 : r >= 5 ? 5 : r >= 4 ? 4 : r >= 3 ? 3 : r >= 2 ? 2 : r >= 1 ? 1 : 0;
 }
 
 function sinAcentos(t: string): string {
@@ -612,6 +623,12 @@ const GENEROS: Record<number, string> = {
 // Completa UNA ficha: solo rellena lo que falta, nunca pisa lo
 // que ya está bien. Al terminar marca rev=1 (búsqueda completa).
 async function completarFicha(f: Ficha): Promise<void> {
+  // v68: si el fondo ya es TMDb sin letras, esa misma imagen
+  // horizontal es la Portada TV: sin gastar otra búsqueda.
+  // El logo con nombre sigue aparte, en f.logo.
+  if (faltaPortadaTv(f) && f.fondoSinTexto && esTmdb(f.fondo)) {
+    f.portadaTv = f.fondo;
+  }
   const tipo = f.tipo === "serie" ? "serie" : "pelicula";
   const rutaTipo = tipo === "serie" ? "tv" : "movie";
   let tmdbId = f.tmdb_id || null;
@@ -646,10 +663,16 @@ async function completarFicha(f: Ficha): Promise<void> {
       f.sinopsis && f.anio &&
       Array.isArray(f.generos) && f.generos.length) {
     if ((!f.logo && !f._logoManual) ||
-        (!f.fondoSinTexto && !f._fondoManual)) {
+        (!f.fondoSinTexto && !f._fondoManual) ||
+        faltaPortadaTv(f)) {
       try {
         const imgs = await tmdb(rutaTipo + "/" + tmdbId + "/images", {});
         const fondo = elegirFondo(imgs, "");
+        // v68: solo fondo SIN letras (iso_639_1 null) va a
+        // Portada TV; con letras no se pone, queda vacío.
+        if (faltaPortadaTv(f) && fondo.fondo && fondo.fondoSinTexto) {
+          f.portadaTv = fondo.fondo;
+        }
         if (!f._fondoManual && fondo.fondo && fondo.fondoSinTexto &&
             !f.fondoSinTexto) {
           f.fondo = fondo.fondo;
@@ -708,7 +731,8 @@ async function completarFicha(f: Ficha): Promise<void> {
   // v51: /images solo si falta logo/fondo (si solo falta el
   // tráiler, esa respuesta grande no aporta nada).
   if ((!f.logo && !f._logoManual) ||
-      (!f.fondoSinTexto && !f._fondoManual)) {
+      (!f.fondoSinTexto && !f._fondoManual) ||
+      faltaPortadaTv(f)) {
     try {
       const imgs = await tmdb(rutaTipo + "/" + tmdbId + "/images", {});
       if (imgs && (imgs.logos || imgs.backdrops)) {
@@ -732,6 +756,9 @@ async function completarFicha(f: Ficha): Promise<void> {
   } else if (!f._fondoManual && fondo.fondo && !esTmdb(f.fondo)) {
     f.fondo = fondo.fondo;
     if (fondo.fondoSinTexto) f.fondoSinTexto = true;
+  }
+  if (faltaPortadaTv(f) && fondo.fondo && fondo.fondoSinTexto) {
+    f.portadaTv = fondo.fondo;
   }
   const logo = elegirLogo(detalle.images);
   if (logo && !f.logo && !f._logoManual) f.logo = logo;
@@ -1122,7 +1149,7 @@ const MARCAS_MEMORIA = ["_sinLogoTmdb", "_sinTrailerTmdb",
   "_tmdbCompletoRevisado"];
 const MANUALES_MEMORIA = ["_portadaManual", "_fondoManual",
   "_fondoDestacadaManual", "_fondoDetalleManual",
-  "_logoManual", "_trailerManual"];
+  "_logoManual", "_trailerManual", "_portadaTvManual"];
 type Memoria = { version: number; actualizado: string;
   entradas: Record<string, Ficha>; _guardadoEn?: string };
 
@@ -1171,12 +1198,14 @@ function entradaMemoria(f: Ficha, claveYa?: string): Ficha | null {
       e["_" + campo + "SinTexto"] = true;
     }
   }
+  if (f.portadaTv) e.portadaTv = f.portadaTv;
   if (f.logo) e.logo = f.logo;
   if (f.trailer) e.trailer = f.trailer;
   if (Array.isArray(f.generos) && f.generos.length) e.generos = f.generos;
   for (const k of MANUALES_MEMORIA) if (f[k]) e[k] = true;
   for (const k of MARCAS_MEMORIA) if (f[k]) e[k] = true;
-  if (Number(f.rev) >= 5) e.rev = 5;
+  if (Number(f.rev) >= 6) e.rev = 6;
+  else if (Number(f.rev) >= 5) e.rev = 5;
   else if (Number(f.rev) >= 4) e.rev = 4;
   else if (Number(f.rev) >= 3) e.rev = 3;
   else if (Number(f.rev) >= 2) e.rev = 2;
@@ -1184,7 +1213,7 @@ function entradaMemoria(f: Ficha, claveYa?: string): Ficha | null {
       (f._tmdbCompletoRevisado && f._busquedaAmpliaLogo &&
        f._busquedaAmpliaFondo)) e.rev = 1;
   const vale = e.tmdb_id || e.portada || e.fondo ||
-    e.fondoDestacada || e.fondoDetalle || e.logo ||
+    e.fondoDestacada || e.fondoDetalle || e.portadaTv || e.logo ||
     e.trailer || e.rev || MANUALES_MEMORIA.some((k) => e[k]);
   return vale ? e : null;
 }
@@ -1202,13 +1231,13 @@ function fusionarEntradaMemoria(vieja: Ficha | undefined,
     for (const k of ["tmdb_id", "portada", "_portadaM3u", "fondo",
         "_fondoM3u", "fondoSinTexto", "fondoDestacada",
         "_fondoDestacadaSinTexto", "fondoDetalle",
-        "_fondoDetalleSinTexto", "logo", "trailer", "generos"]) {
+        "_fondoDetalleSinTexto", "portadaTv", "logo", "trailer", "generos"]) {
       if (nueva[k]) limpia[k] = nueva[k];
     }
     for (const k of [...MANUALES_MEMORIA, ...MARCAS_MEMORIA]) {
       if (nueva[k]) limpia[k] = true;
     }
-    if (nueva.rev) limpia.rev = Number(nueva.rev) >= 5 ? 5 : (Number(nueva.rev) >= 4 ? 4 : (Number(nueva.rev) >= 3 ? 3 : (Number(nueva.rev) >= 2 ? 2 : 1)));
+    if (nueva.rev) limpia.rev = revCap(nueva.rev);
     return limpia;
   }
   const salida: Ficha = { ...vieja };
@@ -1265,6 +1294,15 @@ function fusionarEntradaMemoria(vieja: Ficha | undefined,
       salida[sinTexto] = !!nueva[sinTexto];
     }
   }
+  if (nueva._portadaTvManual && !nueva.portadaTv) {
+    delete salida.portadaTv;
+    salida._portadaTvManual = true;
+  } else if (nueva._portadaTvManual && nueva.portadaTv) {
+    salida.portadaTv = nueva.portadaTv;
+    salida._portadaTvManual = true;
+  } else if (!salida.portadaTv && nueva.portadaTv) {
+    salida.portadaTv = nueva.portadaTv;
+  }
   if (nueva._logoManual && !nueva.logo) {
     delete salida.logo;
     salida._logoManual = true;
@@ -1284,7 +1322,7 @@ function fusionarEntradaMemoria(vieja: Ficha | undefined,
   for (const k of [...MANUALES_MEMORIA, ...MARCAS_MEMORIA]) {
     if (nueva[k]) salida[k] = true;
   }
-  if (nueva.rev) salida.rev = Math.max(Number(salida.rev) || 0, Number(nueva.rev) >= 5 ? 5 : (Number(nueva.rev) >= 4 ? 4 : (Number(nueva.rev) >= 3 ? 3 : (Number(nueva.rev) >= 2 ? 2 : 1))));
+  if (nueva.rev) salida.rev = Math.max(Number(salida.rev) || 0, revCap(nueva.rev));
   return salida;
 }
 // Suma fichas a la memoria. NUNCA borra títulos que no vienen.
@@ -1349,7 +1387,7 @@ function aplicarMemoria(fichas: Ficha[], memoria: Memoria): Ficha[] {
     if (!e) continue;
     const antes = [f.tmdb_id, f.anio, f.portada, f.fondo,
       f.fondoDestacada, f.fondoDetalle, f.fondoSinTexto,
-      f.logo, f.trailer, f.rev];
+      f.logo, f.trailer, f.rev, f.portadaTv];
     if (!f.tmdb_id && e.tmdb_id) f.tmdb_id = e.tmdb_id;
     if (!f.anio && e.anio) f.anio = e.anio;
     if ((!Array.isArray(f.generos) || !f.generos.length) &&
@@ -1402,6 +1440,15 @@ function aplicarMemoria(fichas: Ficha[], memoria: Memoria): Ficha[] {
       }
       f.fondoSinTexto = true;
     }
+    if (e._portadaTvManual && !e.portadaTv && !f._portadaTvManual) {
+      delete f.portadaTv;
+      f._portadaTvManual = true;
+    } else if (e._portadaTvManual && e.portadaTv && !f._portadaTvManual) {
+      f.portadaTv = e.portadaTv;
+      f._portadaTvManual = true;
+    } else if (!f.portadaTv && e.portadaTv && !f._portadaTvManual) {
+      f.portadaTv = e.portadaTv;
+    }
     if (e._logoManual && !e.logo && !f._logoManual) {
       delete f.logo;
       f._logoManual = true;
@@ -1419,13 +1466,14 @@ function aplicarMemoria(fichas: Ficha[], memoria: Memoria): Ficha[] {
       f.trailer = e.trailer;
     }
     for (const k of MARCAS_MEMORIA) if (e[k] && !f[k]) f[k] = true;
-    if (e.rev) f.rev = Math.max(Number(f.rev) || 0, Number(e.rev) >= 5 ? 5 : (Number(e.rev) >= 4 ? 4 : (Number(e.rev) >= 3 ? 3 : (Number(e.rev) >= 2 ? 2 : 1))));
+    if (e.rev) f.rev = Math.max(Number(f.rev) || 0, revCap(e.rev));
     if (antes[0] !== f.tmdb_id || antes[1] !== f.anio ||
         antes[2] !== f.portada || antes[3] !== f.fondo ||
         antes[4] !== f.fondoDestacada ||
         antes[5] !== f.fondoDetalle ||
         antes[6] !== f.fondoSinTexto || antes[7] !== f.logo ||
-        antes[8] !== f.trailer || antes[9] !== f.rev) {
+        antes[8] !== f.trailer || antes[9] !== f.rev ||
+        antes[10] !== f.portadaTv) {
       cambiadas.push(f);
     }
   }
@@ -1817,6 +1865,7 @@ async function correccionAplicar(body: any): Promise<Response> {
     ["trailer", "_trailerManual"], ["sinopsis", "_sinopsisManual"],
     ["fondoDestacada", "_fondoDestacadaManual"],
     ["fondoDetalle", "_fondoDetalleManual"],
+    ["portadaTv", "_portadaTvManual"],
   ];
   for (let intento = 0; intento < 4; intento++) {
     const filas = await rest("catalogo?id=eq.1&select=datos");
@@ -1829,6 +1878,7 @@ async function correccionAplicar(body: any): Promise<Response> {
       if (f && f.id != null) porId.set(String(f.id), i);
     });
     for (const nueva of entrantes) {
+      if (nueva.portadaTvManual) nueva._portadaTvManual = true;
       const i = porId.get(String(nueva.id));
       if (i == null) {
         porId.set(String(nueva.id), publicado.fichas.length);
@@ -1860,7 +1910,7 @@ async function correccionAplicar(body: any): Promise<Response> {
               otra.tipo !== fusionada.tipo ||
               otra.tmdb_id !== fusionada.tmdb_id) continue;
           for (const campo of ["portada", "fondoDestacada",
-              "fondoDetalle"]) {
+              "fondoDetalle", "portadaTv"]) {
             const manual = "_" + campo + "Manual";
             if (nueva[manual]) {
               otra[campo] = nueva[campo] || "";
@@ -2917,7 +2967,7 @@ Deno.serve(async (req: Request) => {
     try {
       if (cuerpo.accion === "publicar-estado") {
         return json({
-          ok: true, version: 67, publicarPorPartes: true,
+          ok: true, version: 68, publicarPorPartes: true,
           correccionesSinEsperar: true,
           memoriaMetadatos: true, panelServidor: true,
           claveTmdbServidor: true, borradoListaServidor: true,
@@ -3326,6 +3376,29 @@ Deno.serve(async (req: Request) => {
     await Promise.all(Array.from(
       { length: Math.min(capTanda ? 4 : CONCURRENCIA, tanda.length) },
       () => hiloTmdb()));
+    // v68: duplicadas mismo tipo+tmdb_id heredan la Portada TV
+    // recién completada, sin pisar manual ni portada celular.
+    {
+      const porTmdbTv = new Map<string, Ficha>();
+      for (const f of tanda) {
+        if (f && f.tmdb_id && f.portadaTv) {
+          porTmdbTv.set((f.tipo === "serie" ? "serie" : "pelicula") +
+            "|" + f.tmdb_id, f);
+        }
+      }
+      if (porTmdbTv.size) {
+        for (const f of fichas) {
+          if (!f || !f.tmdb_id || !faltaPortadaTv(f)) continue;
+          const origen = porTmdbTv.get(
+            (f.tipo === "serie" ? "serie" : "pelicula") + "|" + f.tmdb_id);
+          if (origen && origen !== f) {
+            f.portadaTv = origen.portadaTv;
+            if (!faltaDatos(f)) f.rev = Math.max(Number(f.rev) || 0, 6);
+            anotarCambio(f);
+          }
+        }
+      }
+    }
     // v51: se anota la tanda entera (300) sin stringificarla;
     // el delta/memoria solo llevan cambiadas acumuladas.
     for (const f of tanda) anotarCambio(f);
